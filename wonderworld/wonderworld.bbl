@@ -1,0 +1,131 @@
+\newcommand{\etalchar}[1]{$^{#1}$}
+\begin{thebibliography}{WDMC23}
+
+\bibitem[Arc15]{userfaultfd}
+Andrea Arcangeli.
+\newblock Userfaultfd.
+\newblock In {\em Linux Plumbers Conference}, 2015.
+
+\bibitem[BAM{\etalchar{+}}20]{twizzler}
+Daniel Bittman, Peter Alvaro, Pankaj Mehra, Darrell D.~E. Long, and Ethan~L.
+  Miller.
+\newblock Twizzler: a data-centric {OS} for non-volatile memory.
+\newblock In {\em 2020 USENIX Annual Technical Conference}, pages 65--80, 2020.
+
+\bibitem[BZN{\etalchar{+}}09]{pads}
+Nalini Belaramani, Jiandan Zheng, Amol Nayate, Robert Soul\'{e}, Mike Dahlin,
+  and Robert Grimm.
+\newblock {PADS}: A policy architecture for distributed storage systems.
+\newblock In {\em Proceedings of the 6th USENIX Symposium on Networked Systems
+  Design and Implementation (NSDI)}, pages 59--73, 2009.
+
+\bibitem[CCA{\etalchar{+}}11]{nvheaps}
+Joel Coburn, Adrian~M. Caulfield, Ameen Akel, Laura~M. Grupp, Rajesh~K. Gupta,
+  Ranjit Jhala, and Steven Swanson.
+\newblock {NV-Heaps}: Making persistent objects fast and safe with
+  next-generation, non-volatile memories.
+\newblock In {\em Proceedings of the 16th International Conference on
+  Architectural Support for Programming Languages and Operating Systems
+  (ASPLOS)}, pages 105--118, 2011.
+
+\bibitem[CRc]{closermop}
+Pascal Costanza, Christophe Rhodes, and contributors.
+\newblock Closer to {MOP}.
+\newblock Portable compatibility layer for the Common Lisp Metaobject Protocol.
+
+\bibitem[FS96]{larchant}
+Paulo Ferreira and Marc Shapiro.
+\newblock Larchant: Persistence by reachability in distributed shared memory
+  through garbage collection.
+\newblock In {\em Proceedings of the 16th International Conference on
+  Distributed Computing Systems (ICDCS)}, pages 12--21, 1996.
+
+\bibitem[GR92]{grayreuter}
+Jim Gray and Andreas Reuter.
+\newblock {\em Transaction Processing: Concepts and Techniques}.
+\newblock Morgan Kaufmann, 1992.
+
+\bibitem[Hc]{mezzano}
+Henry Harrigan and contributors.
+\newblock Mezzano: An operating system written in common lisp.
+\newblock Project repository.
+
+\bibitem[{Lin}a]{linux-device-pm}
+{Linux kernel contributors}.
+\newblock Device power management.
+\newblock Linux kernel documentation.
+
+\bibitem[{Lin}b]{linux-hibernation}
+{Linux kernel contributors}.
+\newblock Userland software suspend interface.
+\newblock Linux kernel documentation.
+
+\bibitem[{Lin}c]{dmcache}
+{Linux kernel developers}.
+\newblock Device-mapper cache target documentation.
+\newblock Linux kernel documentation.
+
+\bibitem[MHL{\etalchar{+}}92]{aries}
+C.~Mohan, Don Haderle, Bruce Lindsay, Hamid Pirahesh, and Peter Schwarz.
+\newblock {ARIES}: A transaction recovery method supporting fine-granularity
+  locking and partial rollbacks using write-ahead logging.
+\newblock {\em ACM Transactions on Database Systems}, 17(1):94--162, 1992.
+
+\bibitem[MMT{\etalchar{+}}18]{pmtransactions}
+Virendra Marathe, Achin Mishra, Amee Trivedi, Yihe Huang, Faisal Zaghloul,
+  Sanidhya Kashyap, Margo Seltzer, Tim Harris, Steve Byan, Bill Bridge, and
+  Dave Dice.
+\newblock Persistent memory transactions.
+\newblock arXiv:1804.00701, 2018.
+
+\bibitem[PLZ{\etalchar{+}}14]{arrakis}
+Simon Peter, Jialin Li, Irene Zhang, Dan R.~K. Ports, Doug Woos, Arvind
+  Krishnamurthy, Thomas Anderson, and Timothy Roscoe.
+\newblock Arrakis: The operating system is the control plane.
+\newblock In {\em 11th USENIX Symposium on Operating Systems Design and
+  Implementation (OSDI)}, pages 1--16, 2014.
+
+\bibitem[{SBC}]{sbcl-core-image}
+{SBCL contributors}.
+\newblock {SBCL} manual: Saving a core image.
+\newblock Steel Bank Common Lisp manual.
+
+\bibitem[Sc]{sicl}
+Robert Strandh and contributors.
+\newblock {SICL}: A new common lisp implementation.
+\newblock Project repository.
+
+\bibitem[THBM21]{aurora}
+Emil Tsalapatis, Ryan Hancock, Tavian Barnes, and Ali~Jos\'{e} Mashtizadeh.
+\newblock The aurora single level store operating system.
+\newblock In {\em Proceedings of the 28th ACM Symposium on Operating Systems
+  Principles (SOSP)}, pages 788--803, 2021.
+
+\bibitem[TTA{\etalchar{+}}05]{devicemapper}
+Alasdair G.~Kergon Twardowski, Joe Thornber, Mike Anderson, Mike Christie,
+  Heinz Mauelshagen, Arjan van~de Ven, Daniel Phillips, Jesse Larrew, and Kevin
+  Corry.
+\newblock Device mapper kernel architecture.
+\newblock In {\em Ottawa Linux Symposium}, 2005.
+
+\bibitem[VTS11]{mnemosyne}
+Haris Volos, Andres~Jaan Tack, and Michael~M. Swift.
+\newblock Mnemosyne: Lightweight persistent memory.
+\newblock In {\em Proceedings of the 16th International Conference on
+  Architectural Support for Programming Languages and Operating Systems
+  (ASPLOS)}, pages 91--104, 2011.
+
+\bibitem[WDMC23]{treesls}
+Fangnuo Wu, Mingkai Dong, Gequan Mo, and Haibo Chen.
+\newblock {TreeSLS}: A whole-system persistent microkernel with tree-structured
+  state checkpoint on {NVM}.
+\newblock In {\em Proceedings of the 29th ACM Symposium on Operating Systems
+  Principles (SOSP)}, pages 1--16, 2023.
+
+\bibitem[YBM22]{mmtk}
+Linzhe Yi, Stephen~M. Blackburn, and Kathryn~S. McKinley.
+\newblock {MMTk}: A memory management toolkit.
+\newblock {\em Proceedings of the ACM on Programming Languages}, 6(OOPSLA2),
+  2022.
+
+\end{thebibliography}

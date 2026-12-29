@@ -1,0 +1,281 @@
+\chapter{Semantic Model}
+\label{chap:model}
+
+The model is page-oriented because page protection, mapping, storage transfer,
+and checkpoint copy-on-write naturally operate at that grain.  It does not
+claim that pages are application records.  Objects may cross page boundaries;
+one page may contain many objects; and the object manager may move objects
+without changing the meaning of the storage protocol.
+
+\section{Names, units, and owners}
+
+\begin{description}
+  \item[Region identifier] Names a managed virtual extent.  It is stable while
+    the region is open and is never reused while any retained manifest names
+    it.
+  \item[Logical page identifier] $p = \langle r, i \rangle$ is a region
+    identifier and page index.  Its virtual address is a pure function of the
+    region placement, index, and page size while the region is open.  A logical
+    page name is not a physical address and is not a durable block number.
+  \item[Frame identifier] Names a unit of physical memory supplied by the
+    client.  A frame is an ephemeral resource.  Replacing frame $f_1$ with $f_2$
+    for page $p$ must not change the virtual address or logical contents of
+    $p$.
+  \item[Generation identifier] Identifies immutable bytes retained for a
+    transfer, checkpoint, or recovery.  Generations are internal identities,
+    not Lisp worlds and not directly selectable by application code.  A
+    generation identifier is monotonically assigned per logical page.
+  \item[Backing copy] $b = \langle p, g, d, k, h \rangle$, where $d$ is a
+    storage domain, $k$ is a domain-local locator, and $h$ is integrity
+    metadata.  Its role is one of \emph{cache}, \emph{staging}, \emph{log}, or
+    \emph{committed}.
+  \item[Log sequence number (LSN)] A monotonically ordered position in one
+    logging ordering domain.  The optional redo-log profile uses LSNs; the
+    checkpoint-only reference profile does not require them.
+  \item[Checkpoint identifier] A durable, monotonically assigned identity for
+    one candidate and, when published, its committed image cut.  Every issued
+    identity is consumed even when the candidate aborts or becomes uncertain;
+    restart never reuses it.
+  \item[Manifest generation] The generation number stored in a bootstrap slot.
+    It orders candidate manifests and selects the recovery root.  Candidate
+    allocation advances a separate durable issue sequence before a token is
+    returned.
+\end{description}
+
+The object manager owns allocation and death.  The \wonderworld{} driver owns
+residence, generation state, backing copies, manifests, and reclamation.  The
+runtime coordinator owns roots, execution contexts, registry generations, and
+state dispositions.  The client owns frames, mappings, faults, and I/O.  A fact
+has exactly one owner.  Other layers may consume a fact through a declared
+protocol; they do not redefine it.
+
+\section{Global state}
+
+The abstract machine state is
+\[
+S = \langle N,P,F,B,T,J,K,Q,A \rangle .
+\]
+
+\begin{description}
+  \item[$N$] The region namespace, placements, sizes, and allocation state.
+  \item[$P$] Per-page logical state: live generation, residence, dirtiness,
+    protection, ownership, and references from retained durable structures.
+  \item[$F$] Frame state and the partial bijection between mapped frames and
+    logical pages.
+  \item[$B$] Known backing copies and their roles.
+  \item[$T$] In-flight transfers, each with source, destination, generation,
+    completion state, and waiters.
+  \item[$J$] The ordered write-ahead history and its durable frontier.  $J$ is
+    empty in the checkpoint-only reference profile.
+  \item[$K$] Checkpoint state: the active candidate, sealed epochs, and the
+    committed manifest set.
+  \item[$Q$] Suspended accesses, policy work, completions, and leases.
+  \item[$A$] Permanently resident anchor resources.
+\end{description}
+
+An implementation may encode this state differently.  Conformance is about
+observable transitions and invariants, not CLOS slot layout.
+
+\section{Orthogonal page properties}
+
+A page is not assigned one giant enumerated status.  The following dimensions
+are orthogonal:
+
+\begin{itemize}
+  \item allocated, retired, or free;
+  \item resident, nonresident, fetching, installing, or evicting;
+  \item clean against a named backing generation or dirty in a named epoch;
+  \item writable, read-only, inaccessible, or transitioning;
+  \item unleased or held by one or more residence/no-fault/transfer leases;
+  \item unsealed or referenced by one or more checkpoint candidates;
+  \item without transfer, fetching, or writing back;
+  \item absent from the log, logged but not durable, or below the durable log
+    frontier.
+\end{itemize}
+
+The legal-state predicate rules out incoherent products of these dimensions.
+For example: a writable mapping must have a frame; an uncommitted staging copy
+cannot satisfy committed recovery; a frame under a no-fault lease cannot be
+evicted; a page in \code{:fetching} has no writable mapping; and a page whose
+live generation is sealed by an active candidate remains read-only until the
+first write fault creates a successor generation.  Independent sealed backing
+is necessary for preservation, but never by itself restores write permission.
+
+\section{Fundamental invariants}
+\label{sec:model-invariants}
+
+Every policy must preserve these invariants.
+
+\paragraph{Unique live contents.}
+Every allocated logical page has exactly one live generation.  Retained older
+generations are immutable recovery or transfer inputs.
+
+\paragraph{Mapping coherence.}
+At most one frame is installed as the current mapping for a logical page at a
+given virtual address.  No frame is simultaneously a writable mapping for two
+unrelated logical pages.
+
+\paragraph{Atomic installation.}
+A faulting access observes either the complete requested live generation or no
+mapping.  Partially filled frames are never visible.
+
+\paragraph{Stable address.}
+Residence and backing movement do not change an admitted logical page's virtual
+address.
+
+\paragraph{Write-ahead order.}
+The \emph{home page} of a logical page is its durable image in a committed
+manifest or in a backing copy with committed authority.  For a policy that
+permits durable home-page writeback before checkpoint commit, the log records
+needed to recover the overwritten state are durable first.  The checkpoint-only
+reference profile writes no home page before commit, so its write-ahead
+obligation is discharged by copy-on-write preservation of sealed generations.
+
+\paragraph{Commit completeness.}
+A committed manifest names a complete, mutually consistent recovery root and
+only backing generations whose required bytes and integrity metadata are
+durable.
+
+\paragraph{No false durability.}
+Neither eviction, staging, replication attempt, nor I/O completion implies
+durable acknowledgement unless the configured durability predicate is true.
+
+\paragraph{Safe retirement.}
+A logical page is reusable only after it is unreachable from the live image as
+certified by the owner, absent from all retained manifests and logs that require
+its identity, without in-flight transfers, and unleased.
+
+\paragraph{Sealed-backing immutability.}
+A backing copy that preserves a sealed generation is never mapped writable and
+never aliases the live generation's writable frame.
+
+\paragraph{Single preservation winner.}
+At most one preservation operation may create the sealed backing for a given
+logical page and sealed generation.  Other faults wait on the preservation
+completion fact and retry against the current live generation.
+
+\paragraph{Sole live source protection.}
+While a nonresident page's live generation exists only in a staging copy, that
+copy is retention-protected.  Loss of the sole live source is a closed failure
+during live execution.  An older committed generation may replace it only
+during recovery after a crash, as declared by the durability predicate.
+
+\paragraph{Anchor closure.}
+Resolving a storage fault never requires paging in metadata whose location can
+only be discovered by resolving that same fault.
+
+\paragraph{One driver.}
+At most one checkpoint driver is active for a logical image.  No participant
+fence may recursively start another checkpoint driver.
+
+\section{Legal transitions}
+
+\begin{longtable}{@{}P{26mm}P{42mm}P{78mm}@{}}
+\toprule
+Transition & Preconditions & Required effect \\
+\midrule
+\endhead
+Provision & Region has capacity; identity unused & Allocate a logical page and
+establish initial live contents in a frame or reconstructible backing copy. \\
+Install & Complete verified frame for the current generation & Atomically map
+the frame with the requested protection, then wake eligible waiters. \\
+Read fault & Page allocated; current bytes reconstructible & Route the current
+generation to a frame, install read permission, and retry each suspended
+access after its coalesced completion installs the frame. \\
+Write fault & Page allocated; policy grants mutation & Ensure a writable live
+generation, first preserving or logging any bytes required by a sealed epoch. \\
+Dirty & Successful logical write & Associate the live generation with the
+current dirty/log epoch before any conflicting durable home update. \\
+Seal & Consistency provider has established a fence & Freeze the checkpoint's
+page-generation map and runtime roots; later writes affect a new live
+generation or preserve the sealed bytes first. \\
+Stage & Transfer source is complete and generation-stable & Create a verified
+backing copy with role \emph{staging}; do not advance commit. \\
+Commit & Manifest complete; all required copies and log records durable &
+Publish the manifest atomically and advance the committed frontier. \\
+Evict & Suitable backing exists; no lease; mapping can be revoked & Remove the
+mapping atomically, complete the required TLB shootdown, release the frame, and
+preserve logical contents. \\
+Retire & Owner certifies logical death; no retained dependency & Remove the
+identity from the live namespace and eventually make its resources reusable. \\
+Recover & Durable metadata selects an intact manifest & Reconstruct the exact
+acknowledged image prefix or fail closed without exposing a partial image. \\
+\bottomrule
+\end{longtable}
+
+\section{Generation and identity state}
+\label{sec:generation-state}
+
+For a guarded-run-ahead provider, Seal can select an immutable private copy
+prepared before the final fence. Under the page's generation claim, the driver
+adopts the reserved copy as a fresh sealed generation and gives advanced live
+contents a distinct later identity, retaining their current bytes and marking
+them dirty. Write and transfer admission serialize with this adoption; a request
+for a replaced identity retries rather than using a mismatched source. The
+copy's page identity, length and integrity are checked before adoption. It then
+uses the ordinary verified-backing and publication path. The private copy is
+never mapped writable or confused with the live frame. Before this Seal,
+preparation owns only reserved buffers, not candidate-sealed generations.
+
+A generation moves through these states:
+
+\begin{description}
+  \item[\status{:live}] The unique current contents of an allocated page.
+  \item[\status{:sealed}] Immutable bytes preserved for one or more active
+    checkpoint candidates.  A sealed generation is not yet a recovery source.
+  \item[\status{:committed}] Named by a committed manifest.
+  \item[\status{:retained}] Still needed as a fallback or ancestor by a
+    retained manifest, log suffix, or in-flight transfer.
+  \item[\status{:reclaimable}] No retained manifest, log suffix, transfer, or
+    lease needs it.
+\end{description}
+
+The permitted sequence is \code{:live} to \code{:sealed}, then
+\code{:committed}, \code{:retained}, and \code{:reclaimable}.  A live
+generation may become sealed without ceasing to be live: the page's live
+generation and the sealed generation can be the same identity until the first
+write.  The first write after seal creates a new live
+generation and leaves the sealed identity immutable.  A generation that is
+already committed may be referenced by a later incremental manifest without a
+new seal.
+
+An active candidate's seal counts as a reference on the sealed generation.  A
+generation is reclaimable only when no active candidate seal, retained manifest,
+transfer, pager request, or lease resolves it.  The driver's generation-guarded un-seal of an aborted candidate removes only
+that candidate's reference and restores the page's prior protection; it does not
+alter live bytes or retained backing.
+
+Identity reuse follows from these rules:
+
+\begin{itemize}
+  \item A logical page identity is reused only after safe retirement and
+    the end of every retained-root, log, transfer, and lease interest in that
+    identity.  Reallocation creates a new generation, not an alias for an old
+    retained generation.
+  \item A region identity is never reused while any retained manifest names it.
+    Region retirement requires every retained manifest that names the region to
+    be dropped and every transfer and lease to end.
+  \item A storage client may reuse physical space only after its allocation
+    becomes reclaimable.  A manifest associates logical generations with opaque
+    stable references; relocation preserves their resolution.  Reused physical
+    offsets cannot alias retained allocation identities.
+  \item A safe-retirement certificate names the page or region, the
+    object-manager epoch at which death was proved, and the retention frontier
+    it was checked against.  The driver honors the certificate only while the
+    current retention frontier is at least as new as the checked frontier.
+\end{itemize}
+
+\section{Safety and liveness}
+
+Safety is expressed by the invariants above.  Liveness depends on both routing
+and blocking.  If a blocking predicate waits for fact $x$, the composed routing
+policy must contain a path that can eventually establish $x$ under its stated
+fault model and resource assumptions.  Configuration validation rejects a
+wait-for-durable rule with no durable domain, a read-fault rule with no route to
+a mappable domain, or a route whose execution requires more frames than the
+declared progress reserve supplies.
+
+Fair hardware and I/O are assumptions, not invariants.  A profile must state
+whether it guarantees progress under memory pressure, device failure, and
+concurrent checkpoint activity.  The reference profile states its progress
+reserve and its closed-failure behavior in \Cref{chap:percival}.

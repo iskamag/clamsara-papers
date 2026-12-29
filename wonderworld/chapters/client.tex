@@ -1,0 +1,323 @@
+\chapter{Implementation Client Protocols}
+\label{chap:client}
+
+The client protocols expose mechanisms whose implementations necessarily know
+the Lisp runtime, processor, MMU, scheduler, and storage devices.  They are
+separated so that a client can state exact capabilities.  A single
+\code{vm-binding} with optional methods would obscure which guarantees a policy
+actually uses.
+
+Every protocol operation states a postcondition and stable failure codes.
+Failure codes are values, not prose.  A client may signal a condition that
+carries the code; the portable policy treats the code as the semantic result.
+No operation may return success before its stated visibility point.
+
+\section{Address-space protocol}
+
+The address-space client can reserve and release aligned virtual ranges and
+report placement conflicts.
+
+\begin{lstlisting}[caption={Address-space mechanism.}]
+(defgeneric reserve-range (client size alignment properties))
+  ; => reservation | signals address-space-error
+(defgeneric release-range (client reservation))
+  ; => no values
+(defgeneric range-placement (client reservation))
+  ; => base-address, size, properties
+\end{lstlisting}
+
+A reservation establishes that no unrelated mapping will occupy the range.  It
+does not allocate frames or make pages resident.  Failures are
+\status{:no-space}, \status{:alignment-conflict},
+\status{:placement-conflict}, and \status{:unsupported-property}.
+
+The client reports page sizes, alignment, address-width restrictions, and
+whether a reservation can be reproduced during direct-image recovery.  The
+portable namespace policy decides which managed regions to request.  The client
+retains authority over page-table windows, MMIO, DMA, interrupt stacks, and
+other architecture reservations that are not part of the managed image.
+
+\section{Frame protocol}
+
+The frame client allocates and releases physical frames, reports pressure, and
+supports bounded emergency reservations.  It may expose NUMA node, persistence,
+huge-page, zero-fill, and DMA properties.  Frame allocation does not choose
+which logical page deserves residence; that is residence policy.
+
+\begin{lstlisting}[caption={Frame mechanism.}]
+(defgeneric allocate-frame (client properties))
+  ; => frame | signals frame-error
+(defgeneric release-frame (client frame))
+  ; => no values
+(defgeneric frame-pressure (client))
+  ; => available, reserved, pressure-level
+(defgeneric emergency-frame (client))
+  ; => frame | nil
+\end{lstlisting}
+
+A frame returned for page-in is inaccessible to mutators until the data plane
+verifies and installs it.  Releasing a frame requires proof that no mapping,
+transfer, or lease refers to it.  Failures are \status{:no-frame},
+\status{:pressure-reserve-exhausted}, and \status{:frame-in-use}.
+
+\section{Mapping and protection protocol}
+
+The mapping client atomically installs, removes, and changes protection on a
+logical page's virtual address.  It supplies the ordering needed to ensure that
+processors observe the new mapping, including TLB invalidation and instruction
+cache maintenance when relevant.
+
+\begin{lstlisting}[caption={Mapping and protection mechanism.}]
+(defgeneric install-mapping (client page frame protection))
+  ; => mapping | signals mapping-error
+(defgeneric remove-mapping (client page))
+  ; => no values
+(defgeneric change-protection (client page protection))
+  ; => mapping
+(defgeneric mapping-visible-p (client mapping))
+  ; => boolean
+\end{lstlisting}
+
+Operations return only after their specified visibility point.  For
+\code{remove-mapping} and a protection downgrade, that point includes the
+required TLB invalidation on every processor that can access the mapping.  A
+client may batch work, but a batch token must let portable code wait for the
+corresponding visibility.  An eviction or preservation path must not copy page
+bytes until write access has been revoked and the shootdown has completed; a
+state flag in portable code does not stop CPU writes.  Code-page policy
+additionally coordinates writable and executable aliases according to the
+implementation's security model.  Failures are \status{:mapping-conflict},
+\status{:stale-generation}, \status{:unsupported-protection}, and
+\status{:shootdown-incomplete}.
+
+\section{Fault protocol}
+
+The fault client delivers at least:
+
+\begin{itemize}
+  \item faulting virtual address and access kind;
+  \item execution context suitable for suspension;
+  \item whether the fault arose from absence, protection, or an unrelated
+    machine exception;
+  \item enough nesting state to reject or use an emergency recursive path.
+\end{itemize}
+
+The immediate handler must be bounded, nonallocating, and independent of
+pageable state.  It claims a preallocated request, records the fault, queues
+portable service work, and suspends or redirects the context.  It does not run
+general CLOS, perform storage I/O, or signal an allocating condition.
+
+\begin{lstlisting}[caption={Fault delivery and immediate handler contract.}]
+(defgeneric deliver-fault (client context address access-kind nesting))
+  ; => request, status, reason
+  ; request is nil with :unrelated-exception; status otherwise
+  ; status: :queued, :coalesced, :recursive, or :unrelated-exception
+(defgeneric claim-fault-request (client))
+  ; => request | nil
+(defgeneric queue-fault-service (client request))
+  ; => no values
+(defgeneric suspend-context (client context reason))
+  ; => no values
+\end{lstlisting}
+
+Portable service code coalesces faults for the same generation, chooses routes,
+performs transfers, asks the client to install the frame, and resumes waiters.
+Linux \code{userfaultfd} demonstrates one possible hosted mechanism; Mezzano can
+deliver the same semantic events directly from its supervisor
+\cite{userfaultfd}.
+
+The immediate handler returns a request and one of
+\status{:queued}, \status{:coalesced}, or \status{:recursive}; for an
+unrelated exception it returns \code{nil}, \status{:unrelated-exception}, and
+a reason for the host handler.  It must never return \status{:installed}:
+installation is portable service work, not immediate handler work.
+
+\section{Context protocol}
+
+The scheduler client suspends and resumes contexts, identifies contexts that
+may not block, and supplies safepoint or stop-the-world facilities to a
+checkpoint consistency provider.  A resumed fault retries the original access
+only after installation is visible.  Cancellation must detach a waiter without
+cancelling a shared transfer still needed by others.
+
+\begin{lstlisting}[caption={Context mechanism.}]
+(defgeneric suspend-context (client context reason))
+  ; => no values
+(defgeneric resume-context (client context reason))
+  ; => no values
+(defgeneric context-capabilities (client context))
+  ; => opaque context capabilities
+(defgeneric request-world-stop (client scope))
+  ; => stop-token, coverage
+(defgeneric release-world-stop (client stop-token))
+  ; => no values
+\end{lstlisting}
+
+Interrupt, fault-service, and checkpoint contexts declare whether they may:
+
+\begin{itemize}
+  \item block;
+  \item allocate ordinary Lisp objects;
+  \item incur a managed-page fault;
+  \item acquire each class of lock;
+  \item initiate storage or mapping operations.
+\end{itemize}
+
+Configuration validation uses these declarations to reject recursive-fault and
+lock-order hazards.  A context that cannot block and cannot allocate must have
+a preallocated bounded path for every event it can observe; otherwise the
+configuration is rejected.
+
+\section{Storage protocol}
+\label{sec:storage-protocol}
+
+The storage client owns backing-space allocation.  This is separate from an object manager's heap-allocation state.  The client may use a freelist, bitmap,
+append-only segments, or its own durable ledger.  No other client receives
+its free-chain head, bitmap, segment cursor, or recovery journal.
+
+\begin{lstlisting}[caption={Backing ownership and I/O.}]
+(defgeneric reserve-backing (client domain bytes alignment))
+  ; => extent | signals storage-error
+(defgeneric release-backing (client extent))
+  ; => no values; idempotent
+(defgeneric submit-write (client extent offset bytes completion))
+  ; => request
+(defgeneric submit-read (client extent offset length completion))
+  ; => request
+(defgeneric submit-flush (client domain completion))
+  ; => request
+(defgeneric await-request (client request))
+  ; => transferred, durability-scope, status, reason
+(defgeneric cancel-request (client request))
+  ; => status
+(defgeneric recover-storage-ownership
+    (client domain enumerate resources))
+  ; => ready-p, reason
+\end{lstlisting}
+
+An extent is a stable, bounded encoded allocation reference, not a physical
+offset or process pointer.  Reserve returns the same opaque value accepted by
+I/O, release, and recovery enumeration; capture/restore can copy its bytes
+without interpreting them.  The client validates its identity, encoding, and
+bounds, and preserves resolution across relocation.  Reserve establishes
+exclusive ownership, excluding other allocations and the client's own metadata
+even before bytes are written.  It is cold and may allocate or
+perform I/O; the route performs it during admission, never during a stopped
+capture or nonallocating fault.  Rejection retains no partial allocation.
+
+Release ends the caller's ownership only after its references and I/O have
+ended.  It does not promise physical discard or immediate reuse.  A freelist
+may gain reusable space; append-only storage may merely retire the interest
+until a segment can be reclaimed.  An old repeated release cannot release a
+later allocation at the same physical location.  Other owners and the
+client's own metadata remain protected.  Storage routes make these calls;
+checkpoint and residence policies use the route's opaque copies, not extents.
+
+Read, write, and flush completions distinguish transferred length, integrity,
+and the durability scope actually reached.  The route admits only a client's
+ordering sequence that meets its named failure boundary.  Short I/O,
+retryable failure, device loss, and ambiguous completion are distinct from
+success.  Stable reasons are \status{:short-io}, \status{:retryable},
+\status{:device-lost}, \status{:ambiguous-completion},
+\status{:integrity-failure}, and \status{:not-durable}; reserve also rejects
+\status{:insufficient-reserve}.  Neither ownership nor write completion is
+committed authority.  Cancellation alone cannot release an I/O lease.
+
+\paragraph{Recovery of backing ownership.}
+Bootstrap settles or stops old I/O before any backing reuse.  It can read
+recovery metadata without allocating from the allocator being recovered;
+minimal code, metadata, and scratch have an independent bootstrap path.
+The driver verifies the slots, retained parent closure, required logs, and
+pending-candidate directory.  It supplies a synchronous enumerator of the
+protected opaque references for this domain, including manifest and state
+blocks and both roots of any still-unresolved publication:
+
+\begin{lstlisting}[caption={A bounded ownership stream, not an allocator image.}]
+(funcall enumerate visit)
+  ; => complete-p, reason
+(funcall visit extent-reference)
+  ; => accepted-p, reason
+\end{lstlisting}
+
+\code{resources} is concrete supplied recovery storage, not a budget-provider
+protocol.  Both callbacks run nonallocating in that storage, retain neither
+callback nor its borrowed argument, and perform no internal retry loop.
+\emph{Any false or partial result from either callback rejects recovery with
+allocation left disabled.}  Unknown ownership never means an empty free set.
+A client may replay or validate its own durable allocation ledger, or
+conservatively protect the supplied references.  It need not build a freelist
+from the image graph.  Only that client accounts for its metadata and any
+other owners sharing the domain.
+
+Success means that allocation cannot overlap any protected backing.  Only
+success enables it.  Failure returns \code{nil} and
+\status{:insufficient-reserve}, \status{:incompatible-format}, or
+\status{:validation-failed}; uncertain evidence remains closed.  Orphans may
+stay allocated until a later safe reclaim.  Root retirement must be crash-safe
+before its space becomes reusable; deleting a volatile retained-set entry is
+insufficient.  Durable ownership, or its conservative reconstruction, is
+necessary.  A particular allocator data structure is not.
+
+\section{Mutation-observation protocol}
+
+Transparent persistence needs to observe mutations before they can escape the
+configured recovery discipline.  A client may provide one or more of:
+
+\begin{itemize}
+  \item page write protection and first-write faults;
+  \item compiler-inserted store barriers;
+  \item runtime operations for bulk copy, initialization, and atomic update;
+  \item hardware dirty/accessed-bit sampling with stated ordering limitations.
+\end{itemize}
+
+The observation mechanism reports page, address range, old/new information
+required by the selected log policy, and ordering relative to the store.  A
+post-write dirty bit is sufficient for checkpoint page copying only when home
+bytes cannot violate write-ahead recovery.  An undo log requires old contents
+before overwrite; a redo log requires the new contents and an ordered commit
+rule.  Validation matches policy to mechanism.
+
+The checkpoint-only reference profile uses write protection and first-write
+faults.  It does not require a store barrier.  The optional redo-log profile
+states its barrier requirement in \Cref{chap:wal}.
+
+\section{Bootstrap and stable metadata}
+\label{sec:bootstrap-protocol}
+
+The client provides a way to locate a small durable bootstrap record without
+first consulting pageable \wonderworld{} metadata.  It also supplies the
+initial physical resources used to bring up the anchor set.
+
+\begin{lstlisting}[caption={Bootstrap mechanism.}]
+(defgeneric read-bootstrap-slots (client))
+  ; => slot-0, slot-1 | signals bootstrap-error
+(defgeneric write-bootstrap-slot (client slot-index record))
+  ; => no values
+(defgeneric flush-bootstrap (client))
+  ; => no values
+\end{lstlisting}
+
+Recovery follows a strict chain:
+
+\begin{enumerate}
+  \item read and validate redundant bootstrap records;
+  \item locate the last committed manifest;
+  \item restore or map the page directory and anchor metadata;
+  \item enable general page-in;
+  \item restore runtime roots and resume the image only after validation.
+\end{enumerate}
+
+The bootstrap record is versioned and checksummed.  Unsupported object ABI,
+page size, endianness, or address placement causes a \emph{closed failure}: a
+predeclared error state that stops recovery or refuses to open the image, and
+never falls back to a weaker profile or an attempt to run incompatible object
+bytes.  A torn slot fails its checksum and is ignored; if neither slot is valid,
+recovery returns \status{:no-committed-manifest}.
+
+\section{Reduced clients}
+
+A client lacking protection faults can checkpoint by eagerly copying every
+sealed dirty page during the fence.  A client lacking missing-page interception
+can use explicit accessors in the simulator.  A client lacking durable storage
+can run volatile residence policies.  These are distinct named profiles; the
+portable library remains useful without misreporting their properties.

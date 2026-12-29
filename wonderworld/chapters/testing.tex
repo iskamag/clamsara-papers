@@ -1,0 +1,153 @@
+\chapter{Conformance Tests}
+\label{chap:testing}
+
+A conforming profile supplies a deterministic client and tests the abstract
+transitions, host visibility points, and failure results.  A simulation is a portable implementation target.  Tests use fixed frame
+pools, explicit mappings, modeled storage latency and durability, and a
+controllable event queue.  They compare the
+policy with an unpaged logical-byte oracle and inspect ownership and leases
+rather than only page checksums.
+
+\section{Required deterministic client}
+
+The client models virtual memory as byte arrays plus a mapping table.  Loads
+and stores check protection and synthesize missing-page and write faults.
+Frames, fault requests, transfer records, completion slots, preservation
+storage, and I/O slots have fixed capacities.  Storage domains model atomic
+write units, flush ordering, torn writes, short I/O, delayed completion, and
+ambiguous completion.  Every asynchronous action enters an event queue; a test
+chooses the next mutator step, fault, transfer, eviction, checkpoint phase,
+flush, or crash.
+
+The oracle tracks logical page bytes, the live generation, backing authority,
+manifest roots, leases, mappings, and acknowledged history.  After each event,
+it checks that installed bytes equal the current logical bytes, immutable
+backing hashes match their generations, frame and lease ownership is balanced,
+no retired identity is reused too early, and each committed manifest resolves
+to a complete image.  Recovery must produce exactly a selected acknowledged
+prefix or a specified closed failure.
+
+\section{Checkpoint and publication matrix}
+\label{sec:checkpoint-tests}
+
+The harness injects a crash or failure before and after each page write, state
+write, manifest write, bootstrap-slot submission, and flush.  The reference
+profile requires:
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{@{}P{57mm}P{48mm}P{43mm}@{}}
+\toprule
+Boundary & Selected root & Required token result \\
+\midrule
+Before slot-write submission & Previous complete manifest & \status{:aborted},
+\status{:crash-before-publish} \\
+After submission, before flush acknowledgement & Previous or new complete
+manifest & Token follows selected root; no mixture \\
+After slot flush & New complete manifest & \status{:committed} \\
+After commit, before notification & New complete manifest &
+\status{:committed}; notification loss is harmless \\
+Write/flush failure after submission & Unknown & Closed failure,
+\status{:publication-indeterminate}; retain both candidates, no reclaim, no
+normal abort \\
+Torn slot or manifest & Other valid slot & Token follows that slot \\
+No valid slot & None & Closed failure, \status{:no-committed-manifest} \\
+\bottomrule
+\end{tabular}
+\caption{Required publication outcomes.  A live read does not resolve an
+uncertain durable write.}
+\label{tab:crash-outcomes}
+\end{table}
+
+An aborted candidate test must fail settle, capture, preservation, drain, and
+pre-slot publication at separate points.  Before provider release with outcome
+\status{:sealed}, the driver removes any entered page interests with its
+per-generation guard and then the provider cleans all participant reservations,
+including participants that never reached settle.  After provider release with
+outcome \status{:sealed}, the driver-owned abort operation performs that cleanup
+without a second provider or participant release.  Both paths preserve retained
+manifest sharing, current live bytes, and source leases; they settle I/O before
+freeing candidate storage and remove each candidate interest once.  A failure
+after slot-write submission instead retains both complete candidates, closes
+participant-visible execution, and waits for restart to select the durable slot.
+
+The tests also vary inventory changes, active construction permits, insufficient
+preservation reserve, sealed-set overflow, a receipt mismatch, and a malformed
+state descriptor.  Each produces its specified stable reason and leaves no
+partially published token.  A receipt mismatch must leave the stop and gate
+held, reject ordinary execution, and publish no manifest.  An indeterminate
+publication must reject new mutator activity rather than report a normal abort.
+Each participant adapter tests its own admission and settle ownership while the
+provider checks borrowed coverage, distinct acquisition/registry/transition/
+restart orders, and rejects nested stop or checkpoint requests.
+
+\section{Residency and fault matrix}
+\label{sec:residency-tests}
+
+Tests cover one frame through a full image, simultaneous reads of one absent
+page, concurrent writes for one sealed generation, write fault racing eviction,
+and cancellation of a faulting context.  They force frame, request-record,
+transfer, preservation, and I/O-slot exhaustion.  They inject stale generation
+completions, short and reordered I/O, duplicate completion, checksum corruption,
+source loss, and recursive metadata faults.
+
+For a read fault, the checker requires one fetch per exact page-generation,
+atomic installation of a complete frame, no mapping of an incomplete frame,
+and wakeup only after visibility.  For a COW fault, exactly one claim wins;
+sealed bytes remain checksum-equal and read-only; other writers wait and retry;
+and the new live frame is distinct from immutable sealed backing.  A retained
+manifest makes a read-only page a COW case.  A page that is merely genuinely
+read-only returns \status{:protection-violation}; stale candidate protection is
+removed by abort and is not confused with that error.
+
+Eviction tests verify that write access is revoked and TLB shootdown completes
+before copying bytes.  A dirty page may be staged only with a retention
+obligation protecting its sole live source.  Destroying that source during live
+execution returns \status{:no-authoritative-source} and closes the image; it
+never silently falls back to older committed bytes.  After a crash, recovery
+may select the older committed generation because the newer mutation was not
+acknowledged.
+
+\section{State, recovery, and host tests}
+
+For every descriptor, tests exercise each disposition.  Carry restores its
+captured value; derive runs before its first consumer; rebind replaces a
+machine capability; inactive state is not read until phase entry initializes
+it; omit has no sealed-state pointer.  Bounds, alignment, encoding version,
+checksum, dependency cycle, and pointer-resolution failures reject before
+activation.
+
+Recovery tests validate bootstrap selection, anchor materialization, page
+integrity, owner-defined allocator state, roots, execution contexts, participant entries,
+weak and finalizer state, and supplied-receipt resolution.  They assert that
+restore and validation follow restart-order and descriptor dependencies before
+activation, and that no scheduler, allocation, general page-in,
+participant-visible fault, or finalizer runs earlier.  A rolled-back token with
+no externally supplied receipt is not awaited and absence of a candidate record
+never produces a false abort.  They
+interrupt reclamation and rerun it, retaining every generation named by a
+fallback manifest.
+
+Host integration tests check range placement, frame release, mapping and TLB
+visibility, fault-handler nonallocation, context capability constraints,
+storage durability scopes, and device rebind.  They run each profile only
+when its declared mechanisms exist.  A reduced explicit-access profile reports
+that it does not provide transparent-fault semantics rather than passing the
+stronger profile.
+
+\section{Object and concurrency workloads}
+
+An adapter test image includes cyclic objects, large arrays crossing pages,
+mutable indexes, pointer publication, weak references, finalizers, allocation
+around a checkpoint, and object movement.  The object manager supplies the
+liveness and movement oracle; the driver checks only page and generation
+properties.  A moving participant must show correction before root capture.
+The scheduler participant tests runnable, waiting, cancellation, timer, and
+context state through its own descriptors.
+
+For small page, frame, thread, and segment counts, exhaustive interleavings up
+to a stated bound check stale installation, lost wakeups, wait cycles, double
+release, candidate duplication, incomplete manifests, and premature reuse.
+Performance measurements are separate from conformance: a profile makes no
+latency or throughput claim until the exact client and workload have been
+measured.

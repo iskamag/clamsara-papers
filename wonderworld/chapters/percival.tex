@@ -1,0 +1,210 @@
+\chapter{The Percival Reference Profile}
+\label{chap:percival}
+
+\percival{} selects the \code{percival-checkpoint} profile.  It provides one
+mutable image, transparent page residence, copy-on-write preservation, a
+settled provider cut, durable manifests, crash recovery, and retention-aware
+reclamation.  It does not use a redo log.  The optional \code{percival-wal}
+profile in \Cref{chap:wal} adds one and has separate acknowledgement rules.
+The state machines are defined in \Cref{chap:residency} and
+\Cref{chap:checkpoint}; this chapter binds them to one fabric and works through
+their results.
+
+\section{Profile assumptions}
+
+The profile requires stable recoverable virtual placement and one object ABI;
+a mapped volatile frame domain; a volatile staging route for dirty live pages;
+one ordered durable backing domain; redundant checksummed bootstrap slots;
+interceptable missing-page and write-protection faults; and a provider that can
+establish bounded execution coverage for a settled fence.  It reserves one
+emergency frame, one fault request, one transfer record, and preservation
+capacity for the object manager's maximum sealed dirty set before admitting
+mutators.  It requires client mappings to become visible only after the stated
+TLB and ordering operations complete.
+
+A mutation is acknowledged exactly when a committed manifest names a checkpoint
+at or after it.  Writes between checkpoints are not durable.  A durability
+request is represented by the checkpoint token and waits for that manifest; a
+store or I/O completion alone is not an acknowledgement.  On crash, recovery
+selects the last complete durable manifest and discards unacknowledged live
+mutations.  The profile excludes replication, ABI migration, encryption,
+multiple durable tiers, and between-checkpoint redo acknowledgement.
+
+\section{Reference fabric}
+
+The minimum fabric has mapped volatile frames, optional volatile staging with
+cache authority, and a durable domain with ordered flush.  A
+page-in route resolves the exact current generation from a committed manifest,
+retention-protected staging, or another authoritative copy.  A dirty-page
+route may stage unacknowledged bytes, but staging never grants committed
+authority.  Checkpoint routes write sealed generations and state blocks without overwriting
+retained backing, then publish the manifest and alternate bootstrap slot.
+Append-only, freelist, and bitmap clients can all supply this behavior.
+
+Pages, copies, and candidates follow the ownership transitions in
+\Cref{chap:model}; this profile adds no record schema.  Cold route admission
+reserves execution and backing; hot transfer consumes that reservation.
+The driver names no destination extent and inspects no storage allocator.
+
+\section{Residence binding}
+
+A missing-page request resolves the exact \code{(page, live-generation)}.  One
+reserved frame and one transfer record serve all identical faults.  The first
+request selects a source, transfers and verifies a complete generation into an
+unmapped frame, installs read permission atomically, and wakes waiters.  A
+stale completion is discarded and retried for the current generation.  A
+committed parent generation is not substituted for a newer uncommitted live
+generation.  If a retention-protected staging copy is the sole live source and
+is lost, the result is \status{:no-authoritative-source} and the live image
+enters closed failure.
+
+A write-protection fault is \status{:cow} when an active candidate sealed the
+live generation or a retained manifest shares that generation.  The winner of
+an atomic per-generation preservation claim holds a transfer/no-evict lease,
+uses reserved storage, verifies immutable sealed backing, creates a new live
+generation, and installs write permission only on the new live frame.  Other
+faults wait on the claim's completion fact and retry against the current live
+generation.  The sealed backing is never writable and never aliases that frame.
+A page made read-only for an ordinary protection policy, with no active seal or
+retained shared generation, is a genuine \status{:read-only} error.  A stale
+candidate seal with no retained-manifest requirement is removed through the
+abort path and is not misreported as ordinary read-only state.
+
+Eviction first revokes write access and completes the host's TLB shootdown.  It
+then copies a dirty live generation to a declared route, verifies it, releases
+the frame, and marks the page nonresident.  A sole live staging source receives
+a retention obligation and cannot be discarded.  Loss of that source during
+live execution is closed failure, not rollback to an older committed page.
+
+\section{Checkpoint binding}
+
+The driver calls \code{request-image-checkpoint} with mode \code{:settled}.
+Admission reserves transfer slots for all page preservation, state sinks,
+candidate backing, retention, and abort resources and freezes the provider registry generation.
+The provider calls participant settle under one established execution coverage;
+each participant settles its own state without requesting another stop or
+public checkpoint.  The provider then drains, fixes roots and frontier, and
+captures participant contributions.  No driver step discovers collector or
+scheduler state.
+
+The driver seals the exact page map and receipt, preserves every candidate-sealed
+dirty generation into immutable backing using reserved resources, and calls
+provider release with \status{:sealed}.  The gate drops and mutators resume.
+The driver drains durable blocks and publishes the complete manifest through
+the slot-write boundary in \Cref{sec:publication}.  Only then does the token
+return \status{:committed}.
+
+\section{Successful checkpoint trace}
+\label{sec:percival-success}
+
+Let image \code{IMG-1} have 4096-byte pages.  Manifest \code{M0} is committed
+in slot 0.  Heap pages \code{P3}, \code{P7}, and \code{P9} and runtime pages
+\code{Q0} and \code{Q1} are allocated at generations \code{g1}.  Context
+\code{T1} writes \code{A} on \code{P7}; its first write preserves \code{P7.g1}
+and creates live \code{P7.g2}.  Context \code{T2} writes \code{B} on \code{P3},
+creating \code{P3.g2}.  Neither mutation is acknowledged.
+
+\begin{enumerate}
+  \item The driver reserves candidate 41, including preservation frames
+    \code{F20} and \code{F21}.  Its durable issue sequence has consumed
+    candidate id 41, parent key \code{M0}, and candidate-manifest key
+    \code{CM41}.  Provider admission returns reservation \code{R-41},
+    registry digest \code{D-9}, and status \status{:admitted}.  The driver
+    then creates stable receipt \code{T-41}; the publication gate is held.
+  \item Provider fence stops \code{T1} and \code{T2}, obtains coverage,
+    settles every participant, drains image-changing service work, fixes roots
+    and frontier 812, and captures cut \code{C-41} and bundle \code{B-41}.
+  \item The driver seals \code{P3.g2} and \code{P7.g2}; the other pages use
+    \code{:parent}.  Receipt \code{SR-41} includes candidate 41, the page-map
+    digest, frontier 812, and \code{D-9}.  Provider seal transfers bundle
+    ownership to the driver.
+  \item Reserved frames preserve \code{P3.g2} and \code{P7.g2}; both copies
+    verify and remain immutable.  Provider release resumes mutators.
+  \item A later write to \code{P7} faults while its sealed-generation claim
+    remains read-only.  It wins the claim, verifies the already preserved
+    immutable backing, advances the generation to \code{P7.g3}, and changes
+    only the successor mapping to writable; \code{P7.g2} remains unchanged.
+    The write is outside checkpoint 41.
+  \item The driver writes and flushes the sealed generations and state block,
+    writes and flushes candidate manifest \code{CM41} containing candidate 41
+    and parent key \code{M0}, then submits and flushes slot 1.  The pending
+    record for \code{CM41} is now resolved.  Token \code{T-41} returns
+    \code{41, :committed, nil}; id 41 is not available to a later retry.
+\end{enumerate}
+
+\section{Aborted and uncertain traces}
+
+Suppose settle or preservation rejects while the provider still owns the
+stop.  The driver first calls \code{driver-abort-candidate}: generation-guarded
+cleanup removes only this candidate's interests, preserves current and
+retained bytes, settles I/O, and releases unpublished copies through their
+routes.  It then calls provider release with \status{:aborted}; the provider
+cleans participants according to reached stages and resumes execution.  The
+token returns \code{nil, :aborted, :settle-failed} or the specific reason.
+After an earlier \status{:sealed} release but before slot submission, the same
+driver cleanup runs without a second provider/participant release.
+No incomplete manifest is selectable.
+
+For an uncertain publication, suppose slot 1 write submission succeeds but its
+flush reports device failure.  Candidate 42 has parent key \code{M41},
+candidate-manifest key \code{CM42}, and a durable pending record naming
+\code{CM42}.  The driver cannot know whether slot 1 reached durable media.  It
+marks token \code{T-42} \status{:indeterminate}, retains the complete
+candidate and prior manifest, performs no unseal or reclamation, and enters
+closed failure.  Awaiting the live token signals a closed-failure
+condition with \status{:publication-indeterminate}; it never returns a normal
+\status{:aborted}.  Recovery first settles or stops old storage I/O, verifies
+both slots, selects whichever complete slot is actually durable, and then
+resolves the externally supplied receipt \code{T-42} as committed if selected
+or aborted if its parent is selected.  If the receipt was stored only in the
+rolled-back image, it cannot be awaited after restart.  A live read of storage
+cannot decide this result.
+
+The same rule covers crashes: before slot submission the previous manifest is
+selected; after submission but before flush acknowledgement either complete
+manifest may be selected; after flush the new manifest is selected.  Recovery
+never combines pages from both.
+
+\section{Paging trace}
+\label{sec:percival-paging}
+
+After \code{M41} commits, \code{P9.g1} remains reachable through its parent
+manifest and is nonresident.  \code{T1}'s read at an address in \code{P9}
+causes the client handler to claim fault request \code{FR-7} and suspend the
+context.  Residence resolves \code{P9.g1}, reserves frame \code{F12}, transfers
+4096 bytes from the manifest chain, verifies the checksum, installs \code{F12}
+read-only, and wakes \code{T1}.  A second reader joins the same generation
+request and does not install a second frame.
+
+A write by \code{T1} faults on the retained shared generation.  The atomic
+claim winner verifies and uses the already committed immutable backing for
+\code{P9.g1} through \code{M41} and its parent \code{M0}; it does not copy
+\code{P9.g1} into an unnecessary \code{F13}.  While the retained generation
+claim is held, \code{F12} remains read-only.  The first write fault advances the
+page under its generation guard, creates live \code{P9.g2} on \code{F12},
+changes only that successor mapping to writable, and records dirty epoch 3.
+The durable bytes named by \code{M41} do not change.  If the frame is lost
+before the preservation claim is acquired, the writer retries page-in for the
+current generation; once the claim is held, its transfer lease prevents
+preservation eviction.  It never grants write access to preserved backing.
+
+\section{Recovery and reclamation}
+
+Recovery first settles old I/O, verifies protected roots, and recovers backing
+ownership through the storage client, then performs materialization, provider restore,
+participant validation, supplied-receipt resolution from the fixed pending
+candidate directory, shared-protection setup, and dirty epoch derivation before
+provider activation.  A receipt is required to await a candidate that was not
+part of the selected image.  The selected manifest restores
+\code{P3.g2} and \code{P7.g2}, resolves parent references for unchanged pages,
+and restores roots, execution contexts, allocator state, weak/finalizer state,
+and participant descriptors through their owners.  No general page-in,
+allocation, scheduling, or finalizer runs before activation.
+
+After a later manifest makes \code{M0} unnecessary, its generations become
+reclaimable only when no retained manifest, log suffix, transfer, lease, or
+pager request names them.  Root retirement is crash-safe before the driver
+calls \code{release-copy}; the storage client decides when physical space
+becomes reusable.  Retired page identities additionally require the object
+manager's safe-retirement certificate.
+Reclamation may be interrupted and repeated without changing the selected root.

@@ -1,0 +1,113 @@
+\chapter{Transparent Mutation and Write-Ahead Logging}
+\label{chap:wal}
+
+The optional \code{percival-wal} profile adds an ordered redo suffix so that a
+mutation can be acknowledged before the next checkpoint.  The reference
+\code{percival-checkpoint} profile acknowledges only committed cuts and needs
+no log.  Logging remains below ordinary Lisp allocation and stores; it does
+not introduce application records, serialization calls, or SQL.
+
+\section{Mutation stream and log objects}
+\label{sec:wal-record}
+
+The mutation observer supplies allocation/provisioning, initialized ranges,
+stores, reference publication, roots, and identity-retirement events required
+by the selected recovery boundary.  Movement is logged when it changes image
+bytes or references.  Object death remains the object manager's fact: the log
+records its resulting writes and reuse barriers, not an invented semantic
+\code{DELETE} operation.
+
+The fabric's log component owns its record and segment objects.  They are
+opaque inputs to its reserved append, frontier, and replay behavior, not
+public \code{wal-record} or \code{wal-segment} layouts.  The data plane's
+\code{(record log record) => lsn} appends an admitted mutation description;
+only the log implementation constructs and interprets that description.
+It assigns LSNs and computes the durable frontier from verified, sealed,
+flushed output.  Checkpoint code consumes that frontier, not segment fields.
+
+A selected log format defines its versioned framing, byte order, lengths,
+integrity coverage, and encodings of the mutation operations.  Recovery must
+identify the image and epoch, order each mutation, locate its logical target,
+and recover its complete payload without process pointers.  A reference
+publication encoding identifies source and target and orders publication; the
+reference bytes themselves are carried by the corresponding redo store.
+The format is owned by the log implementation, not a Common Lisp struct ABI.
+A missing or incompatible decoder rejects the image before activation.
+
+\section{Ordering and reservation}
+\label{sec:wal-ordering}
+
+The redo component merges per-thread buffers into one ordering domain, by
+default in reservation order at merge.  Provision precedes stores into a new
+range.  Reference publication cannot be acknowledged before the initialization
+needed to recover its target.  Reuse follows every retained reference to the
+old identity.  Checkpoint commit follows the page and log evidence needed by
+its manifest; truncation follows durable publication of a root that no longer
+needs the prefix.  Storage locators never replace logical page identities.
+
+The profile specifies fences relating the mutator store, append, dirty state,
+and durability operations.  A callback's source-code order alone cannot prove
+that the home store reaches persistent media after its recovery evidence.
+For a policy permitting durable home overwrite before checkpoint publication,
+the required undo or redo evidence must already be durable.  Checkpoint-only
+COW avoids that overwrite entirely.
+
+A mutation reserves log capacity before it can destroy the only recoverable
+bytes.  Per-thread chunks may make the common store a bounded append.  Bulk
+operations reserve their declared maximum or split into recoverable units.
+Failure is \status{:log-full}; blocking policy may wait for log drain or
+checkpoint progress before the store becomes visible.  Nonblocking contexts
+need preallocated capacity or must be excluded from persistent mutation.
+\code{percival-wal} selects store redo and requires its compiler/runtime store
+barrier; the checkpoint-only profile requires no such barrier.
+
+Other grains are possible but are not silently substituted: undo needs old
+bytes before overwrite; page redo needs a consistent capture point; a hybrid
+must preserve both ordering and atomicity when coalescing records.  Workload
+tradeoffs are material \cite{pmtransactions}; changing the grain requires
+another admitted profile, not a different encoding of the same guarantee.
+
+\section{Integrity and durability}
+
+A segment's encoding binds ordered records into a complete integrity chain,
+including its predecessor and seal.  Recovery accepts a record only when its
+header, payload, enclosing bounds, and entire required chain validate and the
+segment satisfies the durability predicate.  A torn suffix is rejected at its
+first invalid record.  Open/sealed/durable/torn are execution facts, not
+mandatory disk-state fields.  A checksum detects corruption; authentication
+requires an explicitly selected transform.
+
+In \code{percival-wal}, a mutation prefix is acknowledged either by durable
+redo covering it with all required ordering edges, or by a committed checkpoint
+at or after it.  The frontier is the greatest LSN meeting that predicate.
+Store completion, eviction, log append, and remote acknowledgement alone do
+not establish it.  The application token denotes that prefix or consistency
+fence, not a row transaction.  Exactly-once irreversible external effects
+still require a higher protocol, such as an outbox or two-phase interaction.
+
+\section{Checkpoint, replay, and reclamation}
+
+A checkpoint is the complete base; the log is its ordered suffix.  Page images
+cover redo for their address ranges up to their capture point, so those records
+need not replay.  An eviction copy is not necessarily logged, and durable redo
+does not make an incomplete manifest selectable.
+
+Recovery selects one verified manifest and replay start, then traverses the
+valid durable suffix in LSN order.  Redo stores write their bytes at their
+logical page offsets; provisioning establishes a page; retirement removes the
+old identity.  Each operation is idempotent or guarded by the saved last-applied
+LSN so an interrupted replay cannot repeat a non-idempotent effect.  Covered
+records are skipped.  The initial implementation materializes a page before
+applying records; a lazy replay route requires equivalent results.  Runtime
+and object-manager state validate while execution remains stopped.
+
+Prefix and segment reclamation uses the same copy-ownership boundary as
+checkpoint storage.  The new root is durable first; no retained root, suffix,
+transfer, pager request, or lease may still need the released copy.  The log
+releases through its route, not by editing a device freelist.  The storage
+client decides when the dead space is physically reusable.
+
+TreeSLS motivates transparent whole-system persistence \cite{treesls}; its
+capability-tree representation is not a required record layout here.
+Replication and shared-image WAL remain separate protocols in
+\Cref{chap:replication}, not a consequence of selecting this single-node log.

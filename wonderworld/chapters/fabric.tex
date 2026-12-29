@@ -1,0 +1,180 @@
+\chapter{Storage Fabric and Data Plane}
+\label{chap:fabric}
+
+The fabric composes routes between storage domains.  The common data plane
+owns logical page generations, copy authority, leases, and completion facts.
+A route performs a transfer; a policy selects when to use it.  This follows the
+mechanism/policy boundary of device-mapper and PADS
+\cite{devicemapper,dmcache,pads}, above a runtime's logical pages rather than
+its device blocks.
+
+\section{Domains and routes are protocol objects}
+
+A domain is an opaque target of the storage operations in \Cref{chap:client}.
+It is not a capability record that every client must reproduce.  The mapped
+domain supplies processor-accessible frames; other domains may supply
+compressed memory, durable blocks, or remote storage.  A durability claim
+names a failure boundary, such as process crash, power loss, or one-replica
+loss.  Write completion alone establishes none of them.
+
+A route encapsulates its destination, encoding, inverse, integrity checks, and
+execution resources.  Clients need not expose allocation granularity, segment
+layout, scratch fields, or a list of transform records.  The route must reject
+a purpose it cannot implement; it cannot promise durability and discover only
+after the stop that its destination lacks the required ordering operation.
+
+\begin{lstlisting}[caption={Cold route construction and binding.}]
+(defgeneric make-storage-route (client domain))
+  ; => route
+(defgeneric compose-routes (first second))
+  ; => route
+(defgeneric bind-route (fabric purpose route))
+  ; => fabric
+\end{lstlisting}
+
+\code{make-storage-route} constructs an opaque storage route that borrows the
+client and domain and uses their backing and I/O operations.  It allocates no
+backing yet.  \code{compose-routes} records forward execution of first then
+second and inversion in reverse order.  The second step consumes the first
+step's verified representation of the same generation, not a new page identity.
+The composer admits the second step for the first step's worst-case encoded
+output, not its expected compression ratio.  Both steps must preserve the
+complete input or supply a verified inverse.  For example, compression's inversion
+metadata travels with the encoded bytes into the storage step.  Intermediate
+buffers belong to execution, not to the final recovery root.  Composition
+order matters: encryption before deduplication is not its reverse.
+
+\code{bind-route} installs the route for a purpose in an unpublished fabric
+and returns that same fabric.  The cold calls may allocate and signal a
+configuration error with \status{:route-unavailable},
+\status{:unsupported-purpose}, or \status{:insufficient-reserve}; failure
+leaves the input objects unchanged.  Finalization validates the composed
+behavior and freezes its bindings.  A published fabric is not modified in
+place.  Cloning or rebinding prepares a successor plan under the existing
+construction-permit protocol.  Plans may share immutable routes, never mutable
+reservation state.  Every client, decoder, and route installation remains live
+while any plan, reservation, or retained copy can use it, including at restart.
+
+\section{Transfer ownership}
+
+\begin{lstlisting}[caption={A route admits and executes bounded work.}]
+(defgeneric reserve-transfer (route maximum-bytes))
+  ; => reservation, status, reason; :admitted or :rejected
+(defgeneric transfer (route generation reservation))
+  ; => copy, status, reason; :verified, :rejected, or :indeterminate
+(defgeneric release-transfer (route reservation))
+  ; => no values; idempotent
+(defgeneric release-copy (route copy))
+  ; => no values; idempotent
+\end{lstlisting}
+
+\code{reserve-transfer} is cold admission.  It may allocate and perform
+fallible I/O.  It reserves final backing, intermediate buffers, inverse
+metadata, verification work, request/completion storage, and cleanup for at
+most \code{maximum-bytes} input bytes.  The reservation owns these resources;
+no destination or resource-provider object is required from its caller.
+Rejection returns \code{nil}, \status{:rejected}, and a stable reason and
+retains nothing.  Composed admission acquires its steps in execution order and
+unwinds a partial acquisition in reverse order.
+
+Every route that can produce committed backing is admitted before the stop.
+The driver reserves the declared maximum sealed set before checkpoint fencing.
+A nonallocating fault path uses slots reserved before that path is enabled;
+it does not call cold admission.  Admission checks the requested failure
+boundary and execution constraints as well as storage capacity.  A destination
+that cannot honor them rejects before the stop, not during capture.
+
+\code{transfer} consumes an admitted slot once and binds it to the exact
+immutable generation.  It holds the source transfer lease through I/O and
+integrity verification.  Only \status{:verified} returns a complete verified
+copy and transfers its destination ownership and required release resources
+to the caller.  Other results
+return \code{nil}; their destinations remain reservation-owned.  The copy is
+an opaque fabric object, not an extent schema for policies to inspect.
+A storage route uses the client's stable encoded reference unchanged;
+composition carries inverse metadata in the final stored bytes rather than
+wrapping that reference in another allocator layout.  The driver captures
+the reference as a bounded opaque byte string in the manifest or state sink.
+Restore recreates that same value from verified bytes and binds the retained
+route/inverse before use.  The storage client accepts it directly for I/O and
+ownership recovery.  Missing route, domain, or encoding compatibility rejects
+restart; no callback introspects \code{copy.field} values or Lisp layouts.
+Verification grants the requested staging or log role; only manifest
+publication can grant committed authority.
+
+\code{release-transfer} settles requests, drops source leases, and releases
+remaining execution resources and any destination not handed off.  It never
+releases a handed-off copy.  After \status{:indeterminate}, both source leases
+and destination remain held until I/O settles.  A cancellation request alone
+is not quiescence.  If I/O cannot settle, cleanup enters closed failure and
+retains both; no extent is physically freed while an old request may use it.
+
+The driver calls \code{release-copy} after every live-generation, candidate,
+retained-root/parent, log, transfer, pager, and lease interest has ended.
+For a published copy, obsolete-root retirement is crash-safe first; for an
+unpublished copy, driver-owned abort first settles its candidate I/O.
+The route releases backing through its storage client, never driver extent
+inspection.  Unknown settlement retains ownership in closed failure with
+\status{:ambiguous-completion}; repetition cannot release a later allocation.  Release promises neither immediate physical reuse nor discard.
+A freelist client may reuse safe dead space; an append-only client may retain
+it until segment reclamation.  The call sequence is identical.
+
+Admission can reject \status{:route-unavailable} or
+\status{:insufficient-reserve}.  Before I/O, transfer rejects an input
+generation larger than its admitted \code{maximum-bytes} with
+\status{:insufficient-reserve}, retaining the reservation for release.
+Once the input fits, an encoded-output bound violation or an execution-resource
+shortfall inside that reservation is a construction defect, not a new capacity
+rejection.  Execution reasons also include
+\status{:stale-generation}, \status{:integrity-failure},
+\status{:storage-failure}, \status{:short-io}, and
+\status{:ambiguous-completion}.  A bound violation on an admitted path is a
+construction defect and enters closed failure.  Ambiguous completion never
+authorizes release of in-flight backing.
+
+\section{The rest of the data plane}
+
+The existing logical-page operations are independent of allocator organization:
+\code{(provision namespace page-id) => page} establishes generation zero;
+\code{(acquire page kind) => lease} obtains a residence, no-fault, or transfer
+lease; \code{(install page frame protection) => page} installs verified current
+bytes; \code{(protect page protection) => page} changes access permissions at
+the client's visibility point.  Provision rejects duplicate identities or
+exhausted capacity; acquire rejects unavailable leases or exhausted reserves;
+install rejects a stale generation or mapping conflict.
+
+\code{(record log record) => lsn} appends reserved, ordered log evidence and
+rejects \status{:log-full} or \status{:not-reserved}.
+\code{(seal candidate page-map frontier) => seal-receipt} binds the page map
+and non-page cut to the provider's one-time seal transfer. The selected page
+sources may include its held private copies; adoption follows
+\Cref{sec:generation-state}, not a read of newer live bytes.
+\code{(publish manifest bootstrap-slot) => manifest-generation} performs the
+publication protocol in \Cref{chap:checkpoint}.
+\code{(wait fact) => fact} waits on a monotonic identity-bound completion, not
+an unversioned boolean.  Their machine operations remain in \Cref{chap:client}.
+
+\section{Authority, identity, and resources}
+\label{sec:resource-accounting}
+
+Cache is reconstructible optimization; staging protects an operation or live
+source; log authority depends on a durable frontier; committed authority comes
+from a published manifest.  Equal bytes do not imply equal authority.  In
+particular, a sole live staging copy is retained even when its ordinary cache
+policy would discard it.  A replica acknowledgement does not publish a local
+manifest.
+
+Logical page identity is not a device offset.  The fabric preserves its
+recoverable reference when a storage client relocates backing.  Physical
+space is reusable only after all ownership interests end.  Logical page and
+region reuse additionally require the owner's retirement certificate and the
+retention checks in \Cref{sec:reclamation-protocol}.
+
+There is no public resource-declaration layout.  Finalized plans and admitted
+reservations own the bounds and resources of their operations: frames,
+requests, completions, backing, log capacity, leases, queues, and the permitted
+allocation/fault behavior.  Finalization rejects a route whose complete
+execution and inverse cannot fit its reserve or whose wait has no producer.
+The progress reserve must close the fault path without recursively obtaining
+the resource being recovered.  This is an operation contract, not permission
+to replace a bound with a best-effort estimate.

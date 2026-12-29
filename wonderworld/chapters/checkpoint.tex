@@ -1,0 +1,560 @@
+\chapter{Checkpoint, Cut, Publication, and Recovery}
+\label{chap:checkpoint}
+
+A checkpoint records one consistent cut of the logical image and publishes it as
+a durable recovery root.  \wonderworld{} owns the checkpoint driver, candidate,
+page-generation preservation, manifest, publication, and reclamation.  The host
+image coordinator owns the execution stop, root snapshot, participant
+inventory, state capture, restart validation, and activation barrier.  The
+coordinator is passed through the consistency-provider protocol below; it is
+not a second driver.
+
+Exactly one driver is active for an image.  Its registry entry is passive state.
+A provider fence must never invoke a public checkpoint request or otherwise
+start another driver.  This rule prevents two candidates, stops, or manifests
+from sharing one image.
+
+\section{The normative callable protocol}
+\label{sec:provider-protocol}
+
+The following twenty-two operations are the complete cross-layer declaration
+set.  This section is their sole normative home.  A deployment may implement
+them as direct entries rather than generic dispatch, but it preserves argument
+order, result identity, ownership, failure states, and visibility points.
+
+\subsection{Consistency provider}
+
+The host image coordinator implements these eight operations.  \code{nil}
+reason means success.  Requests, reservations, cuts, bundles, descriptors, and
+receipts are opaque protocol objects, not required Lisp record layouts.
+Their identities and ownership transfers are normative.  Any object used on a
+stopped or nonallocating path is supplied before that path begins.
+
+\begin{lstlisting}[caption={Consistency-provider ABI.}]
+(defgeneric consistency-admit (provider request resources))
+  ; => reservation, status, reason
+  ; status: :admitted or :rejected
+(defgeneric consistency-cancel (provider reservation))
+  ; => no values; idempotent; pre-stop cleanup
+(defgeneric consistency-fence (provider reservation))
+  ; => cut, bundle, status, reason
+  ; status: :captured or :rejected
+(defgeneric consistency-seal (provider reservation cut seal-receipt))
+  ; => bundle; one-time ownership transfer
+(defgeneric consistency-release (provider reservation outcome))
+  ; => no values; idempotent; outcome :sealed or :aborted
+(defgeneric consistency-restore (provider restart-context))
+  ; => restored, status, reason
+  ; status: :restored or :rejected
+(defgeneric consistency-validate (provider restored))
+  ; => valid-p, reason
+(defgeneric consistency-activate (provider restored))
+  ; => no values; single activation barrier
+\end{lstlisting}
+
+\code{consistency-admit} runs before a public token exists.  The immutable
+request fixes the image, mode, durability predicate, and bounds; the driver
+has provisioned storage and I/O through route admission.  Success freezes a
+complete registry generation and inventory digest and reserves every
+participant, contribution sink, cut, gate, and cleanup resource.  Driver-owned
+backing and preservation capacity cover the maximum sealed set.  No fallible
+allocation, discovery, or capacity decision remains for fence, seal, or release.
+Rejection retains no provider reservation.  Reasons include \status{:busy},
+\status{:insufficient-reserve}, \status{:inventory-incomplete},
+\status{:unsupported-mode}, \status{:sealed-set-exceeded}, and
+\status{:pause-bound-exceeded}.
+
+State ownership is registered before reachability: ordinary objects and fields
+inside an admitted region do not need individual declarations. New owning
+regions, participants and exceptional non-image resources do.  Admission rejects an incomplete inventory, an active construction
+permit, or another candidate.  It fixes four distinct orders: acquisition
+order for reverse pre-stop cancellation; registry order for fences and
+participant contributions; topological transition order for settle and reverse
+post-stop cleanup; and topological restart order for restore, validation, and
+activation.  Ties use registry position.  Participant dependency edges come
+from the registry; state restart edges come from state declarations.  Missing
+edges and cycles reject admission.  Equal orders in one profile do not make
+their meanings interchangeable or mandate four vector fields.
+
+\code{consistency-cancel} is idempotent pre-stop cleanup.  It releases
+successful participant reservations in reverse acquisition order without a
+cut.  A failed participant reservation cleans its own partial acquisition;
+a later failed admission cannot invalidate an earlier cancellation.
+
+\code{consistency-fence} performs one fixed cut. A stopped provider stops the
+admitted scopes and obtains established execution \emph{coverage}. A provider
+with guarded private run-ahead may instead prepare owner-local copies and saved
+continuations before all actors join. Its profile must prevent post-join
+shared effects and observations, preserve every referenced source, and account
+for deferred scheduler deliveries. An ordinary scheduler stop token does not
+by itself establish that coverage. The coverage identifies the selected saved
+views and excludes changes to the remaining shared image state.
+
+The provider passes the same established coverage to every participant's settle
+operation. It settles in transition order, fixes final roots and the mutation
+frontier, then invokes participant fence in registry order. Final contribution
+capture begins only after that frontier. Earlier private copies are provisional
+inputs, not an earlier Seal or committed cut. The contribution identifies their
+logical pages and reserved sources; final capture selects those copies, never
+advancing live private bytes. Quiescence covers state selected for the cut,
+including service effects, not completion of every collector cycle. After the
+fence the driver adopts selected copies through its ordinary Seal transition.
+
+Success returns a cut binding the candidate, execution generation, final
+roots and contexts, mutation frontier, and frozen inventory, together with the
+preallocated ordered contribution bundle.  Rejection returns nil cut and
+bundle, but the reservation retains every entered participant/stage for
+cleanup.  Reasons include \status{:settle-failed}, \status{:capture-failed},
+and \status{:inventory-changed}; rejection does not imply that no stop or
+participant transition occurred.
+
+The driver seals its page map and WAL frontier and calls
+\code{consistency-seal} once.  Reserved nonallocating code matches the receipt's
+candidate, page-map digest/count, WAL frontier, inventory digest, and driver
+to the captured cut.  Success returns the same bundle identity and transfers
+it to the driver.  A mismatch is fatal: retain stop and gate, publish nothing,
+and reject ordinary execution, allocation, faults, and checkpoint requests.
+Only the predeclared administrative closed-failure or restart path may run.
+
+\code{consistency-release} is idempotent for any reached stage.  With
+\status{:sealed}, it ends participant fences, drops the gate, and reopens
+covered operations; guarded private work may already have resumed. Then the driver keeps candidate reservations and the bundle through
+publication.  With \status{:aborted}, it cleans provider and participant
+resources in reverse transition order, using only reached-stage state even
+when the cut is nil.  First the driver must remove its candidate interests
+through \code{driver-abort-candidate}; provider release never changes page
+bytes, protection, or driver-owned backing.  These are ownership rules, not
+required stage-bit or optional-cut fields.
+
+At restart, \code{consistency-restore} consumes the selected verified
+manifest, recovery pager, mapping client, supplied descriptor storage,
+pending-candidate directory, and failure reporting storage.  It validates
+participant and state dependency graphs, restores in restart order, and
+returns the supplied coordinator token.  Validate checks all restored state
+and records the participant/state identity on rejection.  Activate runs once,
+only after all validation.  Its prebound code uses supplied storage and makes
+scheduling, allocation, ordinary page-in, faults, and finalizers visible at
+one barrier.  There is no recoverable activation failure: a fault closes the
+image before it becomes visible.
+
+\subsection{Driver abort}
+\label{sec:driver-abort}
+
+The driver owns candidate page interests throughout the candidate.  After a
+sealed provider release it also owns candidate I/O.  It uses one bounded
+internal operation for candidate abort:
+
+\begin{lstlisting}[caption={Driver-owned candidate abort.}]
+(defgeneric driver-abort-candidate (driver candidate reason))
+  ; => no values; idempotent; driver-owned cleanup
+\end{lstlisting}
+
+This is driver cleanup, not a provider or participant operation.  It uses
+preallocated state and the page's atomic generation claim to remove only the
+matching page, sealed generation, and candidate interest.  It preserves live
+bytes and retained backing and restores writable protection only when no
+remaining generation, manifest, lease, or ordinary read-only reason forbids it.
+
+It settles candidate transfers and calls \code{release-transfer}; for a
+verified copy that was handed off but is now unneeded it calls
+\code{release-copy}.  I/O leases end before any destination release.  If I/O
+cannot settle, closed failure retains the candidate and backing.  Before
+provider \status{:sealed} release, abort runs under its stop and is followed
+by provider \status{:aborted} release.  After that release but before slot
+submission, driver abort runs alone, preserving newer live generations and
+never releasing the provider or participants twice.  After slot submission
+uncertainty is handled by restart, not abort.
+
+\subsection{Image participants}
+\label{sec:participant-protocol}
+
+A participant owns its logical state and its settle invariant.  The following
+eight operations are the participant ABI:
+
+\begin{lstlisting}[caption={Image-participant ABI.}]
+(defgeneric checkpoint-reserve (participant request resources))
+  ; => reservation
+(defgeneric checkpoint-cancel-reservation
+    (participant request reservation))
+  ; => no values; idempotent; pre-stop cleanup
+(defgeneric checkpoint-settle (participant request reservation coverage))
+  ; => ready-p, reason
+(defgeneric checkpoint-fence (participant cut reservation))
+  ; => contribution, status, reason
+(defgeneric checkpoint-release (participant reservation outcome))
+  ; => no values; outcome :sealed or :aborted
+(defgeneric restart-restore (participant participant-entry restart-context))
+  ; => restored-token, status, reason
+(defgeneric restart-validate (participant restored-token))
+  ; => valid-p, reason
+(defgeneric restart-activate (participant restored-token))
+  ; => no values
+\end{lstlisting}
+
+\code{checkpoint-reserve} may allocate or perform fallible I/O.  It reserves
+bounded contribution/state sinks and all retention and cleanup resources.
+Failure reports a stable reason and releases its partial acquisition.
+Pre-stop cancellation uses only request and reservation and is idempotent;
+after a stop, cleanup uses \code{checkpoint-release} and retained reached-stage
+state, never a required non-nil cut.
+
+\code{checkpoint-settle} receives the established coverage and performs the
+participant's bounded internal transition to its declared restartable boundary.
+An idle collector is one such boundary; a completely recorded marking packet
+boundary is another.
+It returns true/nil reason, or false/a stable reason at a safe abort boundary.
+It does not allocate, request another stop, or invoke a public checkpoint.
+The provider calls every settle before any fence; the participant, not
+Wonderworld, chooses whether to finish a collection, preserve its continuation,
+retain owner-local allocation state, or reject an unsupported active operation.
+
+\code{checkpoint-fence} only captures the settled cut into reserved storage.
+It returns the supplied contribution identity, \status{:captured}, and nil
+reason, or \status{:rejected} and a stable reason.  It performs no discovery,
+allocation, or heap/root transition.  The bounded contribution preserves state
+identities, dispositions, versions, used lengths, integrity, and participant
+order without prescribing their memory layout.
+
+With \status{:sealed}, release ends the fence but leaves driver-owned
+contributions and candidate backing live.  With \status{:aborted}, it cleans
+only reached resources, including reservations that never entered settle,
+while preserving live state and retained sharing.  Restore consumes this
+participant's one verified manifest entry, runs state restorers in dependency
+order into supplied tokens, and returns \status{:restored} or
+\status{:rejected}.  Validate returns a boolean and stable reason.  Activate
+uses prebound, nonallocating code only after global validation; none of these
+operations starts another driver.
+
+\subsection{Construction permits and state declarations}
+\label{sec:image-state}
+
+A construction that mutates the admitted image obtains a permit before its
+first managed mutation and keeps it through publication or complete rollback.
+The host coordinator protects the permit count, checkpoint owner, and registry
+publication with a short guard, not with a lock held across I/O or participant
+calls.  The three construction operations are:
+
+\begin{lstlisting}[caption={Image construction permit ABI.}]
+(defgeneric begin-image-construction (image))
+  ; => permit, status, reason
+  ; status: :admitted or :rejected; rejection :publication-gated
+(defgeneric finish-image-construction (image permit prepared-generation))
+  ; => no values; publishes descriptors before reachability
+(defgeneric abort-image-construction (image permit))
+  ; => no values; caller has restored private state
+\end{lstlisting}
+
+Begin rejects with \status{:publication-gated} while a checkpoint gate is held
+or while the image has no capacity for the permit.  Finish validates and
+publishes the prepared registry generation under the short guard, then makes
+new components reachable and drops the permit.  It never overwrites a newer
+published generation.  Abort drops the permit only after temporary state is
+unreachable or the previously registered state has been restored; it is
+idempotent after completion.  A checkpoint request from a permit owner returns
+\status{:construction-active} without waiting.  A stuck permit keeps admission
+at \status{:busy}; elapsed time cannot revoke it or manufacture a rollback.
+
+The image-state declaration is also part of this protocol:
+
+\begin{lstlisting}[caption={Stable image-state declaration.}]
+(defgeneric define-image-state
+    (image state-id owner kind location maximum-size alignment
+     disposition-function dependencies
+     capture-function restore-function validate-function))
+  ; => state-descriptor
+\end{lstlisting}
+
+\code{define-image-state} binds these arguments into an opaque declaration
+owned by the coordinator; clients do not mirror a descriptor schema.
+The participant \code{owner} supplies behavior for the named state item.
+\code{kind} classifies region, roots, execution, allocator, metadata, policy,
+or external binding.  \code{location} is admitted pages, a bounded state
+block, or \code{:none}; \code{maximum-size} is zero without a separate block.
+Dependencies give an acyclic restore order.  Construction rejects a location
+that cannot represent every supported disposition.  In particular, this is
+not a declaration of the storage client's freelist or allocation journal:
+backing ownership is recovered through \Cref{sec:storage-protocol}.
+
+The disposition function receives image mode and participant sealed phase and
+returns one disposition and encoding version:
+\status{:carry} restores the value at the cut; \status{:derive} computes it
+from named carried inputs before a consumer; \status{:rebind} preserves a
+logical owner while replacing a machine capability; \status{:inactive} leaves
+bytes unread until ordinary phase entry initializes them; and
+\status{:omit} identifies scratch outside the image.  The classification is
+per state item and cut.  A mark table may be inactive after a settled cycle or
+carried when the next cycle consults it; recovery never performs a blanket
+reset.  A carried device description may rebind its physical handle.
+
+At admission, each descriptor receives a preallocated state sink, capture token,
+and manifest-entry record.  Capture has the conceptual signature
+
+\begin{lstlisting}[caption={Bounded state callbacks.}]
+(funcall capture-function descriptor cut state-reservation sink capture-token)
+  ; => capture-token, used-length, status, reason
+(funcall restore-function descriptor manifest-entry restart-context
+         restore-sink restored-token)
+  ; => restored-token, status, reason
+(funcall validate-function descriptor restored-token)
+  ; => valid-p, reason
+\end{lstlisting}
+
+Capture and restore return the supplied token identity, use bounded supplied
+storage, and invoke prebound code only.  Capture's used length is between zero
+and the sink capacity.  Bytes after that length have no meaning.  A bound,
+version, integrity, or dependency failure rejects the candidate or image before
+activation.  Tokens and sink addresses are not written as process pointers into
+a manifest.
+
+\section{Publication gate and inventory}
+\label{sec:publication-gate}
+
+The logical gate lasts from admission through provider release.  It prevents
+registration or retirement from publishing a changed component, heap, policy,
+context, or state inventory, not ordinary allocation in a registered heap.
+Preparation outside admitted regions may proceed, but publication requires a
+construction permit.  The coordinator holds only a short ownership/publication
+guard, never a scheduler lock across participant work or I/O.  Permit owners
+cannot synchronously wait for a checkpoint that their own permit excludes;
+the construction results above apply.  A stuck permit remains \status{:busy}
+until completion or a declared rollback, never until a timeout revokes it.
+
+\section{Logical cut and manifest}
+\label{sec:logical-cut}
+
+The cut contains every admitted object, code, stack, global-cell, and runtime
+control region; placement and owner-defined allocator state; selected roots and saved
+contexts; object ABI and descriptor versions; active state needed to interpret
+the image; weak, ephemeron, finalization, cancellation, timeout, and completion
+state whose effects survive; runnable and waiting dependencies; and logical
+descriptions of external resources whose owners survive.  Page payload may be omitted only when its owner declares it inactive at this
+cut and guarantees initialization before any read or exposure. The owner's
+state establishes that disposition; no particular allocation map is required.
+Retained generations still obey the ordinary preservation rules.  Every carried pointer resolves to
+carried state or through a declared derive or rebind operation.
+
+The cut is stable only after all services that can change its selected bytes,
+roots, allocator state, or log state have completed those changes. A profile's
+live private successors are not part of that selected view.  After
+the mutation frontier is fixed, a pager may materialize only immutable bytes
+and physical mappings already named by the admitted inventory.  Control and
+deferred device events go to reserved non-image storage or are masked.  An
+anchor capture does not fault.  A participant unable to satisfy this boundary
+rejects before capture; the provider never repairs a moving cut afterward.
+
+The manifest is a driver-owned immutable recovery root, produced from the
+sealed page map and contribution bundle.  It is consumed by publication and
+restore, not inspected through a public struct or slot-accessor family.
+Its durable encoding binds the image and candidate to their compatible object
+ABI, placement, page size, inventory, roots, execution state, mutation/log
+frontiers, and verified backing references.  Unchanged generations may resolve
+through a retained parent; this never permits mixing candidate cuts.
+
+The driver serializes state contributions in validated dependency order with
+their identity, disposition, encoding version, used length, and integrity;
+participant contributions retain registry order.  Restart reconstructs
+transition and restart orders from verified dependency records, not manifest
+position.  References cannot point into omitted scratch.  Domain-local extent
+encodings and allocator recovery state remain the storage owner's concern.
+
+The image format selects a versioned, length-delimited, checksummed encoding
+for manifests, bootstrap/pending records, and exported receipts.  Its decoder
+validates bounds and compatibility before interpreting payloads; no Lisp
+object layout, process pointer, or transient stage is a disk format.
+Every referenced page, state block, required inverse, and log record is durable
+before the manifest, and the manifest before its bootstrap slot.
+
+\section{Public checkpoint operation and states}
+\label{sec:checkpoint-state}
+
+The driver exposes the following two operations:
+
+\begin{lstlisting}[caption={Public checkpoint ABI.}]
+(defgeneric request-image-checkpoint (image &key mode durability))
+  ; => checkpoint-token; signals checkpoint-rejected before admission
+(defgeneric await-image-checkpoint (checkpoint-token))
+  ; => checkpoint-id, status, reason
+\end{lstlisting}
+
+The request freezes its immutable mode and durability predicate, invokes provider
+admission, and returns a token only after admission succeeds.  Before returning
+that token, the driver allocates a candidate id from a durable bootstrap
+sequence, reserves a candidate-manifest key and parent-manifest key, and writes
+and flushes a pending-candidate record in a fixed recovery-visible bootstrap
+directory.  A consumed candidate id is never reused, including after abort,
+crash, or uncertain publication; after restart the next id is greater than the
+largest durably issued id.  Failure to establish this sequence is a closed
+admission failure; the driver cancels the provider reservation and releases
+its own resources before any token is returned.
+
+The reference profile allows one candidate. A second request returns a stable
+\status{:busy} condition. After restart, prior pending-candidate records and
+all supplied outstanding receipts must be resolved before another candidate
+is admitted or another publication is acknowledged. An unresolved candidate
+keeps admission closed.  Other pre-token failures signal
+\status{:unsupported-mode}, \status{:insufficient-reserve},
+\status{:inventory-incomplete}, or \status{:pause-bound-exceeded}; no writer
+or candidate remains after the provider cancels reservations.
+
+The public token is an opaque stable receipt accepted by
+\code{await-image-checkpoint}.  It binds the image and consumed candidate id
+to the parent and candidate manifest keys.  A terminal result may be cached;
+mutable request, cut, transfer, and cleanup stages stay driver-private.
+Receipt bytes can survive outside the image, but neither an address into
+candidate scratch nor a token rolled away with the image can do so.
+
+Before the candidate root write, the complete candidate manifest is written and
+flushed at the reserved candidate-manifest key.  It contains candidate id and
+parent-manifest key.  The pending-candidate record is updated with that key and the manifest
+locator, length, and checksum and flushed before slot-write submission; it
+remains until the candidate is resolved.  Recovery reads this fixed bounded directory as well as both
+bootstrap slots.  Boot supplies any tokens that callers preserved outside the
+image in \code{restart-context}; a token stored only in the rolled-back image
+cannot be awaited after restart.  A live terminal abort may replace the
+pending record with the receipt's cached result only after driver cleanup has
+settled its I/O; a receipt without that cache requires the still-present
+pending record for restart resolution.
+
+\code{await-image-checkpoint} waits for the driver's terminal result.  A
+committed token returns its checkpoint id, \status{:committed}, and \code{nil}
+reason.  A normally aborted token returns \code{nil}, \status{:aborted}, and
+the recorded stable reason.  If a write or flush fails after bootstrap-slot
+submission, the token becomes pending with an indeterminate terminal result;
+while the image remains live, await signals a closed-failure condition carrying
+\status{:publication-indeterminate} and never returns \status{:aborted}.  The
+driver stops participant-visible execution through the host closed-failure
+path, retains both candidate roots and all I/O leases, and does not infer a
+result from a live read.  After restart, await resolves a supplied receipt only
+from a valid pending record, candidate manifest, and selected durable slot: the
+candidate id yields \status{:committed} when the candidate slot is selected and
+\status{:aborted} with \status{:crash-before-publish} when its valid parent slot
+is selected.  If the record or candidate manifest is absent or invalid, recovery
+returns a closed \status{:unresolved-candidate} failure rather than inventing
+an abort.  A lost completion notification does not undo a committed result.
+
+The driver performs these transitions in order:
+\begin{enumerate}
+  \item \textbf{Admit.} Reserve the maximum sealed set, state/manifest space,
+    retention, diagnostics, and cleanup through cold route admission; obtain
+    provider admission and establish the durable candidate receipt.
+  \item \textbf{Fence.} Obtain the provider's settled cut and contributions.
+  \item \textbf{Seal.} Freeze the page map and WAL frontier and transfer the
+    matching seal receipt; mismatch retains stop and gate in closed failure.
+  \item \textbf{Preserve.} Bind reserved storage to each sealed generation.
+    Prefer independent immutable backing, then retention-protected staging,
+    then the installed frame.  The candidate interest remains an implicit
+    no-evict/transfer lease until verified preservation completes.
+  \item \textbf{Release.} Provider \status{:sealed} release resumes execution
+    and drops the gate, but acknowledges no durability.
+  \item \textbf{Drain.} Transfer and verify sealed generations, state blocks,
+    and required logs; flush their ordering domains and release settled
+    execution reservations, not their handed-off copies.
+  \item \textbf{Publish.} Flush the complete manifest, then write and flush
+    the alternate slot.  Only verified durable slot publication commits.
+  \item \textbf{Reclaim.} End obsolete copy interests through their routes
+    only after the retention and I/O gates in \Cref{sec:reclamation-protocol}.
+\end{enumerate}
+
+Before provider \status{:sealed} release, nonfatal failure runs driver abort
+then provider \status{:aborted} release, completing cleanup before execution
+resumes.  After that release but before slot submission, driver abort runs
+alone and completes the receipt aborted only after cleanup.  The generation
+and I/O guards are specified once in \Cref{sec:driver-abort}.  After slot
+submission there is no normal abort or reclamation: retain both complete
+roots, close execution, and resolve only at restart.  A live read can observe
+controller cache or race old I/O and therefore cannot decide durability.
+
+\section{Atomic publication}
+\label{sec:publication}
+
+Publication uses two independently checksummed bootstrap slots.  Referenced
+page generations, state blocks, and logs become durable first; then the
+manifest, then the alternate slot.  The crash boundary is slot-write
+submission, not flush acknowledgement.  Before submission only the previous
+manifest is selectable.  After submission but before flush acknowledgement,
+either complete manifest may be durable and either may be selected.  After
+flush acknowledgement the new manifest is selected.  A torn block or slot is
+ignored.  If neither slot is valid, recovery enters closed failure with
+\status{:no-committed-manifest}; it never combines data from candidates.
+
+Indeterminate live publication and all its old I/O remain retained until
+storage has settled or stopped that I/O and restart has selected a slot.  A
+separate online durability-resolution service would need a durable-outcome and
+I/O-quiescence guarantee and is not part of this profile.
+
+\section{Recovery}
+\label{sec:recovery}
+
+Bootstrap establishes physical memory, minimal mappings, storage access,
+recovery paging, and nonallocating diagnostics.  It first settles or stops old
+I/O.  Selection verifies both slots and the complete compatible candidate,
+including ABI, page size, byte order, placement, identities, and versions.
+The driver resolves pending publication from the verified directory and slots
+and supplies every protected reference to \code{recover-storage-ownership}.
+Backing allocation stays disabled until the storage owner accepts complete
+ownership evidence; missing or partial evidence is closed failure.
+
+Materialization restores the anchor and namespace using only verified immutable
+generations.  Provider restore then performs carry, derive, and rebind in
+dependency order while inactive bytes remain unread.  Validation checks the
+restored image's references, bounds, integrity, owner-defined allocator state, roots, participant/descriptor state, and weak/finalizer behavior.  Each rejection
+records the participant/state identity and prevents activation.
+
+Before the single provider activation barrier, resolve supplied external
+receipts, establish shared read-only protection for retained committed
+generations, open a monotonically derived dirty epoch, and verify first-write
+COW.  No participant-visible scheduling, ordinary allocation, general page-in,
+fault delivery, or finalizer runs before that barrier.  Bootstrap-only reads
+and backing-ownership recovery are not an early activation of the image.
+
+\section{Retention and reclamation}
+\label{sec:reclamation-protocol}
+
+A generation is reclaimable only when it is not live, no retained manifest or
+parent link names it, no log suffix, transfer, lease, or pager request needs it,
+and no backing copy has another role.  A page identity is reusable only after
+its owner supplies a safe-retirement certificate, no retained manifest or log
+needs its identity, and all transfers and leases have ended.  A region identity
+is not reused while any retained manifest names it.
+
+Reclamation first durably publishes the new root and makes obsolete-root
+retirement crash-safe.  It then releases unneeded logs and opaque copies
+through their routes, and finally returns reusable identities to their owner.
+\code{release-copy} also handles an unpublished candidate copy after
+generation-guarded driver abort settles its I/O.  Both paths are idempotent;
+unknown settlement retains ownership and reports closed failure rather than
+silently freeing storage.  Physical reuse is the storage client's decision
+and may be deferred.  An interrupted reclaim may leave orphans but never
+releases a retained fallback merely because it is not live.
+
+\section{Result codes}
+
+The core stable reasons are listed here with their producers:
+
+\begin{longtable}{@{}P{40mm}P{91mm}@{}}
+\toprule
+Producer & Stable reasons \\
+\midrule
+\endhead
+Admission & \status{:busy}, \status{:construction-active},
+\status{:publication-gated}, \status{:id-sequence-failure}. \\
+Admission & \status{:unsupported-mode},
+\status{:insufficient-reserve}, \status{:inventory-incomplete},
+\status{:pause-bound-exceeded}. \\
+Fence & \status{:inventory-changed}, \status{:settle-failed},
+\status{:capture-failed}, \status{:sealed-set-exceeded}. \\
+Preservation & \status{:preserve-failed},
+\status{:integrity-failure}, \status{:storage-failure}. \\
+Publication & \status{:publication-failed},
+\status{:publication-indeterminate}, \status{:crash-before-publish},
+\status{:seal-receipt-mismatch}. \\
+Recovery & \status{:no-committed-manifest},
+\status{:incompatible-format}, \status{:restore-failed}. \\
+Recovery & \status{:validation-failed},
+\status{:missing-required-device}, \status{:unresolved-candidate}. \\
+\bottomrule
+\end{longtable}
+
+A profile may add a reason only by specifying its producer and resulting
+transition.  In particular, \status{:publication-indeterminate} is not an
+alias for \status{:aborted}.

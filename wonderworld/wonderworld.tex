@@ -1,0 +1,128 @@
+\documentclass[11pt,a4paper]{report}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[scaled=0.85]{beramono}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{cleveref}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{enumitem}
+\usepackage{geometry}
+\usepackage{array}
+\geometry{margin=2.5cm}
+
+\hypersetup{pageanchor=false,colorlinks=true,linkcolor=blue,urlcolor=blue,citecolor=blue}
+\let\oldtoc\tableofcontents
+\renewcommand{\tableofcontents}{\oldtoc\hypersetup{pageanchor=true}}
+
+\definecolor{wwblue}{RGB}{40,60,120}
+\definecolor{wwgreen}{RGB}{20,100,20}
+\definecolor{wwgray}{RGB}{120,120,120}
+\definecolor{wwred}{RGB}{140,30,30}
+
+\newcolumntype{P}[1]{>{\raggedright\arraybackslash}p{#1}}
+
+\lstdefinelanguage{CommonLisp}{
+  morekeywords={defclass,defgeneric,defmethod,defmacro,defsystem,in-package,
+    defpackage,defconstant,defvar,defparameter,defstruct,deftype,
+    lambda,let,let*,flet,labels,if,when,unless,progn,block,return,
+    loop,do,dotimes,dolist,declare,ignore,type,inline,notinline,declaim,
+    call-next-method,next-method-p,make-instance,slot-value,typep,eq,eql,
+    the,values,multiple-value-bind,multiple-value-prog1,funcall,
+    setf,push,pop,cond,case,ecase,error,signal,handler-case,
+    unwind-protect,with-slots,with-accessors,destructuring-bind},
+  sensitive=true,
+  morecomment=[l]{;},
+  morestring=[b]",
+  alsoletter={-,:,*,+,?,!},
+}
+
+\lstset{
+  language=CommonLisp,
+  basicstyle=\small\ttfamily,
+  keywordstyle=\bfseries\color{wwblue},
+  commentstyle=\itshape\color{wwgray},
+  stringstyle=\color{wwgreen},
+  numbers=left,
+  numberstyle=\tiny\color{wwgray},
+  stepnumber=1,
+  frame=single,
+  tabsize=2,
+  showstringspaces=false,
+  breaklines=true,
+  captionpos=b,
+  xleftmargin=2em,
+  framexleftmargin=1.5em,
+}
+
+\newcommand{\wonderworld}{\textsc{Wonderworld}}
+\newcommand{\percival}{\textsc{Percival}}
+\newcommand{\clamsara}{\textsc{Clamsara}}
+\newcommand{\evha}{\textsc{Evha}}
+\newcommand{\threst}{\textsc{Threst}}
+\newcommand{\snowgrave}{\textsc{Snowgrave}}
+% Allow line breaks at an identifier's existing hyphens, never add new ones.
+\newcommand{\code}[1]{{\ttfamily\hyphenchar\font=45\relax
+  \hyphenpenalty=10000\relax\exhyphenpenalty=50\relax #1}}
+\pdfstringdefDisableCommands{\def\code#1{#1}\def\status#1{#1}}
+\newcommand{\package}[1]{\code{#1}}
+\newcommand{\must}{\textbf{must}}
+\newcommand{\mustnot}{\textbf{must not}}
+\newcommand{\should}{\textbf{should}}
+\newcommand{\status}[1]{\code{#1}}
+\newcommand{\outofscope}[1]{\par\medskip\noindent\textbf{Out of scope.} #1\par\medskip}
+
+\title{\textbf{\wonderworld{}}:\\
+A Policy Architecture for Transparent, Persistent Lisp Images\\
+\large Reference profile: single-node \percival{}}
+\author{Iska Mag}
+\date{Peer-ready specification}
+
+\begin{document}
+\emergencystretch=2em
+\maketitle
+
+\begin{abstract}
+\noindent
+\wonderworld{} is a portable Common Lisp architecture for managing the
+residency, storage, checkpoint, and recovery of one mutable Lisp image.  It
+separates logical-page state and storage transfers from composable residence,
+routing, and checkpoint policy.  A host supplies virtual-range reservation,
+frames, mappings, fault delivery, context suspension, and storage I/O; the
+policy core specifies ownership, ordering, and failure results.
+
+The \percival{} reference profile preserves a direct image: objects are not
+serialized into application records, and stable virtual addresses continue to
+denote ordinary Lisp objects while their pages move among volatile and durable
+storage.  This specification defines transparent page faults,
+copy-on-write preservation, a settled image cut, an atomically published
+manifest, crash recovery, and retention-aware reclamation.  An optional redo-log
+profile is specified separately; no distributed profile is included.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+\input{chapters/introduction}
+\input{chapters/model}
+\input{chapters/fabric}
+\input{chapters/composition}
+\input{chapters/client}
+\input{chapters/residency}
+\input{chapters/wal}
+\input{chapters/checkpoint}
+\input{chapters/percival}
+\input{chapters/integration}
+\input{chapters/replication}
+\input{chapters/testing}
+\input{chapters/related}
+\input{chapters/glossary}
+
+\bibliographystyle{alpha}
+\bibliography{wonderworld}
+
+\end{document}

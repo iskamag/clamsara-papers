@@ -1,0 +1,103 @@
+\chapter{Purpose, Scope, and Authority}
+\label{chap:introduction}
+
+\wonderworld{} is a portable Common Lisp architecture for the residency,
+storage, checkpoint, and recovery of one mutable Lisp image.  It keeps ordinary
+object access unchanged.  The image is a set of admitted virtual regions whose
+logical pages can be resident in frames, represented by immutable backing
+copies, or absent from physical memory.  A policy selects routes and waits for
+the facts that make each transition safe; a host supplies the mechanisms that
+can only be implemented by its runtime, processor, memory manager, and storage
+system.
+
+The reference profile, \code{percival-checkpoint}, combines transparent page
+faults, copy-on-write preservation, a settled image cut, an immutable manifest,
+and crash recovery.  It does not use a redo log.  \code{percival-wal} is an
+optional profile that adds ordered redo records.  Replicated images are outside
+the reference profile.
+
+\section{Semantic boundary}
+
+An admitted region belongs to the logical image.  Its logical page identifier
+and virtual address stay fixed while its frame or backing copy changes.  A
+missing-page fault causes the residence policy to restore the page's current
+generation before retrying the access.  A checkpoint records enough logical
+bytes and runtime state to restore one acknowledged image cut; it does not
+serialize objects into application records or create an application-visible
+branch.
+
+Three facts are independent.  Logical image state is the current bytes, roots,
+and runtime state.  Residence is the association of a logical page with a
+processor-accessible frame.  Durable history is the set of committed manifests
+and log prefixes that recovery may select.  Evicting a page changes residence,
+not logical state.  Retaining an old generation supports recovery, not an
+application snapshot.  A host that cannot intercept missing-page or write
+faults may provide an explicit-access profile, but it cannot claim transparent
+residence.
+
+\section{Authority and dependencies}
+\label{sec:roles}
+
+The \wonderworld{} core owns logical-page identity, residence, backing-copy
+roles, page-generation preservation, checkpoint driving, manifest publication,
+and reclamation.  Its operations are defined in this document.
+
+The host implementation client supplies aligned virtual ranges, frames,
+mappings, protection changes, fault delivery, context suspension, and storage
+I/O (\Cref{chap:client}).  The host image coordinator supplies the consistency
+provider: registry generations, participant inventory, execution stop, root
+capture, state capture, restart validation, and one activation barrier
+(\Cref{sec:provider-protocol}).  \wonderworld{} invokes that provider; it does
+not choose collector algorithms, scheduler algorithms, root contents, or
+participant state representations.
+
+An object manager, scheduler, or collector can participate through the
+participant protocol without being imported by the core.  An adapter may bind
+those protocols to another library.  Each core library has an explicit host
+mechanism boundary and does not import a sibling library merely to implement
+its own semantics.  A \wonderworld{} driver is passive state in the host's
+participant inventory and never starts a second driver from a fence callback.
+
+\section{Profiles and conformance}
+\label{sec:profiles}
+
+A profile names a complete set of required mechanisms and transitions.  An
+implementation conforms only when it supplies those mechanisms and preserves
+the stated results and invariants.  Unsupported behavior is rejected while a
+profile is constructed or an image is opened; it is not silently weakened.
+
+\begin{description}
+  \item[\code{volatile-paging}] Transparent read and write faults, residence,
+    eviction, and frame reclamation without durable history.
+  \item[\code{percival-checkpoint}] The single-node reference profile.  It
+    adds page-generation preservation, a settled consistency cut, durable
+    manifests, crash recovery, and retention-aware reclamation.  A mutation is
+    acknowledged only by a committed manifest at or after it.
+  \item[\code{percival-wal}] The optional redo-log profile of \Cref{chap:wal}.
+    It may acknowledge a mutation through a durable log frontier before a
+    later checkpoint and has additional observation and ordering requirements.
+  \item[\code{hosted-explicit}] A host without transparent fault delivery may
+    expose explicit page accessors and run the same abstract state machines.
+    It must not claim transparent page access.
+\end{description}
+
+The words \must{}, \mustnot{}, and \should{} state requirements.  Generic
+function names in listings are callable protocol names; an implementation may
+lower them to direct entries, but must preserve arguments, results, ownership,
+failures, and visibility points.  Protocol objects are opaque; neither a Lisp
+record layout nor an accessor for each implementation field is required.
+Durable encodings preserve recovery identity without exposing allocator organization.
+
+\section{Reading guide}
+
+\Cref{chap:model} defines identities, global state, invariants, and transitions.
+\Cref{chap:fabric} defines storage domains, routes, and data-plane operations.
+\Cref{chap:composition} defines the small policy protocol and finalization.
+\Cref{chap:client} defines host mechanisms.  \Cref{chap:residency} gives page
+fault and eviction transitions.  \Cref{chap:checkpoint} is the sole normative
+home for the provider, participant, construction, image-state, checkpoint,
+publication, and recovery protocols.  \Cref{chap:percival} selects the
+reference profile and gives successful, aborted, uncertain, and paging traces.
+\Cref{chap:integration} describes optional adapters.  \Cref{chap:testing}
+gives required conformance tests.  \Cref{chap:replication} records a future
+extension without adding a distributed profile.

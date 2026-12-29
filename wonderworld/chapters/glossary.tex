@@ -1,0 +1,120 @@
+\chapter{Glossary}
+\label{chap:glossary}
+
+\begin{longtable}{@{}P{30mm}P{92mm}@{}}
+\toprule
+Term & Meaning \\
+\midrule
+\endhead
+Activation & The single provider barrier after all participant validation;
+runtime state becomes visible only after it. \\
+Admission & \code{consistency-admit}: freeze the registry generation and
+inventory, reserve participants, and hold the publication gate before a public
+token exists. \\
+Admitted & Region included in the logical image by the selected configuration;
+only admitted regions take part in residence, logging, checkpoint, and
+recovery. \\
+Anchor set & Permanently resident transitive closure needed to resolve faults,
+write durable recovery metadata, and locate critical mapping and I/O state. \\
+Backing copy & Bytes for one logical page generation stored in a domain, with a
+declared authority role. \\
+Blocking policy & Predicates that state when an operation is safe to complete. \\
+Candidate & The page generations, state blocks, roots, and frontier of one
+in-progress checkpoint, identified by a stable candidate id. \\
+Checkpoint & A sealed consistent image cut being routed toward durable commit. \\
+Checkpoint token & Stable receipt with image, candidate, parent-manifest, and
+candidate-manifest keys plus a cacheable terminal result; it is not a pointer
+into omitted scratch. \\
+Client & Implementation-specific provider of ranges, frames, mappings, faults,
+scheduling, and storage mechanisms. \\
+Closed failure & A predeclared error state that stops recovery or refuses to
+open an image; never a fallback to a weaker profile. \\
+Commit & Atomic publication of a complete durable manifest. \\
+Committed generation & A generation named by a committed manifest. \\
+Consistency provider & The runtime image coordinator that supplies the system
+cut through the \code{consistency-*} protocol. \\
+Construction permit & A permit acquired before the first managed mutation of a
+component and held through publication or full rollback. \\
+Content generation & Internal identity for immutable page bytes retained during
+transfer, checkpoint, or recovery; never an application world. \\
+Data plane & Common mechanisms for page identity, transfer, installation,
+logging, waiting, and publication. \\
+Direct image & Persistence of implementation page contents and metadata without
+object-graph serialization. \\
+Domain & Opaque target of storage/residence operations with admitted behavior
+and a named failure boundary. \\
+Driver & The single \wonderworld{} object that owns the checkpoint token,
+candidate, manifest, publication, recovery selection, and reclamation. \\
+Durable frontier & Greatest ordered log prefix satisfying the configured
+durability predicate. \\
+Durability predicate & The configured condition under which a mutation prefix
+counts as acknowledged; the frontier advances only when it holds. \\
+Fabric & Directed typed graph of storage domains and transfer routes. \\
+Fence & \code{consistency-fence}: stop, settle, and capture the runtime cut.
+Status is \status{:captured} or \status{:rejected}. \\
+Frame & Client-supplied physical memory resource used for processor-visible
+residence. \\
+Home page & The durable image of a logical page in a committed manifest or in
+a backing copy with committed authority. \\
+Live generation & The unique current contents of an allocated logical page. \\
+Logical image & The one mutable Lisp object graph and admitted runtime state. \\
+Logical page & Stable page identity in a managed virtual region, independent of
+frame and backing location. \\
+Manifest & Complete durable mapping from an image checkpoint to page
+generations, roots, namespace, and recovery metadata. \\
+No-fault lease & Bounded promise that an operation's admitted pages remain
+resident and accessible. \\
+\percival{} & Initial single-machine direct-image \wonderworld{} policy. \\
+\code{percival-checkpoint} & The complete single-node reference profile of this
+document; no redo log. \\
+\code{percival-wal} & Optional redo-log extension; not part of the reference
+conformance claim. \\
+Progress reserve & Frames, records, log space, and I/O slots preallocated so
+at least one fault can resolve or one eviction can complete under pressure. \\
+Provider bundle & Preallocated ordered participant and state contributions,
+provider-owned until \code{consistency-seal}, then driver-owned. \\
+Indeterminate publication & A write or flush failure after the bootstrap-slot
+write is submitted.  The driver retains the candidate and both manifests,
+performs no reclaim, reports no normal \status{:aborted}, and enters closed
+failure; retain both candidates until restart resolves the durable slots. \\
+Publication gate & Logical state, held from admission to release, that forbids
+component/inventory commits and successor registry publication.  Ordinary
+mutator allocation in an already registered heap is not blocked. \\
+Release & \code{consistency-release}: drop the publication gate and resume
+mutators; outcome \status{:sealed} or \status{:aborted}; idempotent. \\
+Residence & Association of a logical page with an installed physical frame. \\
+Retention frontier & The oldest manifest, log position, transfer, and lease
+state that still requires old generations or identities. \\
+Routing policy & Rules selecting where and when page generations and log state
+flow through the fabric. \\
+Safe-retirement certificate & Object-manager proof that a page or region is
+dead, valid only against the retention frontier it checked. \\
+Sealed generation & Immutable page contents retained for an in-progress
+checkpoint.  An active candidate's seal counts as a reference and as an
+implicit transfer/no-evict lease until preservation completes. \\
+Sealed-set-exceeded & The object-manager participant's declared maximum sealed
+dirty set was exceeded; the candidate aborts and un-seals through the normal
+path. \\
+Sealed-by & A candidate's retained interest in a page generation, not a
+required list field.  Abort removes only its own matching interest. \\
+Seal receipt & Candidate id, page-generation map digest, sealed page count,
+frontier, inventory digest, and driver id consumed by
+\code{consistency-seal}. \\
+Staging copy & Verified backing bytes not yet authorized as a committed recovery
+source.  A staging copy that is the sole live source is retention-protected;
+its loss during live execution is a closed failure. \\
+Un-seal & Release of an aborted candidate's page seal: remove that candidate
+from \code{sealed-by} and restore the page's prior protection, preserving
+retained-manifest sharing, live bytes, and retained backing. \\
+WAL & Ordered write-ahead history sufficient, with a checkpoint, to recover an
+acknowledged mutation prefix.  Optional in the reference profile. \\
+\wonderworld{} & Portable policy architecture specified by this document. \\
+\bottomrule
+\end{longtable}
+
+\section*{Terminology exclusions}
+
+This document does not use \emph{world}, \emph{generation}, or \emph{version}
+to grant applications an MVCC snapshot or branch.  The project name
+\wonderworld{} is not a semantic claim that multiple mutable application worlds
+exist.  A future cluster replicates one logical image.

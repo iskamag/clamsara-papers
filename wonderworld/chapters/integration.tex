@@ -1,0 +1,107 @@
+\chapter{Adapters and Integration}
+\label{chap:integration}
+
+An adapter connects Wonderworld to a runtime, object manager, scheduler, or
+storage system.  The core imports none of those systems.  The adapter supplies
+client mechanisms, participant behavior, and state declarations through the
+protocols in \Cref{chap:client,sec:provider-protocol}.
+
+\section{Ownership boundary}
+\label{sec:contracts-mechanisms}
+
+Wonderworld owns logical pages, generations, residence, copy authority,
+retention, and the sole checkpoint driver.  The host client owns frames,
+mappings, protection visibility, fault delivery, context suspension, and I/O.
+The storage client also owns backing-space allocation and recovery.  A
+freelist or bitmap on a block device is its state, not an object manager's
+heap map and not a coordinator descriptor schema.
+
+The host coordinator implements the eight consistency operations.  It owns
+the inventory, stop and execution coverage, roots/frontier, participant
+capture, restore/validation order, and activation barrier.  Participants own
+their logical state and settle transitions.  A reservation borrows established
+coverage; it never requests another stop or invokes a public checkpoint.
+
+The boundaries exchange behavior and owned opaque values, not mirrored
+records.  In particular, the storage client alone interprets its allocation
+references and any other owners sharing its domain.  The driver supplies the
+complete protected-reference stream at recovery and ends copy ownership only
+after its retention gates.  That does not authorize a client to treat an
+unknown reference, partial enumeration, or unsettled request as free space.
+No scheduler or collector needs an allocator head, segment table, or storage
+recovery callback.  Route and backing lifetimes are in
+\Cref{chap:fabric,sec:storage-protocol}.
+
+\section{Object-manager participant}
+\label{sec:object-manager-binding}
+
+The object manager owns liveness, allocator state, movement, weak/ephemeron and
+finalization behavior, and safe-retirement certificates.  It declares the
+state needed at the selected cut and supplies its own settle invariant and
+dispositions.  A moving collector completes forwarding publication, reference
+correction, and source-retirement prerequisites before fence; a nonmoving collector supplies its own settled allocator state, such as a
+bump frontier or free intervals.  The coordinator neither
+chooses these algorithms nor resets all metadata at restart.
+
+A retirement certificate binds the page or region, the object-manager epoch
+of proved death, and the checked retention frontier.  The driver honors it
+only while its frontier is at least as new, and independently checks retained
+roots, logs, transfers, and leases.  Collector death and backing reclamation
+are separate gates.  A missing frame is not evidence of object death, and a
+successful allocation is not a durable acknowledgement.
+
+\section{Execution and devices}
+
+The scheduler contributes contexts, runnable/waiting dependencies, and effects
+of cancellation, timers, and synchronization that survive the cut.  It settles
+private allocation cursors or preserves their owners and nonoverlap.  Capture
+occurs only after image-changing service work drains; no restored context is
+runnable before all participants validate and the one activation barrier.
+
+A device participant carries a logical resource description and rebinds its
+machine capability.  Physical handles, frames, PTEs, TLB entries, DMA maps,
+and in-flight requests are not persistent Lisp pointers.  Missing required
+devices reject activation; an optional device can leave its owner unavailable.
+MMIO, DMA, or foreign memory enters the image only through an explicit binding.
+
+An opaque protocol object has two legal persistence paths.  A boot-local
+object is recreated or rebound and its old bytes are not read as a capability.
+A carried object uses its declared state capture/restore encoding or a stable
+versioned encoding with framing, byte order/lengths, integrity coverage, and
+required recovery identities.  No print/read-back or slot introspection is an
+alternative.  Route references round-trip through the client's stable encoding;
+retained route and decoder bindings remain available until their last use.
+Reusing physical space cannot alias an older live allocation identity.
+
+\section{Allocation, movement, and composition}
+
+The object manager obtains logical page capacity from its arena; Wonderworld
+provisions identity and residence; clients provide frames and mappings.
+Checkpoint-only initialization and the root that publishes it belong to the
+same next committed cut.  The optional WAL adds its ordered publication rule.
+Eviction changes residence, not object addresses.  Relocation changes logical
+bytes and references and must settle before the cut, be logged as mutation,
+or have declared resumable movement state.  Wonderworld may lease pages for a
+scan but never chooses which objects move.
+
+\Cref{chap:composition} gives the same Lisp route construction and driver calls
+for freelist, bitmap, and append-only backing.  Only the storage client's
+allocation and eventual physical reclamation differ.  Neither the coordinator
+nor the object manager changes its protocol or manifest contribution.
+
+\section{Mezzano and packaging}
+
+A Mezzano adapter supplies the object ABI and placement, supervisor mappings
+and faults, scheduler coverage, and durable storage.  Prior platform evidence
+establishes that Mezzano executes \snowgrave{}-closed output and can call wired
+\code{emfun}s from IRQ context.  This is a premise, not a second checkpoint
+protocol; new algorithms still obey the residence, preservation, installation,
+lifetime, and recovery contracts here.
+
+Cold-image construction creates a compatible namespace, anchor, inventory,
+and initial manifest.  Boot validates and restores them before activation.
+Portable protocol, fabric, residence, checkpoint, and optional WAL systems
+contain no target-conditional code.  Adapter systems can import both
+Wonderworld and an object manager without either core importing the other.
+The replicated image in \Cref{chap:replication} needs additional authority and
+coherence protocols; it is not supplied by this boundary.

@@ -1,0 +1,147 @@
+\chapter{Policy Composition}
+\label{chap:composition}
+
+A configuration composes residence, fabric, and checkpoint behavior.  Residence
+chooses which logical pages have frames.  The fabric selects and executes
+routes.  The checkpoint driver preserves generations and publishes recovery
+roots.  The host coordinator is not a second policy driver: it supplies stops,
+roots, participant state, and activation through the consistency protocol.
+
+\section{Policy operations}
+\label{sec:policy-operations}
+
+\begin{lstlisting}[caption={Policy selection and completion binding.}]
+(defgeneric residence-page-in (residence page generation access-kind))
+  ; => request, status, reason
+(defgeneric residence-select-victim (residence constraints))
+  ; => page, status, reason
+(defgeneric residence-evictable-p (residence page))
+  ; => boolean, reason
+(defgeneric residence-page-out (residence page generation))
+  ; => request, status, reason
+(defgeneric route-generation (fabric generation purpose))
+  ; => route, status, reason
+(defgeneric policy-blocking-facts (configuration operation-kind))
+  ; => fact-template-vector, status, reason
+(defgeneric bind-policy-facts
+    (configuration operation-kind request completion-slots))
+  ; => fact-vector, status, reason
+(defgeneric finalize-policy (configuration client-capabilities))
+  ; => plan, status, reason
+\end{lstlisting}
+
+Page-in starts or joins a fetch for the exact generation, returning
+\status{:started} or \status{:coalesced}.  It rejects \status{:no-frame} or
+\status{:no-route}; it never substitutes older committed bytes.  Completion
+installs verified bytes before waking accesses as in \Cref{sec:read-fault}.
+
+Victim selection returns an advisory page satisfying the supplied constraints,
+or \status{:none} with \status{:no-victim}.  Evictability is a side-effect-free
+check of leases, anchor membership, transfers, and preservation, with reasons
+\status{:leased}, \status{:anchored}, or \status{:preservation-required}.
+Page-out rechecks these conditions and the generation.  It revokes write
+access, waits for mapping visibility, and preserves current bytes before
+releasing a frame.  It returns \status{:started}, \status{:coalesced}, or
+\status{:rejected}; failures include \status{:stale-generation},
+\status{:no-authoritative-source}, \status{:integrity-failure}, and
+\status{:storage-failure}.  A completion never releases a newer mapping.
+
+\code{route-generation} returns an opaque bound route for \code{:mapped},
+\code{:staging}, \code{:log}, or \code{:durable}, with \status{:selected},
+or \status{:rejected} and \status{:route-unavailable},
+\status{:insufficient-reserve}, or \status{:unsupported-purpose}.
+The selection exposes no destination allocator.  Execution and ownership are
+the route operations in \Cref{chap:fabric}.
+
+\code{policy-blocking-facts} returns immutable, preallocated templates for an
+operation kind.  Each has one producer and selectors for request identities.
+\code{bind-policy-facts} fills supplied completion slots for a concrete
+request, without I/O or allocation, and returns its request-owned fact vector.
+It rejects \status{:no-completion-slot} or \status{:unsupported-operation}.
+A producer may complete a slot only for its bound page, generation, checkpoint,
+or log identity; a stale wake does not satisfy a different request.
+
+\section{Finalization and admission}
+
+Finalization checks stable page identity and mapping, a route for every
+required purpose, compatible forward and inverse execution, and a bounded
+reserve for every critical transition.  It then rejects absent completion
+producers and cycles in their dependency graph.  Success freezes the routes,
+fact templates, operation order, and emergency reserve in an opaque plan.
+Rejection returns \status{:rejected} with the responsible component and reason;
+no image opens.  There is no public domain or resource field inventory.
+
+Behavioral capability checking does not defer a required guarantee until I/O
+fails.  The bound route must establish at admission that its destination meets
+the requested durability and execution conditions.  All committed routes and
+the maximum sealed dirty set are admitted before the stop; nonallocating
+faults use pre-reserved transfer slots.  Requests bind their own completion
+state, never mutable state shared in the frozen plan.  A cold successor plan
+may share immutable behavior, but old installations remain alive for retained
+copies and outstanding reservations.
+
+The \code{percival-checkpoint} plan requires mapped volatile frames, a source
+for every current generation, a dirty-staging route, a durable route with
+ordered flush and redundant bootstrap slots, and interceptable missing-page
+and protection faults.  It reserves an emergency frame, fault request,
+transfer slot, and preservation capacity for the declared maximum sealed set.
+A volatile plan can omit checkpointing and the durable route, but cannot claim
+durable history.  Hot operations block only through a returned request and its
+bound completion facts, never by unbounded allocation on a fault or stop path.
+
+\section{A storage composition, not an allocator dependency}
+
+The following ordinary Lisp function uses the cold operations defined in
+\Cref{chap:fabric}.  Its arguments are an unpublished fabric, a compression
+route supplied by a codec implementation, and a storage client/domain pair.
+The codec route implements the same reservation, transfer, and release
+operations; it bounds its encoded output and preserves the inverse metadata.
+No particular representation of these arguments is prescribed.
+
+\begin{lstlisting}[caption={The same composition for reusable or append-only backing.}]
+(defun bind-compressed-durability (fabric compression-route client domain)
+  (bind-route fabric :durable
+    (compose-routes compression-route
+                   (make-storage-route client domain))))
+\end{lstlisting}
+
+Use this function with a freelist-backed block client, or with an append-only
+block client, in separate configurations satisfying the same failure boundary.
+In both cases the driver selects the route, calls
+\code{reserve-transfer} before fencing, calls \code{transfer} on a sealed
+generation, and calls \code{release-transfer} after execution.  It uses the
+same seal and two-slot publication protocol.  After retention and I/O interests
+end, it calls \code{release-copy}.  Only the storage route calls
+\code{reserve-backing} and \code{release-backing}; no driver call names an
+extent, destination, freelist, or segment cursor.
+
+The freelist client can return safe dead extents to reusable space.  The
+append-only client can end ownership while retaining dead bytes until segment
+reclamation or safe truncation.  A bitmap client can clear its own allocation
+bits at the same safe boundary.  At boot each receives the same protected
+reference stream through \code{recover-storage-ownership}, but interprets its
+own ledger and other owners.  Driver calls and manifest/receipt shapes remain
+identical.  Substitution does not promise that one client's private disk
+encoding can be reopened by another; rebind must validate that compatibility.
+
+\section{Residence and optional log binding}
+
+The reference replacement algorithm is a bounded cost-aware clock.  In recency
+order it proposes the first page that is not anchored, leased, or transferring
+and has an authoritative current source or a declared dirty-preservation
+route.  Eviction rechecks every condition.  These are internal page-state
+predicates, not a second public record schema.  The cost rule is swappable;
+current-generation preservation and lease legality are not.
+
+The fabric owns the optional redo-log component: it assigns LSNs, merges
+buffers, and produces the durable frontier.  Checkpoint code consumes that
+frontier when sealing.  Finalization binds this producer and requires a log
+route, pre-mutation reservation, and producers for acknowledgement facts.
+The checkpoint-only profile has no log route or frontier.
+
+Routing creates work; blocking names its completion.  A page fault waits for
+the exact resident generation, preservation for its sealed copy, and publication
+for durable completion of the full slot.  Neither a staging copy, a log append,
+nor a replica acknowledgement substitutes for another operation's authority.
+The sole driver uses the provider protocol in \Cref{chap:checkpoint}; no route
+chooses a collector transition or starts another stop.

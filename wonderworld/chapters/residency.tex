@@ -1,0 +1,351 @@
+\chapter{Residency, Faults, and Tiering}
+\label{chap:residency}
+
+Physical-page residency is policy.  Frame allocation and mapping are
+mechanisms.  This is the principal ownership rule:
+
+\begin{quote}
+The \wonderworld{} configuration decides which logical pages occupy frames and
+where evicted bytes flow.  The client decides how a frame is allocated and how
+the selected mapping is installed.
+\end{quote}
+
+The distinction permits a portable \percival{} replacement policy on Mezzano
+without claiming that portable Common Lisp knows the processor's page-table
+format.
+
+\section{Page and fault state}
+
+The residence state machine uses these page states:
+
+\begin{description}
+  \item[\status{:nonresident}] Allocated; no frame installed; the live
+    generation has a reconstructible source.
+  \item[\status{:fetching}] A transfer for the live generation is in flight.
+    No mapping is installed.
+  \item[\status{:installing}] The frame contents are verified; installation is
+    in progress.  No mutator may observe the frame.
+  \item[\status{:resident}] A frame is installed with read or read-write
+    protection.
+  \item[\status{:evicting}] The mapping is being revoked and the frame is
+    being released.
+\end{description}
+
+Protection is one of \status{:none}, \status{:ro}, \status{:rw}, or
+\status{:transitioning}.  A fetch or eviction record carries a generation
+identity, so a stale completion cannot install a generation that is no longer
+live.
+
+\section{Read-fault path}
+\label{sec:read-fault}
+
+A conforming missing-page path proceeds as follows.  Each step names its
+precondition and its failure result.
+
+\begin{enumerate}
+  \item \textbf{Claim.} The immediate handler claims a preallocated fault
+    request, records the faulting address and access kind, and suspends the
+    context.  Precondition: a request is free or the emergency request is
+    free.  Failure: \status{:recursive-fault} or \status{:no-request-record};
+    the context enters the closed failure path.
+  \item \textbf{Resolve.} The service path resolves the address to a logical
+    page using resident anchor metadata.  Failure:
+    \status{:page-not-allocated}; the access is a genuine fault.
+  \item \textbf{Coalesce.} If a fetch for the same
+    \code{(page, live-generation)} exists, attach the context as a waiter and
+    stop.  Otherwise record a fetch for that exact generation and continue.
+  \item \textbf{Reserve a frame.} Residence policy reserves a frame, possibly
+    proposing an eviction.  Failure: \status{:no-frame} or
+    \status{:progress-reserve-exhausted}; the request blocks on the frame
+    completion fact or enters the closed failure path if it may not block.
+  \item \textbf{Choose a source.} Routing policy selects the authoritative
+    current source for the live generation.  A committed generation is never
+    substituted for a newer uncommitted live generation merely because the
+    former is easier to fetch.  If the live generation's only source is a
+    retention-protected staging copy and that copy is lost, the result is
+    \status{:no-authoritative-source}; the live runtime does not fall back to an
+    older committed generation.  Failure: \status{:no-authoritative-source};
+    closed failure.
+  \item \textbf{Transfer.} The data plane transfers and verifies the complete
+    generation into the uninstalled frame.  A torn or corrupt copy is rejected
+    with \status{:integrity-failure}; routing may try the next admissible
+    source.
+  \item \textbf{Install.} The client atomically installs the frame with read
+    permission.  Failure: \status{:stale-generation} (the page moved to a newer
+    live generation) or \status{:mapping-conflict}; the fetch retries with the
+    new generation.
+  \item \textbf{Wake.} Blocking predicates become true and eligible waiters
+    resume.  A waiter whose access was a write enters the write-fault path.
+\end{enumerate}
+
+A fetch never holds a lock that the frame allocator needs to resolve its own
+fault.  The anchor closure invariant in \Cref{sec:anchor} is what makes this
+possible.
+
+\section{Write faults and copy preservation}
+\label{sec:write-fault}
+
+A protection fault can mean first write after checkpoint seal, logging
+interposition, read-only policy, a background copy in progress, or a genuine
+protection violation.  The policy classifies it before granting write
+permission.  The classification result is one of:
+
+\begin{description}
+  \item[\status{:cow}] The page is protected for copy preservation.  Either
+    (a) an active checkpoint candidate sealed the live generation, or (b) a
+    retained manifest names the committed generation and the page carries the
+    shared/read-only protection that recovery installed for it.  The installed
+    frame or the retention-protected source still contains the generation being
+    preserved.  The fault must preserve that generation before granting write
+    permission.
+  \item[\status{:log}] The selected log policy requires a redo or undo record
+    before the mutation becomes visible.
+  \item[\status{:writeback}] A background writer is copying the page.  The
+    fault waits for the copy completion.
+  \item[\status{:read-only}] The page is intentionally read-only for this
+    profile and neither an active candidate nor a retained manifest requires
+    copy preservation.  The access is a genuine protection violation.  A stale
+    seal left by a non-active candidate that no retained manifest resolves is
+    not \status{:read-only}; the policy upgrades or retries it as writable.
+  \item[\status{:unrelated}] The fault is not a managed-page protection fault.
+\end{description}
+
+A conforming \status{:cow} write-fault path proceeds in this order:
+
+\begin{enumerate}
+  \item classify the fault; reject \status{:read-only} and \status{:unrelated};
+  \item serialize preservation.  Claim the page's per-generation preservation
+    record with an atomic compare-and-swap and take the transfer lease on the
+    page for the duration of preservation.  Exactly one fault owner wins.
+    Other faults wait on the preservation completion fact and then re-classify
+    against the current live generation; if a new live generation already
+    exists, they retry the write on it.  No duplicate fault may copy or install
+    the same sealed generation;
+  \item if the sealed generation already has an independent immutable backing
+    copy with staging or committed authority, verify and use that copy.  Otherwise
+    bind the preservation frame or staging extent reserved at admission, copy the
+    sealed bytes there, verify the copy, and mark that backing \emph{immutable
+    sealed backing}.  Failure is \status{:preserve-failed};
+  \item while the sealed-generation claim is held, keep the installed mapping
+    read-only.  Independent backing alone never restores write permission: the
+    first post-seal write must take this fault path;
+  \item atomically advance the page from the protected generation to a new
+    live generation under the per-generation claim.  The new live generation uses the
+    original frame once the protected bytes are independently retained, or a
+    different reserved frame.  The preserved backing is never mapped writable
+    and never aliases the new live frame;
+  \item re-check the page's residency and protection state, then install write
+    permission on the new live frame only.  If the frame was lost or the page
+    became nonresident, retry through a fetch and re-classify.  The preserved
+    backing keeps read-only authority;
+  \item associate the write with the new dirty epoch, release the
+    preservation claim, wake waiting writers to re-classify, and resume the
+    context.
+\end{enumerate}
+
+The protected generation never changes after the preservation step.  A crash
+before the guarded generation advance recovers that protected generation (the
+new live generation was not committed).  A crash after the advance recovers the
+new generation only from a later committed checkpoint.  No crash exposes a
+partially preserved generation.  No path grants a writable alias to preserved
+backing.
+
+A conforming \status{:log} write-fault path proceeds in this order:
+
+\begin{enumerate}
+  \item reserve log capacity for the mutation about to become visible;
+    failure is \status{:log-full}; blocking policy may wait for drain or
+    checkpoint advance, and a nonblocking context enters the closed failure
+    path;
+  \item perform the log action required by the selected grain (undo bytes
+    before overwrite, or a redo record whose payload is finalized after the
+    store);
+  \item if a sealed epoch names the current frame bytes, preserve them as in
+    the \status{:cow} path;
+  \item install write permission atomically;
+  \item associate the write with its dirty/log epoch and resume the context.
+\end{enumerate}
+
+The optional redo-log profile additionally requires pointer-publication
+ordering; \Cref{sec:wal-ordering} states it.  The checkpoint-only reference
+profile does not use the \status{:log} path.
+
+\section{Eviction state machine}
+\label{sec:eviction}
+
+Eviction is legal only when every precondition holds:
+
+\begin{enumerate}
+  \item the page is resident and not \status{:evicting};
+  \item no residence, no-fault, or transfer lease holds the page.  A
+    candidate's \code{sealed-by} entry is an implicit transfer/no-evict lease
+    until preservation completes for that page, and a preservation claim holds
+    the same lease for its duration;
+  \item the page is not in the anchor set;
+  \item if the page is dirty, a declared route preserves its live generation
+    with \code{:staging} (cache authority plus a retention obligation while it
+    is the sole live source) or log authority, or the page's live generation is
+    already reconstructible from a committed generation plus an empty log
+    suffix;
+  \item the mapping can be revoked, the required TLB shootdown can complete,
+    and the frame can be released without violating a client capability.
+\end{enumerate}
+
+The transitions are \status{:resident -> :evicting -> :nonresident}.  The order
+is significant:
+
+\begin{enumerate}
+  \item set \status{:evicting} so new policy accesses block on the eviction
+    completion fact;
+  \item revoke write access: remove the mapping or install read-only or
+    inaccessible protection, and complete the required TLB shootdown on every
+    processor that can access the mapping.  A state flag alone does not stop
+    CPU writes;
+  \item only after that visibility point, copy or stage the live generation if
+    the page is dirty, and verify the copy;
+  \item release the frame and set \status{:nonresident};
+  \item wake blocked accesses.
+\end{enumerate}
+
+The eviction record names the generation being removed, so a completion cannot
+release a frame that now maps a newer generation.
+
+A dirty page whose bytes are not covered by a durable log record or a committed
+generation is not evictable to a durable domain with committed authority.  It
+may be copied to a volatile \code{:staging} backing with cache authority and
+its frame released; the sole-live-source retention obligation overrides cache
+discard permission.  A crash then loses the unacknowledged mutation and
+recovery uses the last committed generation.  Writing a dirty page to scratch or swap to permit
+eviction does not commit it.
+
+While that staging copy is the sole live source, it is
+\emph{retention-protected}: the driver records a retention obligation and no
+policy may discard it.  If the sole live copy is lost through device failure,
+corruption, or accidental discard, the live runtime enters closed failure with
+\status{:no-authoritative-source}.  It must never substitute an older committed
+generation for newer live bytes.  Substituting the older generation is
+permitted only during recovery after a crash, where the durability contract
+declares the newer mutation unacknowledged.  A cache-authority label alone
+never permits discarding a sole live source.
+
+\section{Leases and pins}
+
+A \emph{residence lease} prevents eviction for a bounded operation.  A
+\emph{no-fault lease} additionally promises that accesses in a declared range
+will not fault.  A \emph{transfer lease} freezes a source generation while it is
+being copied.  A candidate's \code{sealed-by} entry is an implicit transfer
+lease from seal until preservation completes for that page; a preservation
+claim holds the same lease for its duration.  Policies must bound or diagnose
+lease duration; an unbounded lease can defeat the frame budget.  Violating a lease is a closed failure: the
+lease holder's operation stops with a report of the broken contract, and the
+system never silently evicts or faults through a leased range.
+
+``Pinned'' is not a single global property.  Collector immobility belongs to
+the object manager.  Physical residency belongs here.  DMA pinning belongs to
+the client and may imply residence.  Permanent reachability belongs to neither.
+
+\section{Replacement}
+
+Replacement policy receives page heat, recency, cost, dirty state, route cost,
+leases, expected reuse, and integration hints.  It proposes a victim; blocking
+policy verifies that eviction is currently legal.  Clean pages with an
+authoritative backing copy may be discarded.  Dirty pages require a staging or
+writeback route that preserves the live generation.
+
+The reference \percival{} replacement policy is a bounded cost-aware clock:
+pages are ordered by a recency counter and a cost class; pages with a no-fault
+lease, in the anchor set, or supplying the only dirty copy \emph{with no
+declared preservation route} are skipped.  A dirty page with a declared staging
+route and source protection is evictable, as \Cref{sec:eviction} and the
+worked example require.  The exact scoring function is swappable.  Its
+correctness obligations are victim legality, preservation of live contents, and
+progress-reserve maintenance.
+
+\section{Tiering and prefetch}
+
+Tiering is repeated routing among domains, not a different semantic subsystem.
+Promotion routes a generation toward a lower-latency domain; demotion routes it
+away.  Prefetch initiates the same page-in transition without a waiting access.
+
+Hints are advisory unless an integration contract says otherwise.  Examples
+include an object manager announcing an upcoming scan range, the compiler
+identifying code locality, or the scheduler identifying inactive stack pages.
+Ignoring a hint may hurt performance but must not violate correctness.  A
+no-fault lease is stronger and may be refused if the frame budget cannot honor
+it.
+
+\section{Pressure and progress}
+
+The client reports available frames or a budget; residence policy decides how
+to respond.  Pressure handling may throttle allocation, evict, compress, or
+request object collection through an integration hook.  It must not call an
+object manager while holding locks that the object manager needs to fault or
+checkpoint.
+
+A configuration declares a progress reserve: frames, request records, log
+space, and I/O slots sufficient to resolve at least one fault or complete one
+eviction.  If the progress reserve is lost because of device failure, the system enters
+a preallocated failure path; it does not recursively allocate metadata from the
+faulting image.  The reference profile reserves one emergency frame, one fault
+request, one transfer record, and one preservation frame before it admits
+mutators.
+
+\section{The anchor set}
+\label{sec:anchor}
+
+The anchor set is the transitive closure of state required to resolve faults
+and write durable recovery metadata.  It normally includes:
+
+\begin{itemize}
+  \item fault handlers, service code, and their stacks;
+  \item page-table and physical-frame allocator state needed by the client;
+  \item the logical-page directory or its root and bounded lookup path;
+  \item fault queues, transfer descriptors, and completion rings;
+  \item emergency frames and log reservations;
+  \item device/I/O completion state and bootstrap manifest roots;
+  \item cryptographic keys or key-locator state required to read metadata.
+\end{itemize}
+
+This is not a catch-all ``wired object area.''  Each member has a reason and a
+bounded representation.  Configuration finalization computes the closure,
+audits references out of it, and rejects an anchor that can fault through an
+unanchored edge on a critical path.  The anchor set is part of the admitted
+image and is restored eagerly during recovery; it is never demand-paged while
+resolving a fault.
+
+\section{Fault result codes}
+
+\begin{longtable}{@{}P{42mm}P{96mm}@{}}
+\toprule
+Result & Meaning and required action \\
+\midrule
+\endhead
+\status{:queued} & Fault request accepted for service. \\
+\status{:coalesced} & An identical fetch or writeback already exists; waiter
+attached. \\
+\status{:recursive} & The fault occurred while servicing a fault on an
+anchored path.  Use the emergency path or enter closed failure. \\
+\status{:unrelated-exception} & Not a managed-page fault; deliver to the
+implementation's normal handler. \\
+\status{:page-not-allocated} & Address does not name an allocated page; genuine
+fault. \\
+\status{:no-authoritative-source} & No source can reconstruct the live
+generation; closed failure. \\
+\status{:integrity-failure} & A transferred generation failed verification; try
+another source or enter closed failure. \\
+\status{:stale-generation} & A completion names a generation that is no longer
+live; discard it and retry with the current generation. \\
+\status{:no-frame} & Frame allocation failed; block on the frame fact or enter
+closed failure. \\
+\status{:progress-reserve-exhausted} & The bounded emergency reserve is gone;
+enter the predeclared closed failure path. \\
+\status{:lease-violation} & An operation would evict or fault through a leased
+range; stop the operation and report the broken contract. \\
+\status{:preserve-failed} & Sealed bytes could not be made independent; abort
+the candidate. \\
+\status{:log-full} & No reserved log capacity; block for drain/checkpoint or
+enter closed failure in a nonblocking context. \\
+\status{:protection-violation} & Genuine read-only or unmapped access; signal
+the implementation's memory error. \\
+\bottomrule
+\end{longtable}
