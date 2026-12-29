@@ -24,7 +24,9 @@ without changing the meaning of the storage protocol.
   \item[Generation identifier] Identifies immutable bytes retained for a
     transfer, checkpoint, or recovery.  Generations are internal identities,
     not Lisp worlds and not directly selectable by application code.  A
-    generation identifier is monotonically assigned per logical page.
+    generation identifier is monotonically assigned per logical page. Assignment
+    may reserve identities before their adoption; numerical comparison of
+    generations is not an ordering of visible mutations or coherent image cuts.
   \item[Backing copy] $b = \langle p, g, d, k, h \rangle$, where $d$ is a
     storage domain, $k$ is a domain-local locator, and $h$ is integrity
     metadata.  Its role is one of \emph{cache}, \emph{staging}, \emph{log}, or
@@ -209,13 +211,23 @@ acknowledged image prefix or fail closed without exposing a partial image. \\
 For a guarded-run-ahead provider, Seal can select an immutable private copy
 prepared before the final fence. Under the page's generation claim, the driver
 adopts the reserved copy as a fresh sealed generation and gives advanced live
-contents a distinct later identity, retaining their current bytes and marking
+contents a distinct identity, retaining their current bytes and marking
 them dirty. Write and transfer admission serialize with this adoption; a request
 for a replaced identity retries rather than using a mismatched source. The
 copy's page identity, length and integrity are checked before adoption. It then
 uses the ordinary verified-backing and publication path. The private copy is
 never mapped writable or confused with the live frame. Before this Seal,
 preparation owns only reserved buffers, not candidate-sealed generations.
+
+Admission reserves identity capacity as well as copy capacity. A bounded
+identity implementation assigns the possible private-seal and live-adoption
+identities before fencing and advances the ordinary unused frontier beyond them.
+Run-ahead and provisioning cannot consume these identities. They remain unused
+until final adoption, and abort never rolls the assignment frontier backward.
+Their later adoption may follow a numerically larger run-ahead identity; only
+the selected cut and explicit source ownership determine visibility. Rechecking
+capacity at Seal after admitting an unrestricted run-ahead consumer would violate
+the admission promise and is insufficient.
 
 A generation moves through these states:
 

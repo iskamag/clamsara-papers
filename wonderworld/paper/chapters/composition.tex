@@ -1,0 +1,172 @@
+\chapter{Policy Composition}
+\label{chap:composition}
+
+\wonderworld{} is not a menu of callbacks around one privileged pager.  A
+configuration is a CLOS object graph whose components contribute rules to
+well-defined transition points.  Generic functions express domain operations;
+method combination expresses cooperating policy; finalized component state
+holds thresholds, routes, and resource reservations.
+
+The configuration is constructed with ordinary CLOS and can remain open in a
+hosted implementation.  A deployment tool may later close it.  Closure does not
+change the semantics described here.
+
+\section{Policy families}
+
+A complete configuration selects components for the following families.
+
+\begin{description}
+  \item[Namespace.] Region creation, stable placement, logical-page identity,
+    retirement, and reuse discipline.
+  \item[Residence.] Frame budgeting, replacement, admission, leases, and
+    prefetch.
+  \item[Routing.] Source, destination, and path selection for page-in,
+    writeback, tier migration, and durable placement.
+  \item[Blocking.] Predicates that must hold before reads, writes, eviction,
+    checkpoint acknowledgement, and recovery may proceed.
+  \item[Mutation observation.] Protection, compiler/runtime barriers, or hybrid
+    means by which writes enter dirty and logging state.
+  \item[Log.] Record grain, reservation, ordering, segment construction, and
+    durable-log frontier.
+  \item[Checkpoint.] Fence, page-generation sealing, manifest construction, and
+    cadence.
+  \item[Durability.] Required devices, flush boundaries, replication counts,
+    and acknowledgement predicates.
+  \item[Recovery.] Manifest selection, log replay, validation, and fallback.
+  \item[Transforms.] Compression, encryption, integrity, and coding on fabric
+    routes.
+  \item[Scheduling.] Work priorities, throttling, and admission under pressure.
+\end{description}
+
+Not every configuration needs every family.  A volatile transparent-paging
+profile omits durable logging and recovery.  A directly mapped persistent-memory
+profile may omit frame replacement.  Required families derive from the selected
+profile and component constraints.
+
+\section{Events and effective policy}
+
+The core event vocabulary is deliberately small:
+
+\begin{itemize}
+  \item logical page provision and retirement;
+  \item read fault and write fault;
+  \item observed write and dirty transition;
+  \item memory-pressure notification and eviction proposal;
+  \item transfer start, completion, failure, and cancellation;
+  \item checkpoint request, prepare, fence, seal, resume, drain, publish,
+    reclaim, and abort;
+  \item log reservation, append, durable-frontier advance, and truncation;
+  \item recovery selection, page restore, replay, and validation.
+\end{itemize}
+
+Multiple components may contribute to one event.  For example, a write fault
+may require the checkpoint component to preserve sealed bytes, the log
+component to reserve a record, the residence component to obtain a frame, and
+the protection component to install write permission.  Their effective method
+must establish a declared partial order.  A component declares its ordering
+constraints as explicit (event, before-or-after, contributing-role) triples at
+construction; finalization topologically sorts the triples, rejects cycles and
+missing orderings, and fixes the effective order for the activated
+configuration.  Generic method precedence alone is
+not accepted as an invisible correctness argument.
+
+\section{Routing and blocking}
+
+PADS observes that much storage policy separates into routing (what flow is
+created) and blocking (which facts must hold before an operation completes)
+\cite{pads}.  \wonderworld{} adopts that insight locally and, in future,
+between replicas.
+
+A routing rule has the conceptual form
+\[
+  \langle event, guard, source, path, destination, priority \rangle .
+\]
+It requests work that can make progress.  A blocking rule is a pure predicate
+over monotonic or explicitly versioned facts, such as ``live generation is
+resident,'' ``log sequence number $n$ is durable,'' or ``candidate manifest has
+three acknowledgements.''
+
+Blocking methods do not perform arbitrary I/O.  They explain why an operation
+cannot complete and register the fact that will wake it.  Routing methods
+create work intended to establish that fact.  Validation constructs a
+wait-for graph and rejects static cycles; runtime diagnostics retain the rule
+and resource responsible for every wait.
+
+\section{Constraints}
+
+Each component declares requirements, provisions, exclusions, and resource
+bounds.  Examples include:
+
+\begin{itemize}
+  \item fault-based dirty tracking requires write protection and ordered fault
+    delivery;
+  \item transparent arbitrary-load paging requires stable virtual addresses and
+    missing-page faults;
+  \item direct-image recovery requires the same object ABI and compatible
+    virtual placement;
+  \item asynchronous checkpoint copy-on-write requires a way to preserve sealed
+    bytes before the first later write;
+  \item a remote-only current copy requires a route to a mapped frame and enough
+    anchor state to execute it;
+  \item durable acknowledgement requires at least one domain matching the
+    declared failure model;
+  \item an encrypted committed route requires durably recoverable keys outside
+    the pages protected by those keys.
+\end{itemize}
+
+Finalization computes the closure of these constraints, assigns resources,
+constructs the fabric, orders event contributions, and either returns a valid
+configuration or signals a detailed contradiction.  There is no ``best effort''
+fallback from durable to volatile or transparent to explicit access.
+
+\section{A provisional CLOS shape}
+
+The public interface should remain smaller than the internal policy protocol.
+The following sketch illustrates composition rather than fixing names:
+
+\begin{lstlisting}[caption={A selected configuration is an ordinary CLOS object.}]
+(defclass percival-policy
+    (direct-image-namespace
+     bounded-residence-policy
+     page-fault-observation
+     redo-log-policy
+     asynchronous-checkpoint-policy
+     checksummed-segment-policy)
+  ((frame-budget :initarg :frame-budget)
+   (checkpoint-period :initarg :checkpoint-period)))
+
+(defmethod route-page-in ((policy percival-policy) page failure)
+  (declare (ignore failure))
+  (shortest-admitted-route policy (current-source page) :mapped))
+
+(defmethod checkpoint-blocking-facts append
+    ((policy percival-policy) checkpoint)
+  (list (all-segments-durable checkpoint)
+        (manifest-flushed checkpoint)))
+\end{lstlisting}
+
+Real supervisor hot paths cannot allocate the lists shown in the explanatory
+example.  Finalization may precompute rule vectors; \snowgrave{} may close the
+effective functions for Mezzano.  Those realization choices must preserve the
+same CLOS-defined policy.
+
+\section{Why no fourth composition library yet}
+
+\clamsara{} and \wonderworld{} both construct component graphs, validate
+resources, and derive hot-path behavior.  The resemblance is real, but a
+generic ``plan framework'' would currently encode guesses about two evolving
+domains.  The two libraries therefore share conventions and ordinary CLOS, and
+add no new dependency.  If experience exposes identical, stable constraint or resource
+machinery, it may be extracted later without placing storage concepts in
+\snowgrave{} or collector concepts in \wonderworld{}.
+
+\section{Deployment closure}
+
+On Mezzano, an effective fault or write path cannot allocate or invoke general
+CLOS dispatch in supervisor context.  A selected configuration may therefore
+be compiled through \snowgrave{}: the ordinary CLOS world composes methods and
+classes; a second compilation propagates static effective methods and closed
+representations.  \wonderworld{} neither requires \snowgrave{} nor specifies
+its compiler mechanism.  Hosted uses and future Lisp implementations may run
+the same open definitions directly.
+

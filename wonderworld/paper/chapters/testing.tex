@@ -1,0 +1,121 @@
+\chapter{Simulation, Verification, and Failure Injection}
+\label{chap:testing}
+
+Simulation is part of the architecture, not a debugging afterthought.  Every
+portable policy must run over a deterministic client that models frames,
+mappings, faults, storage domains, completion order, and crashes.  A policy
+that exists only behind Mezzano page-table operations has failed the portability
+goal.
+
+\section{Deterministic client}
+
+The simulator represents virtual memory with arrays plus an explicit mapping
+table.  Loads and stores consult protection and synthesize faults.  Frames are
+fixed-size vectors drawn from a bounded pool.  Storage domains are maps from
+locators to byte vectors with configurable atomic-write and flush rules.
+
+All asynchronous actions enter a deterministic event queue.  Tests choose the
+next completion, fault, mutator step, eviction, checkpoint phase, or crash.
+Host file I/O may be used for scale tests, but semantic tests must not depend on
+host buffering behavior.
+
+\section{Reference oracle}
+
+Alongside the implementation, the simulator maintains a simple unpaged logical
+byte model and an abstract acknowledged checkpoint history.  After every
+transition it checks:
+
+\begin{itemize}
+  \item installed bytes equal the current logical page;
+  \item backing-copy authority and hashes match their recorded generations;
+  \item leases, mappings, and frames are balanced;
+  \item no retired identity is reused too early;
+  \item committed manifests are complete and resolve correctly;
+  \item recovery yields exactly an acknowledged prefix, never a mixture.
+\end{itemize}
+
+Application workloads compare ordinary object-level results with paging and
+persistence disabled and enabled.  The simulator representation is not a
+normative Lisp object ABI.
+
+\section{Small-state exploration}
+
+For small numbers of pages, frames, threads, and segments, the harness explores
+all enabled interleavings up to a bound.  State hashing and partial-order
+reduction collapse independent actions.  Properties include absence of stale
+installation, wait-for cycles, lost wakeups, double frame release, and commit of
+an incomplete generation map.
+
+The abstract state in \Cref{chap:model} should also be encoded in a model checker
+such as TLA+ or an executable Lisp transition model.  A proof at the abstract
+level does not replace testing the CLOS implementation, but it makes the commit
+and fault races reviewable.
+
+\section{Crash matrix}
+
+Failure injection occurs before and after every persistent action and at every
+legal tear boundary:
+
+\begin{itemize}
+  \item partial log header, payload, checksum, and segment seal;
+  \item page write complete but metadata absent, and the reverse;
+  \item flush requested but not durable;
+  \item manifest complete but bootstrap pointer absent;
+  \item bootstrap overwrite torn;
+  \item replay interrupted and restarted;
+  \item checkpoint aborted while later live writes continue;
+  \item device loss during page-in, eviction, checkpoint drain, and recovery.
+\end{itemize}
+
+After each crash, volatile frames, queues, and unflushed writes are discarded
+according to the configured device model.  Recovery must choose a complete
+allowed image or return a specified closed failure.
+
+\section{Fault and pressure matrix}
+
+Tests vary:
+
+\begin{itemize}
+  \item one frame through enough frames for the whole image;
+  \item simultaneous readers of one absent page;
+  \item write fault racing checkpoint seal and eviction;
+  \item cancellation and death of faulting contexts;
+  \item recursively faulting metadata attempts;
+  \item log, staging, frame, request-record, and I/O-slot exhaustion;
+  \item short, reordered, duplicated, delayed, and permanently failed I/O;
+  \item checksum corruption in data and metadata independently.
+\end{itemize}
+
+Every test reports exact profiles, passes, expected rejections, and skipped
+capabilities.  A stack trace is failure, not a partial pass.
+
+\section{Object-runtime workloads}
+
+Integration testing must include cyclic graphs, mutable hash/index structures,
+large arrays crossing pages, code and inactive stacks if admitted, concurrent
+pointer publication, weak objects, finalizers, allocation during checkpoint,
+and object movement.  Recovery verifies language-level invariants and collection
+contents rather than only page checksums.
+
+The database-as-objects ambition requires collection workloads that continuously
+allocate, mutate, index, delete references, checkpoint, crash, and recover
+without persistence-specific application calls.
+
+\section{Performance evaluation}
+
+Performance claims require separate measurements of:
+
+\begin{itemize}
+  \item no-fault load/store overhead from barriers or protection;
+  \item cold and coalesced fault latency;
+  \item replacement accuracy and write amplification;
+  \item checkpoint fence and asynchronous commit latency;
+  \item WAL bytes per logical mutation and replay time;
+  \item anchor size and emergency reserves;
+  \item interaction with collector scans and relocation;
+  \item application throughput under frame and device pressure.
+\end{itemize}
+
+Microsecond fences, zero-overhead transparency, or bounded recovery are design
+targets until measured on exact hardware and workloads.
+

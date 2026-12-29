@@ -81,6 +81,16 @@ Each participant adapter tests its own admission and settle ownership while the
 provider checks borrowed coverage, distinct acquisition/registry/transition/
 restart orders, and rejects nested stop or checkpoint requests.
 
+The bounded stopped entry tests fence, capture identity/bound, state capture,
+page selection identity, admitted identity corruption, mapping/source/receipt,
+and owner/global release failures without allocating conditions, generic dispatch
+or I/O. Expected rejection retains coverage/resources for administrative abort;
+repeated calls do not refence. Unsafe failure holds the stop. Partial reverse
+owner release retains its unreleased suffix and global stop. Exported receipt
+recovery is tested after a crash before administrative abort. Public run-ahead
+COW and provisioning exercise the cold private/live identity reservation; an
+exhausted run-ahead request cannot consume capacity promised to final Seal.
+
 \section{Residency and fault matrix}
 \label{sec:residency-tests}
 

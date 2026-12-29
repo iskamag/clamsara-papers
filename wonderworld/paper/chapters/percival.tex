@@ -1,0 +1,154 @@
+\chapter{The Percival Policy}
+\label{chap:percival}
+
+\percival{} is the initial \wonderworld{} configuration, not a synonym for the
+framework.  It is a single-machine direct-image policy combining transparent
+residency, page-oriented checkpoint copy-on-write, a log-structured durable
+store, and bounded WAL replay.
+
+\section{Profile}
+
+The initial profile assumes:
+
+\begin{itemize}
+  \item one running mutable image;
+  \item stable recoverable virtual placement and unchanged object ABI;
+  \item a volatile mapped-frame domain;
+  \item one local durable segment domain with ordered flush and atomic bootstrap
+    update support;
+  \item interceptable missing-page and write-protection faults;
+  \item a consistency provider capable of a bounded stop-the-world fence;
+  \item checksummed page generations, WAL segments, and manifests.
+\end{itemize}
+
+Remote replication, multi-writer clustering, ABI migration, encryption, and
+more than one durable tier are not in the initial profile.  The profile
+requires supervisor-level (ring 0) client mechanisms: page-table and
+protection control, missing-page and write-protection fault interception,
+frame management, and the atomic operations the coupled collector requires.
+A hosted client can approximate these, for example through
+\code{userfaultfd}; the approximation is a separate declared profile and does
+not satisfy Percival's ring-0 conformance.
+
+\section{Direct image}
+
+\percival{} writes virtual-memory page contents and runtime metadata directly.
+It does not traverse the object graph to serialize instances.  Recovery restores
+the same region placements and makes committed pages available, eagerly for the
+anchor and lazily for the rest.
+
+This buys simple application semantics and fast bulk restoration at the cost of
+ABI coupling.  A change to tag bits, headers, class layouts, endianness, or
+address placement requires an offline image migration tool or a new base image.
+\percival{} must reject incompatible manifests.
+
+\section{Fabric}
+
+The minimum fabric has three domains:
+
+\begin{enumerate}
+  \item mapped volatile frames;
+  \item optional volatile staging/scratch;
+  \item an append-oriented durable segment store.
+\end{enumerate}
+
+Routes support page-in from committed or WAL-backed segments, dirty writeback to
+staging, checkpoint-page append, WAL append, and manifest publication.  A
+compressed volatile cache may be added without altering commit semantics because
+its copies have cache authority only.
+
+\section{Residence policy}
+
+\percival{} uses a bounded frame budget and cost-aware recency replacement.
+Pages under leases, in the anchor set, or supplying the only current dirty copy
+are ineligible.  A clean page named by a committed manifest may be discarded.
+A dirty page whose redo records are already durable may be copied to a
+volatile staging segment; otherwise it is first appended to a WAL segment.
+Either route makes the page evictable without acknowledging a checkpoint: the
+staging copy has cache authority, and the WAL records carry the mutation.
+
+The precise replacement scoring algorithm is intentionally swappable.  Its
+correctness obligations are victim legality, preservation of live contents,
+and progress-reserve maintenance.
+
+\section{Mutation policy}
+
+The baseline uses a hybrid log:
+
+\begin{itemize}
+  \item provisioning and identity-reuse facts are explicit ordered records;
+  \item compiler/runtime store barriers record operations requiring ordering
+    finer than a page, particularly pointer publication and runtime roots;
+  \item write-protection faults identify first-dirty pages in each checkpoint
+    epoch;
+  \item sealed or evicted page images absorb covered redo records once a
+    manifest establishes a new replay base.
+\end{itemize}
+
+This hybrid is a design target, not yet an experimentally validated choice.  A
+first implementation may select strict page-redo logging if its longer fences
+and replay rules are proved.
+
+\section{Durability semantics}
+
+The initial profile fixes one durability predicate.  A mutation prefix is
+\emph{acknowledged} exactly when a committed manifest names a checkpoint at or
+after it.  Between checkpoints, store-barrier and page-redo records are
+appended to the durable segment store, and the durable frontier advances when
+their enclosing segment is sealed and flushed.  Store completion implies none
+of these conditions; an application that must coordinate an external action
+requests the durability token, which returns when the acknowledged prefix
+covers the token's mutation.  Backpressure applies before any record is
+acknowledged, so exhaustion delays the mutator rather than dropping the
+guarantee.
+
+\section{Checkpoint policy}
+
+At the fence, \percival{} drains per-context WAL buffers, captures runtime roots,
+and seals the current dirty-page generation map.  Write protection or retained
+frames preserve those generations after resume.  A background writer appends
+verified page images and a candidate manifest.  Publication follows
+\Cref{chap:checkpoint}.
+
+The design target is a short fence and asynchronous commit; no numerical pause
+or throughput guarantee is made before measurement.  If staging resources are
+insufficient to guarantee post-resume copy-on-write progress, the fence copies
+more eagerly or waits before resuming.
+
+\section{Recovery and lazy residence}
+
+Recovery eagerly restores only the anchor set and runtime metadata needed to
+resume safely.  Other logical pages initially resolve to committed segment
+locations and enter nonresident-clean state.  A first access faults them into
+frames.  WAL replay may update page-directory sources without paging every
+object page into memory, provided redo application to segment-backed pages is
+proved equivalent.  The simpler initial implementation may materialize all
+pages during replay.
+
+\section{Operational policies}
+
+\percival{} exposes parameters for frame budget, checkpoint cadence, log
+high-water marks, retained checkpoints, prefetch depth, and I/O concurrency.
+Changing a parameter cannot weaken the declared durability profile.  Exhausting
+log or segment space applies backpressure before unsafe mutation; it never
+drops a record or silently disables persistence.
+
+\section{Acceptance criteria}
+
+The first \percival{} implementation is complete only when it demonstrates:
+
+\begin{itemize}
+  \item arbitrary admitted pages can be evicted and faulted back transparently;
+  \item repeated concurrent faults coalesce without duplicate installation;
+  \item dirty eviction preserves the live image but does not falsely advance
+    commit;
+  \item every injected crash point recovers either the previous or new complete
+    checkpoint according to the publication protocol;
+  \item WAL replay is bounded by checkpoint cadence and idempotent under repeated
+    recovery interruption;
+  \item recursive-fault and emergency-resource audits cover the complete
+    critical path;
+  \item application-visible behavior is identical with paging/checkpointing
+    enabled except for timing and documented resource exhaustion.
+\end{itemize}
+

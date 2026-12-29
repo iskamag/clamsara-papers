@@ -17,14 +17,14 @@ from sharing one image.
 \section{The normative callable protocol}
 \label{sec:provider-protocol}
 
-The following twenty-two operations are the complete cross-layer declaration
+The following twenty-three operations are the complete cross-layer declaration
 set.  This section is their sole normative home.  A deployment may implement
 them as direct entries rather than generic dispatch, but it preserves argument
 order, result identity, ownership, failure states, and visibility points.
 
 \subsection{Consistency provider}
 
-The host image coordinator implements these eight operations.  \code{nil}
+The host image coordinator implements these nine operations.  \code{nil}
 reason means success.  Requests, reservations, cuts, bundles, descriptors, and
 receipts are opaque protocol objects, not required Lisp record layouts.
 Their identities and ownership transfers are normative.  Any object used on a
@@ -39,10 +39,15 @@ stopped or nonallocating path is supplied before that path begins.
 (defgeneric consistency-fence (provider reservation))
   ; => cut, bundle, status, reason
   ; status: :captured or :rejected
+(defgeneric consistency-select-page
+    (provider reservation cut page destination supplied-token))
+  ; => same token, :live | :private | :rejected, reason
 (defgeneric consistency-seal (provider reservation cut seal-receipt))
-  ; => bundle; one-time ownership transfer
+  ; => bundle, nil; one-time ownership transfer
+  ; => nil, stable-reason on closed rejection
 (defgeneric consistency-release (provider reservation outcome))
   ; => no values; idempotent; outcome :sealed or :aborted
+  ; => :failed, stable-reason on incomplete release
 (defgeneric consistency-restore (provider restart-context))
   ; => restored, status, reason
   ; status: :restored or :rejected
@@ -100,6 +105,36 @@ advancing live private bytes. Quiescence covers state selected for the cut,
 including service effects, not completion of every collector cycle. After the
 fence the driver adopts selected copies through its ordinary Seal transition.
 
+\paragraph{Selected page sources.}
+Returning an opaque cut or a participant contribution cannot by itself select
+page payload. During Seal the driver invokes \code{consistency-select-page} once
+for each admitted live page with a reserved page-sized destination and a supplied
+selection identity. \status{:live} selects the exact live generation protected by
+the coverage; \status{:private} supplies a complete owner-local provisional copy
+in the destination. The provider returns the same identity, performs no allocation
+or I/O, and does not retain or mutate that destination. It may reject inconsistent
+selection with \status{:page-source-rejected} or a stable owner reason.
+
+A private copy becomes a fresh sealed generation only at this final global
+adoption. The advanced live view receives a distinct successor generation and
+retains its own exact resident or immutable-backed bytes. Selected roots, contexts,
+allocator/control state, messages and page sources must belong to this one adopted
+epoch. A saved view cannot observe a post-join shared publication excluded from
+that epoch. Private run-ahead must isolate shared observations and effects, or
+encode a proved causal logging protocol; arbitrary independently timed snapshots
+do not establish coverage. Fault and service effects are subject to the same rule.
+The driver validates supplied identities and bounds; the provider owns the
+algorithmic proof of the selected view's consistency.
+
+Nonresident \status{:live} pages already have immutable exact-generation backing.
+Seal retains that source without paging through a stopped collector. Drain may
+fetch it after release; an already durable source on the admitted durable route
+may be reused. Abort releases only new candidate-owned backing and the matching
+held source interest. A selected-view redo frontier must cover exactly that view;
+the explicit profile rejects private selection with a live-view WAL frontier
+until such a frontier is admitted. It must not suppress required replay merely
+because later live stores were logged before final adoption.
+
 Success returns a cut binding the candidate, execution generation, final
 roots and contexts, mutation frontier, and frozen inventory, together with the
 preallocated ordered contribution bundle.  Rejection returns nil cut and
@@ -115,6 +150,8 @@ to the captured cut.  Success returns the same bundle identity and transfers
 it to the driver.  A mismatch is fatal: retain stop and gate, publish nothing,
 and reject ordinary execution, allocation, faults, and checkpoint requests.
 Only the predeclared administrative closed-failure or restart path may run.
+The direct entry returns a stable failure value; it must not allocate a condition
+in supervisor context to report the mismatch.
 
 \code{consistency-release} is idempotent for any reached stage.  With
 \status{:sealed}, it ends participant fences, drops the gate, and reopens
@@ -125,6 +162,16 @@ when the cut is nil.  First the driver must remove its candidate interests
 through \code{driver-abort-candidate}; provider release never changes page
 bytes, protection, or driver-owned backing.  These are ownership rules, not
 required stage-bit or optional-cut fields.
+
+An incomplete release returns \status{:failed} with a stable reason and closes
+ordinary execution. Completed owner releases are recorded exactly once; the
+unreleased suffix, global stop, gate and driver reservations remain held. A
+partial failure must never be reported as a completed global release. Cleanup
+and any recovery continuation must be admitted independently before the stop.
+Expected pre-publication rejection may instead return an administrative
+\status{:abort-required} result while retaining the stop and resources. Only
+the admitted administrative continuation runs the driver's I/O settlement and
+abort cleanup; no allocating generic cleanup is implied by the bounded entry.
 
 At restart, \code{consistency-restore} consumes the selected verified
 manifest, recovery pager, mapping client, supplied descriptor storage,
@@ -183,6 +230,7 @@ eight operations are the participant ABI:
   ; => contribution, status, reason
 (defgeneric checkpoint-release (participant reservation outcome))
   ; => no values; outcome :sealed or :aborted
+  ; => :failed, stable-reason on incomplete release
 (defgeneric restart-restore (participant participant-entry restart-context))
   ; => restored-token, status, reason
 (defgeneric restart-validate (participant restored-token))
@@ -428,9 +476,17 @@ result from a live read.  After restart, await resolves a supplied receipt only
 from a valid pending record, candidate manifest, and selected durable slot: the
 candidate id yields \status{:committed} when the candidate slot is selected and
 \status{:aborted} with \status{:crash-before-publish} when its valid parent slot
-is selected.  If the record or candidate manifest is absent or invalid, recovery
-returns a closed \status{:unresolved-candidate} failure rather than inventing
-an abort.  A lost completion notification does not undo a committed result.
+is selected.  If the pending record is absent or invalid, recovery returns a
+closed \status{:unresolved-candidate} failure rather than inventing an abort.
+A valid initial pending record with an empty candidate-manifest locator proves
+that slot submission did not begin: the complete nonempty locator update must
+be durably flushed before submission.  When the record's valid parent is
+selected, that exact receipt resolves as \status{:aborted} with
+\status{:crash-before-publish}, including a crash before the candidate manifest
+was constructed.  A nonempty locator requires its complete compatible candidate
+manifest; absent or invalid bytes remain a closed
+\status{:unresolved-candidate} failure.  A lost completion notification does not
+undo a committed result.
 
 The driver performs these transitions in order:
 \begin{enumerate}

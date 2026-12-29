@@ -1,0 +1,133 @@
+\chapter{Storage Fabric and Data Plane}
+\label{chap:fabric}
+
+The storage fabric makes composition spatially concrete.  It is a directed
+typed graph $G=(D,E)$ of storage domains and admissible transfer routes.  The
+common data plane implements page identity, generations, verified transfers,
+wait queues, and commit metadata.  Policies select and schedule paths through
+the graph; they do not invent ad hoc copies outside it.
+
+This separation follows the useful mechanism/policy boundary of device-mapper
+stacks and the routing/blocking split of PADS
+\cite{devicemapper,dmcache,pads}.  \wonderworld{} differs in operating above a
+runtime's logical pages and in coupling routing to page faults and recoverable
+image state.
+
+\section{Storage domains}
+
+A domain declares capabilities rather than a marketing tier name.  Relevant
+properties include:
+
+\begin{itemize}
+  \item volatile or durable under a stated failure model;
+  \item directly mapped, frame-backed, block-addressed, or remote;
+  \item random-write granularity and atomic-write unit;
+  \item required alignment and maximum transfer size;
+  \item flush, ordering, checksum, discard, and overwrite guarantees;
+  \item capacity, allocation granularity, and backpressure behavior;
+  \item expected latency, bandwidth, and concurrency limits;
+  \item trust, encryption, and failure-domain labels.
+\end{itemize}
+
+Capability claims are semantic.  A domain is \emph{durable} only relative to a
+named failure boundary, for example process crash, machine power loss, or loss
+of one replica.  ``The write returned'' is not a durability definition.
+
+The distinguished \emph{mapped domain} represents processor-accessible frames.
+It is normally volatile.  Other examples include compressed DRAM, local NVM,
+an SSD segment store, and a remote replica log.
+
+\section{Route edges}
+
+An edge states that a complete page generation can move or be copied from one
+domain to another.  It names the client operation or portable transformation
+stack used to do so.  Its postcondition includes byte equality or an explicitly
+reversible encoding, integrity verification, and the resulting backing role.
+
+Edges may compose transformations such as compression, encryption,
+checksumming, erasure coding, and replication.  Composition order matters:
+encrypting before deduplication is not equivalent to encrypting after it.  Each
+transform therefore declares:
+
+\begin{itemize}
+  \item the input and output domain capabilities it requires;
+  \item whether it is deterministic and reversible;
+  \item metadata needed for inversion;
+  \item whether output can satisfy a committed-manifest reference;
+  \item scratch frames and anchor memory required during execution.
+\end{itemize}
+
+The initial implementation need not provide a general optimizer over route
+graphs.  A configuration may author exact routes.  It must nevertheless expose
+them so validation can prove reachability and resource closure.
+
+\section{Common data-plane operations}
+
+The policy-independent data plane provides at least these abstract operations:
+
+\begin{description}
+  \item[Name.] Provision, find, and retire logical regions and pages.
+  \item[Acquire.] Obtain a lease that prevents revocation or promises no fault
+    for a bounded operation.
+  \item[Transfer.] Copy one immutable generation along a declared route,
+    coalescing identical work when allowed.
+  \item[Install.] Atomically associate a verified frame with a virtual page.
+  \item[Protect.] Change access permissions while preserving ordered fault
+    observation.
+  \item[Record.] Append an ordered, checksummed log record using reserved
+    resources.
+  \item[Seal.] Name the page generations and non-page roots of a checkpoint.
+  \item[Publish.] Atomically make a complete manifest the committed recovery
+    root.
+  \item[Wait.] Associate contexts with a monotonic completion fact and resume
+    them once it holds.
+\end{description}
+
+These are semantic operations.  The client protocols in \Cref{chap:client}
+realize their machine-dependent parts.
+
+\section{Copy roles and identity}
+
+Every backing copy records why it exists.  The roles prevent a recurrent class
+of false proofs:
+
+\begin{description}
+  \item[Cache.] Reconstructible optimization; may be discarded.
+  \item[Staging.] Needed for an in-progress transfer or candidate checkpoint;
+    not yet a committed recovery source.
+  \item[Log.] Ordered mutation/recovery evidence governed by a durable frontier.
+  \item[Committed.] Named by an atomically published manifest.
+\end{description}
+
+Two copies can contain equal bytes without having equal authority.  A checksum
+establishes integrity, not commit status.  A replica acknowledgement may
+establish a policy predicate, but does not by itself publish a local manifest.
+
+\section{Logical pages are not storage blocks}
+
+Domain-local locators may change under compaction, wear leveling, replication,
+or garbage collection of the log.  A manifest names a logical page generation
+and resolves it through durable metadata; Lisp pointers do not contain device
+offsets.  Conversely, reallocating a retired logical page identity while an old
+manifest still names it is forbidden even if its former device block has been
+copied elsewhere.
+
+\section{Resource accounting}
+
+Each route and policy component declares worst-case resources for its critical
+transitions:
+
+\begin{itemize}
+  \item frames and scratch pages;
+  \item fixed request records and completion slots;
+  \item log reservation bytes;
+  \item storage-domain allocation;
+  \item locks, leases, and queue positions;
+  \item whether execution may fault or allocate from the ordinary Lisp heap.
+\end{itemize}
+
+The configuration computes a \emph{progress reserve} sufficient to resolve a
+fault and make forward progress without recursively consuming the resource
+being recovered.  Best-effort estimates may guide performance; safety-critical
+minimums must be proved or conservatively bounded.
+

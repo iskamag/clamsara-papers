@@ -1,0 +1,67 @@
+\chapter{Glossary}
+\label{chap:glossary}
+
+\begin{longtable}{p{0.25\textwidth}p{0.65\textwidth}}
+\toprule
+Term & Meaning \\
+\midrule
+\endhead
+Admitted & Region included in the logical image by the selected configuration;
+only admitted regions take part in residence, logging, checkpoint, and
+recovery. \\
+Anchor set & Permanently resident transitive closure needed to resolve faults,
+write durable recovery metadata, and locate critical mapping and I/O state. \\
+Backing copy & Bytes for one logical page generation stored in a domain, with a
+declared authority role. \\
+Blocking policy & Predicates that state when an operation is safe to complete. \\
+Checkpoint & A sealed consistent image cut being routed toward durable commit. \\
+Client & Implementation-specific provider of ranges, frames, mappings, faults,
+scheduling, and storage mechanisms. \\
+Commit & Atomic publication of a complete durable manifest. \\
+Content generation & Internal identity for immutable page bytes retained during
+transfer, checkpoint, or recovery; never an application world. \\
+Data plane & Common mechanisms for page identity, transfer, installation,
+logging, waiting, and publication. \\
+Direct image & Persistence of implementation page contents and metadata without
+object-graph serialization. \\
+Domain & A storage/residency class with stated capability and failure model. \\
+Durable frontier & Greatest ordered log prefix satisfying the configured
+durability predicate. \\
+Durability predicate & The configured condition under which a mutation prefix
+counts as acknowledged; the frontier advances only when it holds. \\
+Fabric & Directed typed graph of storage domains and transfer routes. \\
+Frame & Client-supplied physical memory resource used for processor-visible
+residence. \\
+Home page & The durable image of a logical page in a committed manifest or in
+a backing copy with committed authority. \\
+Live generation & The unique current contents of an allocated logical page. \\
+Logical image & The one mutable Lisp object graph and admitted runtime state. \\
+Logical page & Stable page identity in a managed virtual region, independent of
+frame and backing location. \\
+Manifest & Complete durable mapping from an image checkpoint to page
+generations, roots, namespace, and recovery metadata. \\
+No-fault lease & Bounded promise that an operation's admitted pages remain
+resident and accessible. \\
+Percival & Initial single-machine direct-image \wonderworld{} policy. \\
+Progress reserve & Frames, records, log space, and I/O slots preallocated so
+at least one fault can resolve or one eviction can complete under pressure. \\
+Residence & Association of a logical page with an installed physical frame. \\
+Routing policy & Rules selecting where and when page generations and log state
+flow through the fabric. \\
+Sealed generation & Immutable page contents retained for an in-progress
+checkpoint. \\
+Staging copy & Verified backing bytes not yet authorized as a committed recovery
+source. \\
+WAL & Ordered write-ahead history sufficient, with a checkpoint, to recover an
+acknowledged mutation prefix. \\
+Wonderworld & Portable policy architecture specified by this document. \\
+\bottomrule
+\end{longtable}
+
+\section*{Terminology exclusions}
+
+This document does not use \emph{world}, \emph{generation}, or \emph{version}
+to grant applications an MVCC snapshot or branch.  The project name
+\wonderworld{} is not a semantic claim that multiple mutable application worlds
+exist.  A future cluster replicates one logical image.
+

@@ -1,0 +1,101 @@
+\chapter{Staged Specification and Open Work}
+\label{chap:status}
+
+This document is a first architectural specification.  It is intentionally more
+precise than a vision statement and less complete than a proven implementation.
+The following stages prevent aspirational features from contaminating the
+initial conformance claim.
+
+\section{Stage 0: executable state model}
+
+Required artifacts:
+
+\begin{itemize}
+  \item executable page/generation/manifest transition model;
+  \item deterministic frame, mapping, fault, and storage client;
+  \item legal-state checker for \Cref{sec:model-invariants};
+  \item crash injection over atomicity and flush models;
+  \item explicit profiles for volatile paging and direct-image persistence.
+\end{itemize}
+
+This stage may use explicit simulated access.  It does not claim target
+transparency.
+
+\section{Stage 1: hosted transparent paging}
+
+Use a client such as Linux \code{userfaultfd} to validate arbitrary-load
+page-in, write-protection faults, coalescing, eviction, and the anchor/service
+split.  Persistence can initially use a host file but must model durability
+separately from write completion.
+
+\section{Stage 2: Percival durability}
+
+Implement the direct-image segment store, WAL policy, checkpoint fence,
+manifest publication, lazy recovery, and bounded replay.  Pass the complete
+crash matrix before making latency claims.  Establish exact compatibility rules
+for page size, virtual placement, and Lisp object ABI.
+
+\section{Stage 3: Mezzano integration}
+
+Implement thin Mezzano clients for ranges, frames, mappings, faults, scheduling,
+and devices; integrate \clamsara{} consistency and retirement; close only the
+required supervisor paths with \snowgrave{}.  Construct the initial compatible
+image during normal bootstrap.  Validate actual boot, allocation, checkpoint,
+crash, recovery, and continued execution.
+
+\section{Stage 4: richer fabrics}
+
+Add compressed memory, multiple durable tiers, transforms, and policy
+experiments.  Demonstrate that routing/blocking and fabric composition avoid
+forked implementations of the common data plane.
+
+\section{Stage 5: replication research}
+
+Proceed through the milestones in \Cref{chap:replication}.  No ``distributed
+image'' label applies before one-image mutation visibility, authority, failover,
+and collector coordination are implemented and tested.
+
+\section{Known specification gaps}
+\label{sec:known-gaps}
+
+The draft leaves these questions deliberately open:
+
+\begin{itemize}
+  \item exact Common Lisp package and generic-function vocabulary;
+  \item the smallest sufficient mutation observation contract;
+  \item experimental confirmation of \percival{}'s baseline hybrid WAL
+    against a strict page-redo fallback;
+  \item formal memory-order mapping between Lisp atomics and WAL visibility;
+  \item checkpoint representation of threads, locks, timers, and asynchronous
+    I/O;
+  \item durable allocator metadata and online segment reclamation algorithm;
+  \item encryption/key recovery and authenticated corruption model;
+  \item ABI migration without graph serialization;
+  \item performance-safe CLOS composition and exact \snowgrave{} boundary on
+    Mezzano;
+  \item any multi-node coherence, consensus, or distributed-GC design.
+\end{itemize}
+
+These gaps are not optional implementation details.  Each blocks the profile
+that depends on it.
+
+\section{Questions the first prototype must answer}
+
+\begin{enumerate}
+  \item Can page identity, residence, and durable authority remain cleanly
+    separate in code under eviction/checkpoint races?
+  \item Are routing and blocking policies sufficient for the concrete
+    single-node configurations, or do they hide another orthogonal policy
+    family?
+  \item What anchor closure is actually required by the Mezzano fault path?
+  \item Which stores must be logged finer than page grain to recover a valid
+    Lisp runtime?
+  \item Can \clamsara{} provide safe retirement and checkpoint fences without a
+    dependency cycle?
+  \item Does compiling the selected joint configuration through \snowgrave{}
+    preserve semantics and meet no-allocation supervisor constraints?
+\end{enumerate}
+
+Negative answers should revise the specification.  They must not be hidden
+behind implementation-specific escape hatches.
+

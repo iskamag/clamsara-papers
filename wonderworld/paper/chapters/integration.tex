@@ -1,0 +1,161 @@
+\chapter{Runtime and Object-Manager Integration}
+\label{chap:integration}
+
+\wonderworld{} is object-blind at its core, but a Lisp runtime and object manager
+know facts that make storage safer and faster.  Integration is a separate
+system.  Neither \wonderworld{} nor \clamsara{} imports the other; a Mezzano
+integration may import both.
+
+\section{Division of ownership}
+
+\begin{longtable}{p{0.30\textwidth}p{0.30\textwidth}p{0.30\textwidth}}
+\toprule
+Implementation/runtime & Object manager & \wonderworld{} \\
+\midrule
+\endhead
+Pointer tags, headers, raw object ABI & Object liveness and movement & Logical
+page residence \\
+Frames, mappings, fault delivery & Managed heap-region layout & Backing placement
+and tier routes \\
+Stack maps and root locations & Root tracing semantics & Checkpoint storage of
+admitted root state \\
+Safepoint mechanism & Collector coordination & Checkpoint fence protocol \\
+Raw store/barrier insertion sites & Barrier meaning for reachability & Mutation
+logging and dirty epochs \\
+Physical device operations & Safe page/range retirement & Durable-retention
+dependencies \\
+\bottomrule
+\end{longtable}
+
+The implementation defines what addresses and objects physically mean.  The
+object manager decides where managed objects and their metadata live inside
+granted regions.  \wonderworld{} decides where the corresponding logical-page
+contents reside and how durable versions are retained.
+
+\section{Integration facts}
+
+The object manager may provide:
+
+\begin{itemize}
+  \item upcoming scan/move ranges for prefetch or leases;
+  \item page creation and safe-retirement certificates;
+  \item relocation fence state needed by checkpoint consistency;
+  \item ranges known dead without page-in;
+  \item root, weak-reference, and finalization state required for recovery;
+  \item metadata ranges that belong to the anchor or no-fault set;
+  \item a durability classification for each collector metadata range:
+    authoritative, reconstructible, or ephemeral.
+\end{itemize}
+
+\wonderworld{} may provide:
+
+\begin{itemize}
+  \item no-fault leases for collector scans;
+  \item frame-pressure signals that suggest collection without demanding it
+    under unsafe locks;
+  \item checkpoint epochs and mutation-order tokens;
+  \item durable-retention frontiers preventing address/page reuse;
+  \item page residence and heat information useful to placement policy.
+\end{itemize}
+
+Hints keep the advisory status defined in \Cref{chap:residency}.  Certificates and leases have explicit validity
+conditions and release operations.  A \emph{safe-retirement certificate} names
+the certified page range, the object-manager epoch at which death was proved,
+and the durable-retention frontier it was checked against; \wonderworld{}
+honors it only while that frontier still holds.
+
+\section{Allocation and publication}
+
+Allocation crosses all three layers.  The object manager obtains logical page
+capacity from its managed layout; \wonderworld{} provisions the identities and
+residence; the client supplies frames and mappings.  Before a newly initialized
+object becomes reachable from a persistent root, the logging policy must be
+able to recover both its storage and the publishing pointer in the correct
+order.
+
+A useful integration event is therefore not ``object inserted'' but a pair of
+lower-level facts: initialized range and pointer publication.  Ordinary Lisp
+allocation remains the application operation.  The compiler/runtime barrier
+and object manager report enough ordering to the transparent WAL.
+
+\section{Movement}
+
+Object relocation changes the bytes and pointers of the logical image.  Page
+eviction does not.  They must not share a vague \code{remap} operation.
+
+If the object manager moves objects, the integration must choose and prove one
+of these strategies:
+
+\begin{itemize}
+  \item log relocation and pointer rewrites as ordinary image mutations;
+  \item checkpoint only after relocation reaches a self-consistent published
+    state;
+  \item recover a fully described in-progress relocation protocol;
+  \item suppress physical relocation from the durable history by retaining an
+    equivalent pre-move checkpoint and replaying only logical mutations, which
+    requires a substantially stronger proof.
+\end{itemize}
+
+The initial profile should use the first two.  \wonderworld{} may lease pages
+during scan/copy and prefetch a collection region, but does not decide which
+objects move.
+
+\section{Reclamation and durable retention}
+
+Garbage-collector death and durable-page reuse are separate gates.  Once
+\clamsara{} proves a page/range contains no live objects, \wonderworld{} can
+retire it from the live namespace only after retained checkpoints, WAL records,
+and transfers no longer need its prior identity.  Old backing bytes may be
+reclaimed independently of the live virtual address once all references to
+their generation vanish.
+
+This is local durable-history accounting.  It is not distributed object
+tracing.  A future replicated image adds replica progress to the retention
+frontier, as discussed in \Cref{chap:replication}.
+
+\section{Code, stacks, and foreign state}
+
+Code pages may participate in residency and checkpoints, but executable mapping
+and instruction-cache synchronization remain client mechanisms.  Inactive
+stack pages may be pageable if the scheduler and fault path never require them
+while handling their own fault.  Active fault stacks belong to the anchor set.
+
+MMIO, DMA buffers, device queues, and foreign address spaces are not ordinary
+image pages.  The integration must exclude them or give them an explicit
+recovery adapter.  Copying their bytes into a checkpoint does not make a device
+recoverable.
+
+\section{Mezzano shape}
+
+In a clean Mezzano integration, Mezzano provides object ABI, address-space,
+frame, mapping, fault, scheduler, and device mechanisms \cite{mezzano}.  \clamsara{} is the
+object manager.  \wonderworld{} and \percival{} manage pageable residence and
+the persistent image.  The selected joint CLOS configuration may be
+\snowgrave{}d for supervisor execution.  There is no legacy-collector handoff in this architecture.
+
+The cold-image builder must create an initial namespace, manifest, and anchor
+state compatible with the selected policies.  Target boot validates that state,
+initializes fault service from nonpageable resources, and enables general
+allocation only when \clamsara{} and \wonderworld{} invariants hold.
+
+\section{System decomposition}
+
+The intended decomposition is by reusable systems and protocol packages:
+
+\begin{itemize}
+  \item \package{wonderworld-protocol}: semantic client protocols;
+  \item \package{wonderworld-fabric}: domains, routes, and transfers;
+  \item \package{wonderworld-state}: pages, generations, waits, and leases;
+  \item \package{wonderworld-residence}: residence and replacement policies;
+  \item \package{wonderworld-wal}: logging policies;
+  \item \package{wonderworld-checkpoint}: manifests, commit, and recovery;
+  \item \package{wonderworld-percival}: the selected direct-image policy;
+  \item \package{wonderworld-simulator}: deterministic client and model;
+  \item separate \package{clamsara-wonderworld} and
+    \package{mezzano-wonderworld} integrations.
+\end{itemize}
+
+Portable systems contain no \code{\#+mezzano} branches.  Protocol packages do
+not depend upward on policy implementations; the decomposition keeps separately
+reusable Common Lisp modules with explicit implementation clients.
+

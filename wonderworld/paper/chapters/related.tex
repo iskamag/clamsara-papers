@@ -1,0 +1,103 @@
+\chapter{Related Systems and Delineation}
+\label{chap:related}
+
+\wonderworld{} combines established ideas rather than claiming to invent
+paging, checkpointing, WAL, or replication.  The research question is whether
+their reusable policy can be composed in portable Common Lisp around one image
+and a small implementation client.
+
+\section{Single-level stores}
+
+Single-level stores erase or reduce the distinction between memory and durable
+storage.  Aurora continuously persists applications and exposes persistence as
+an OS service, including incremental checkpoint mechanisms
+\cite{aurora}.  TreeSLS persists whole-system microkernel state through a
+failure-resilient checkpoint manager organized around a capability tree
+\cite{treesls}.  Both directly motivate transparent image persistence.
+
+\wonderworld{} differs by specifying a portable policy architecture rather than
+one operating-system checkpoint design.  Its storage fabric and data plane are
+intended to admit multiple residence, logging, and checkpoint policies.  Its
+Lisp integration can use object-manager facts unavailable to a general POSIX
+checkpoint service.
+
+\section{Persistent-object systems}
+
+Twizzler provides persistent objects and object-relative cross-object pointers
+as an operating-system model \cite{twizzler}.  Mnemosyne and NV-Heaps provide
+language/runtime support for crash-consistent data in nonvolatile memory
+\cite{mnemosyne,nvheaps}.  These systems address important representation and
+programming-model questions.
+
+\percival{} initially chooses the less general direct-image constraint: stable
+virtual placement and one implementation ABI.  It does not introduce a second
+persistent pointer representation.  The price is that heterogeneous or
+relocatable persistent images remain unsolved.
+
+\section{Database recovery}
+
+Write-ahead logging, LSNs, checkpoints, redo/undo, steal/no-force choices, and
+atomic commit are mature database machinery.  ARIES is the canonical detailed
+example \cite{aries}; Gray and Reuter give the wider transaction-processing
+context \cite{grayreuter}.  \wonderworld{} should reuse their hard-won ordering
+discipline.
+
+The programming model is nevertheless different.  The WAL observes normal Lisp
+memory mutation rather than updates to a DBMS record manager.  There is no claim
+that arbitrary Lisp stores automatically acquire database transactions,
+isolation, constraints, or query semantics.
+
+\section{Policy architectures and stacking}
+
+PADS separates a distributed-storage data plane from routing and blocking
+policies \cite{pads}.  That separation directly informs \wonderworld{}'s
+composition: routing makes a required fact eventually true, while blocking
+states when an operation may safely complete.
+
+Linux device-mapper builds virtual block devices from stackable targets and
+separates mechanisms from cache migration policy \cite{devicemapper,dmcache}.
+Its composition occurs below virtual memory and lacks image/checkpoint meaning;
+it is precedent for the storage-fabric shape, not an implementation of the
+\wonderworld{} semantics.
+
+MMTk demonstrates that a low-level runtime domain can expose a reusable policy
+architecture rather than a collection of monolithic algorithms \cite{mmtk}.
+\clamsara{} follows that model for object management.  \wonderworld{} seeks an
+analogous decomposition for transparent storage, but its specific routing and
+blocking structure comes from storage systems rather than copying the MMTk plan
+API.
+
+\section{Paging mechanisms}
+
+Linux \code{userfaultfd} permits user-space services to handle missing and
+write-protection faults \cite{userfaultfd}.  It supports the claim that fault
+policy can live outside the kernel while mappings and suspension remain kernel
+mechanisms.  Mezzano can expose a still cleaner client because its Lisp
+supervisor already owns those mechanisms.
+
+Arrakis separates an OS control plane from application-accessible I/O data
+planes \cite{arrakis}.  \wonderworld{} has a related mechanism/policy goal but
+runs the portable policy within a Lisp runtime and continues to depend on the
+client for privileged mapping and device operations.
+
+\section{Distributed shared memory}
+
+Distributed shared memory and global memory systems explore coherence,
+replication, and global replacement.  Larchant, for example, combined coherent
+cached shared memory with persistent storage and global memory management
+\cite{larchant}.  Such work is relevant to the future shared-image ambition.
+
+The present paper does not claim that WAL shipping plus page faulting is a
+distributed shared image.  Ordinary Common Lisp mutation semantics, GC,
+failover, and address identity must be specified together before making that
+claim.
+
+\section{Common Lisp modularity}
+
+SICL's project organization argues for separately reusable Common Lisp systems
+with explicit implementation clients \cite{sicl}, and \wonderworld{} adopts
+that shape.  Closer to
+MOP supplies a possible portable MOP compatibility layer for CLOS composition
+\cite{closermop}.  \snowgrave{} is optional Mezzano deployment machinery, not a
+precondition for the semantics.
+

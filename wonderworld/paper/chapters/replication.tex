@@ -1,0 +1,156 @@
+\chapter{Future Replicated Shared Image}
+\label{chap:replication}
+
+The long-term ambition is one mutable logical Lisp image running across a
+cluster and managed with database-grade logging, replication, recovery, and
+availability.  At every application-visible instant there is one logical
+object graph, the single logical image defined in \Cref{chap:introduction}.  Nodes may hold
+physical replicas and historical bytes internally, just as a DBMS holds
+buffer-pool copies, WAL segments, and replica state without presenting each as
+a different database.  Checkpoint generations remain recovery machinery.
+
+\section{Database as objects}
+
+``Database as objects'' means:
+
+\begin{itemize}
+  \item allocate ordinary Lisp objects;
+  \item mutate their slots and array elements with ordinary operations;
+  \item destroy them by removing references and allowing collection;
+  \item build indexes, maps, relations, and queues as persistent Lisp
+    collection libraries;
+  \item let the runtime transparently log, checkpoint, replicate, and recover
+    the resulting image.
+\end{itemize}
+
+It does not mean SQL, an object-relational mapper, a record API, explicit
+serialization, or application-managed replicas.  Query languages can exist as
+libraries over collections, but are not a storage boundary.
+
+\section{Minimum semantic requirements}
+
+A replicated profile must define:
+
+\begin{description}
+  \item[Image identity.] How every node agrees that an address/reference denotes
+    the same logical object and how a node joins with the correct ABI and
+    virtual layout.
+  \item[Mutation order.] Which ordinary stores are globally ordered, the unit
+    of atomicity, and when one node's store becomes visible to another.
+  \item[Write authority.] Which node may mutate a page or object at a time, how
+    authority moves, and what happens during partition.
+  \item[Log authority.] How local observed stores enter one recoverable
+    replicated history without losing program-order or synchronization edges.
+  \item[Read semantics.] Whether a load may use a stale replica and how ordinary
+    pointer loads request fresher state without an explicit database API.
+  \item[Durability.] Which acknowledgements make a mutation durable and which
+    failure sets they survive.
+  \item[Failover.] How a new authority is selected without two nodes accepting
+    conflicting writes to the single image.
+  \item[Collection.] How liveness, relocation, weak semantics, and address reuse
+    coordinate with replicas and lagging WAL consumers.
+  \item[Checkpoint.] How a complete distributed cut is sealed, committed, and
+    used to bring a replica current.
+\end{description}
+
+These are semantic requirements, not optional performance details.
+
+\section{A plausible first topology, not a solved design}
+
+A primary-ordered replicated WAL is the least speculative starting point.  One
+sequencer or consensus-selected primary orders mutation batches; replicas apply
+the same history to the same direct-image addresses; checkpoints bound catch-up;
+failover selects a node whose log includes the committed frontier.
+
+Even this sketch leaves hard problems.  Ordinary machine stores complete before
+a network quorum unless compiler/runtime barriers delay visibility or authority
+is page-local.  Multiple nodes executing against shared mutable pages require a
+coherence and ownership protocol.  Replay of physical GC relocation may be
+expensive or nondeterministic.  Node-local scheduler and device state cannot be
+naively identical on every replica.  The first specification must not name a
+primary and pretend these problems disappear.
+
+\section{Transparent store observation}
+
+Replication cannot ask application code to issue a database update instead of
+a slot store.  The runtime must intercept sufficient stores through compiler
+barriers, protection faults, hardware support, or ownership transfer.  It must
+relate Lisp synchronization to the replicated order.  A per-page ownership
+protocol might amortize remote ordering by allowing local stores while a node
+owns a page, then emitting a WAL batch before transferring authority.  Whether
+that preserves acceptable Common Lisp shared-memory semantics is an open
+question.
+
+\section{Address and pointer identity}
+
+A direct shared image most naturally reserves identical virtual regions and
+uses the same object ABI on all executing nodes.  This permits WAL replay of
+pointer bytes and direct checkpoint mapping.  It constrains ASLR, hardware
+heterogeneity, ABI upgrades, and independently booted nodes.
+
+Replacing raw pointers with stable object IDs or object-relative references
+could relax those constraints, as systems such as Twizzler explore
+\cite{twizzler}.  For Mezzano that would alter the Lisp object representation
+and might amount to designing a different implementation.  This specification
+makes no such choice.
+
+\section{Coherence and visibility}
+
+Replication is not merely durable log shipping if multiple nodes concurrently
+execute the same image.  The system must answer:
+
+\begin{itemize}
+  \item Can two nodes map one logical page writable at once?
+  \item At what language synchronization point must a remote store be visible?
+  \item Are cache lines, objects, pages, or regions the coherence unit?
+  \item How are false sharing and pointer publication handled?
+  \item Can a node execute through a network partition, and if so, which writes
+    are forbidden or later discarded?
+  \item How are atomics and locks represented in the replicated order?
+\end{itemize}
+
+There is no conforming replicated profile until these questions have one
+internally consistent answer and executable tests.
+
+\section{Garbage collection}
+
+A page cannot be reused while a replica might replay a reference to its old
+contents.  At minimum, the object manager needs a safe replicated history
+frontier.  Moving collection additionally needs either identical replay of
+relocation, shared forwarding state, or a logical mutation scheme independent
+of physical placement.  Weak references and finalization require globally
+defined observation points.
+
+This is more than manifest-level reference counting and less obviously tractable
+than local collection.  \clamsara{} may provide the composition vocabulary, but
+the protocol and proof remain open.
+
+\section{Node-private state}
+
+One shared image will still contain state whose physical manifestation differs
+per node: CPU queues, device objects, network connections, local caches, and
+possibly thread stacks.  The architecture must distinguish shared logical
+state, replicated recoverable state, reconstructible node-local state, and
+external capabilities.  Ordinary pointers between categories need recovery and
+authority rules.  Hiding this classification would make failover unsound.
+
+\section{Research milestones}
+
+Before claiming a distributed image, the project must demonstrate in order:
+
+\begin{enumerate}
+  \item single-node transparent WAL and crash recovery for arbitrary object
+    graphs;
+  \item deterministic replay of allocation, stores, reclamation, and selected
+    collector activity into a stopped replica;
+  \item checkpoint plus WAL catch-up while a primary continues running;
+  \item one active writer with failover and proven committed-prefix selection;
+  \item bounded authority transfer for an executing secondary;
+  \item multi-node execution with a stated Common Lisp memory/visibility model;
+  \item distributed collection, weak semantics, and safe reuse.
+\end{enumerate}
+
+Until then, replication components are reserved extension points in the fabric,
+routing, blocking, log, and durability policies.  They are not part of
+\percival{}'s conformance claim.
+

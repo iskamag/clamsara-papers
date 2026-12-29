@@ -1,0 +1,150 @@
+\chapter{Implementation Client Protocols}
+\label{chap:client}
+
+The client protocols expose mechanisms whose implementations necessarily know
+the Lisp runtime, processor, MMU, scheduler, and storage devices.  They are
+separated so that a client can state exact capabilities.  A single
+\code{vm-binding} with optional methods would obscure which guarantees a policy
+actually uses.
+
+\section{Address-space protocol}
+
+The address-space client can reserve and release aligned virtual ranges and
+report placement conflicts.  A reservation establishes that no unrelated
+mapping will occupy the range.  It does not allocate frames or make pages
+resident.
+
+The client reports page sizes, alignment, address-width restrictions, and
+whether a reservation can be reproduced during direct-image recovery.  The
+portable namespace policy decides which managed regions to request.  The client
+retains authority over page-table windows, MMIO, DMA, interrupt stacks, and
+other architecture reservations that are not part of the managed image.
+
+\section{Frame protocol}
+
+The frame client allocates and releases physical frames, reports pressure, and
+supports bounded emergency reservations.  It may expose NUMA node, persistence,
+huge-page, zero-fill, and DMA properties.  Frame allocation does not choose
+which logical page deserves residence; that is residence policy.
+
+A frame returned for page-in is inaccessible to mutators until the data plane
+verifies and installs it.  Releasing a frame requires proof that no mapping,
+transfer, or lease refers to it.
+
+\section{Mapping and protection protocol}
+
+The mapping client atomically installs, removes, and changes protection on a
+logical page's virtual address.  It supplies the ordering needed to ensure that
+processors observe the new mapping, including TLB invalidation and instruction
+cache maintenance when relevant.
+
+Operations return only after their specified visibility point.  A client may
+batch work, but a batch token must let portable code wait for the corresponding
+visibility.  Code-page policy additionally coordinates writable and executable
+aliases according to the implementation's security model.
+
+\section{Fault protocol}
+
+The fault client delivers at least:
+
+\begin{itemize}
+  \item faulting virtual address and access kind;
+  \item execution context suitable for suspension;
+  \item whether the fault arose from absence, protection, or an unrelated
+    machine exception;
+  \item enough nesting state to reject or use an emergency recursive path.
+\end{itemize}
+
+The immediate handler must be bounded, nonallocating, and independent of
+pageable state.  It claims a preallocated request, records the fault, queues
+portable service work, and suspends or redirects the context.  It does not run
+general CLOS, perform storage I/O, or signal an allocating condition.
+
+Portable service code coalesces faults for the same generation, chooses routes,
+performs transfers, asks the client to install the frame, and resumes waiters.
+Linux \code{userfaultfd} demonstrates one possible hosted mechanism; Mezzano can
+deliver the same semantic events directly from its supervisor
+\cite{userfaultfd}.
+
+\section{Context protocol}
+
+The scheduler client suspends and resumes contexts, identifies contexts that
+may not block, and supplies safepoint or stop-the-world facilities to a
+checkpoint consistency provider.  A resumed fault retries the original access
+only after installation is visible.  Cancellation must detach a waiter without
+cancelling a shared transfer still needed by others.
+
+Interrupt, fault-service, and checkpoint contexts declare whether they may:
+
+\begin{itemize}
+  \item block;
+  \item allocate ordinary Lisp objects;
+  \item incur a managed-page fault;
+  \item acquire each class of lock;
+  \item initiate storage or mapping operations.
+\end{itemize}
+
+Configuration validation uses these declarations to reject recursive-fault and
+lock-order hazards.
+
+\section{Storage protocol}
+
+The storage client allocates domain-local extents and submits asynchronous
+reads, writes, flushes, barriers, and discards.  Completion reports transferred
+length, integrity status, and the durability scope actually reached.  Short
+I/O, retryable failure, permanent device loss, and ambiguous completion are
+distinct results.
+
+The protocol does not equate completion with durability.  A domain description
+states which flush or ordering sequence makes prior writes survive its failure
+model.  Remote acknowledgement and local controller persistence are different
+facts.
+
+\section{Mutation-observation protocol}
+
+Transparent persistence needs to observe mutations before they can escape the
+configured recovery discipline.  A client may provide one or more of:
+
+\begin{itemize}
+  \item page write protection and first-write faults;
+  \item compiler-inserted store barriers;
+  \item runtime operations for bulk copy, initialization, and atomic update;
+  \item hardware dirty/accessed-bit sampling with stated ordering limitations.
+\end{itemize}
+
+The observation mechanism reports page, address range, old/new information
+required by the selected log policy, and ordering relative to the store.  A
+post-write dirty bit is sufficient for checkpoint page copying only when home
+bytes cannot violate write-ahead recovery.  An undo log requires old contents
+before overwrite; a redo log requires the new contents and an ordered commit
+rule.  Validation matches policy to mechanism.
+
+\section{Bootstrap and stable metadata}
+
+The client provides a way to locate a small durable bootstrap record without
+first consulting pageable \wonderworld{} metadata.  It also supplies the
+initial physical resources used to bring up the anchor set.  Recovery follows a
+strict chain:
+
+\begin{enumerate}
+  \item read and validate redundant bootstrap records;
+  \item locate the last committed manifest;
+  \item restore or map the page directory and anchor metadata;
+  \item enable general page-in;
+  \item restore runtime roots and resume the image only after validation.
+\end{enumerate}
+
+The bootstrap record is versioned and checksummed.  Unsupported object ABI,
+page size, endianness, or address placement causes a \emph{closed failure}: a
+predeclared error state that stops recovery or refuses to open the image, and
+never falls back to a weaker profile or an attempt to run incompatible object
+bytes.
+
+\section{Reduced clients}
+
+A client lacking protection faults can checkpoint by eagerly copying every
+sealed dirty page during the fence.  A client lacking missing-page interception
+can use explicit accessors in the simulator.  A client lacking durable storage
+can run volatile residence policies.  These are distinct named profiles; the
+portable library remains useful without misreporting their properties.
+

@@ -50,17 +50,7 @@ Henry Harrigan and contributors.
 \newblock Mezzano: An operating system written in common lisp.
 \newblock Project repository.
 
-\bibitem[{Lin}a]{linux-device-pm}
-{Linux kernel contributors}.
-\newblock Device power management.
-\newblock Linux kernel documentation.
-
-\bibitem[{Lin}b]{linux-hibernation}
-{Linux kernel contributors}.
-\newblock Userland software suspend interface.
-\newblock Linux kernel documentation.
-
-\bibitem[{Lin}c]{dmcache}
+\bibitem[{Lin}]{dmcache}
 {Linux kernel developers}.
 \newblock Device-mapper cache target documentation.
 \newblock Linux kernel documentation.
@@ -84,11 +74,6 @@ Simon Peter, Jialin Li, Irene Zhang, Dan R.~K. Ports, Doug Woos, Arvind
 \newblock Arrakis: The operating system is the control plane.
 \newblock In {\em 11th USENIX Symposium on Operating Systems Design and
   Implementation (OSDI)}, pages 1--16, 2014.
-
-\bibitem[{SBC}]{sbcl-core-image}
-{SBCL contributors}.
-\newblock {SBCL} manual: Saving a core image.
-\newblock Steel Bank Common Lisp manual.
 
 \bibitem[Sc]{sicl}
 Robert Strandh and contributors.

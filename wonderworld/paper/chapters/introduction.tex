@@ -1,0 +1,117 @@
+\chapter{Purpose and Scope}
+\label{chap:introduction}
+
+An image-based Lisp invites a simple programming model: allocate an object,
+connect it to other objects, mutate it, and allow it to die.  The running graph
+is the program's state.  Conventional systems force long-lived parts of that
+graph through a second data model: files, rows, serialization schemas, or an
+object-relational mapping.  They also divide memory management, paging,
+checkpointing, and replication among layers that rediscover many of the same
+facts.
+
+\wonderworld{} asks how much of the lower storage machinery can instead be a
+portable Lisp library: a policy architecture beneath ordinary Lisp object
+access, with the application's own object model left untouched.  The implementation supplies the operations that only it can perform;
+the library decides when and how to use them.
+
+\section{The intended illusion}
+
+A region is \emph{admitted} when the selected configuration includes it in the
+logical image; only admitted regions participate in residence, logging,
+checkpoint, and recovery.  For admitted regions, a program sees stable
+addresses and normal loads and stores.  A referenced page may currently occupy a DRAM frame, a compressed
+tier, a local durable device, or no physical frame at all.  Accessing a missing
+page causes the selected residence policy to restore its current contents and
+resume the access.  Persistence policy records enough ordered state to recover
+an acknowledged image after failure.  Neither action requires an application
+to serialize the object graph.
+
+The illusion has boundaries.  A client without interceptable page faults
+cannot provide transparent demand paging for arbitrary machine loads.  A
+client without a way to observe writes cannot provide transparent mutation
+logging.  Such a client may implement an explicit simulator or a reduced
+profile; it may not claim the stronger profile.
+
+\section{Three independent meanings}
+
+Three concepts are frequently and incorrectly collapsed:
+
+\begin{description}
+  \item[Logical image state.] The current mutable bytes, roots, and runtime
+    state of the Lisp image.
+  \item[Residence.] Whether a logical page currently has a physical frame from
+    which the processor can access it.
+  \item[Durable history.] Which prior image state can be reconstructed after
+    failure and which mutation prefix has been durably acknowledged.
+\end{description}
+
+Changing residence does not change logical image state.  Creating a frozen
+checkpoint version does not create an application-visible branch.  Retaining
+old bytes for recovery does not permit an application to keep mutating an old
+``world.''  This distinction is normative throughout the specification.
+
+\section{Goals}
+
+\wonderworld{} has the following goals.
+
+\begin{enumerate}
+  \item Keep residence, checkpoint, write-ahead logging, and recovery policy in
+    portable Common Lisp where their semantics do not require machine code.
+  \item Present small mechanism protocols for frames, mappings, faults,
+    suspension, and asynchronous storage rather than a monolithic VM object.
+  \item Define a common page/version data plane and make policy composition
+    concrete through a storage fabric, routing decisions, and blocking
+    predicates.
+  \item Permit deterministic simulation, exhaustive small-state exploration,
+    and failure injection without real NVM or privileged page-table access.
+  \item Support a direct image in which ordinary pointers remain meaningful;
+    do not require graph serialization or a persistence-specific object model.
+  \item Compose with an object manager such as \clamsara{} without making
+    either library depend on the other.
+  \item Remain an ordinary CLOS library.  A target such as Mezzano may close a
+    selected configuration with \snowgrave{}, but closure is not part of the
+    portable semantics.
+\end{enumerate}
+
+\section{Non-goals}
+
+\wonderworld{} specifies the storage machinery beneath the image and leaves the
+layers above and beside it alone.  Filesystems, query languages, collection
+libraries, distributed lock managers, consensus algorithms, and schema
+migration systems remain separate work; raw images survive object-ABI changes
+only through an explicit migration; external effects such as network sends
+stay outside every recovery guarantee.  The clustered shared image is a
+recorded goal, and \Cref{chap:replication} states its open problems.
+
+\section{Normative language and conformance}
+
+The words \must{}, \mustnot{}, and \should{} state requirements.  A
+\emph{profile} is a named set of such requirements.  An implementation is
+conforming only for profiles whose mechanisms it supplies and whose tests it
+passes.  Unsupported behavior must be rejected while constructing the
+configuration or opening an image, not silently emulated with weaker durability
+or transparency.
+
+The semantic model in \Cref{chap:model}, transition invariants, commit rules,
+and client postconditions are normative.  CLOS names and examples illustrate a
+candidate interface; the final package vocabulary remains provisional.
+
+\section{System boundary}
+
+The architecture has four roles:
+
+\begin{enumerate}
+  \item The \emph{application} performs ordinary Lisp accesses and may request
+    an explicit durability fence.
+  \item The \wonderworld{} \emph{configuration} supplies portable policies and
+    owns logical-page state.
+  \item An optional \emph{runtime integration} reports facts from an object
+    manager, compiler, or scheduler.
+  \item The \emph{implementation client} performs privileged and device-specific
+    mechanisms.
+\end{enumerate}
+
+No layer is permitted to counterfeit another.  In particular, the client does
+not decide replacement or checkpoint policy, while portable fault-service code
+does not edit a page table except through the mapping protocol.
+

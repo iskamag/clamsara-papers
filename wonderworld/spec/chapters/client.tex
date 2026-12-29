@@ -12,6 +12,11 @@ Failure codes are values, not prose.  A client may signal a condition that
 carries the code; the portable policy treats the code as the semantic result.
 No operation may return success before its stated visibility point.
 
+Admitted nonallocating direct entries must return stable failure values rather
+than signal allocating conditions. Cold generic wrappers may translate those
+values to conditions. A native callback's declared bounded profile includes its
+failure and diagnostic closure, not only its successful path.
+
 \section{Address-space protocol}
 
 The address-space client can reserve and release aligned virtual ranges and
@@ -60,6 +65,29 @@ verifies and installs it.  Releasing a frame requires proof that no mapping,
 transfer, or lease refers to it.  Failures are \status{:no-frame},
 \status{:pressure-reserve-exhausted}, and \status{:frame-in-use}.
 
+\paragraph{One authoritative byte source.}
+Frame handles are opaque client-owned values. The frame supplied to
+\code{install-mapping} is the same handle supplied to admitted direct byte and
+copy entries. The portable engine may allocate staging and inverse-transform
+buffers, but those buffers are not a second live page image. A client binds
+\code{read-byte(frame offset)}, \code{write-byte(frame offset value)},
+\code{fill(frame value)}, \code{copy-out(frame destination)} for one complete
+page, and \code{copy-in(frame bytes offset)} for the supplied contiguous bytes.
+These entries act on the physical bytes reachable through that frame's mapping.
+They must have preadmitted access/scratch resources and may not allocate or run
+CLOS when invoked in a bounded supervisor path. Native raw-address or pmap
+access belongs in these leaf entries; manufacturing a Lisp array header over a
+physical frame is not part of this protocol. The explicit hosted client may use
+an octet array as its authoritative frame handle.
+
+Allocation is cold and receives admitted size/properties. A refused partial
+image admission releases its previously allocated unmapped frames. Preservation
+copies only after completed write revocation; page-in copies completely verified
+staging bytes into the authoritative frame before mapping installation. Neither
+operation may expose staging bytes as a writable mapping. Native mutator access
+uses the installed mapping; explicit byte access is a hosted binding convenience,
+not a requirement that application objects route every access through this API.
+
 \section{Mapping and protection protocol}
 
 The mapping client atomically installs, removes, and changes protection on a
@@ -71,7 +99,8 @@ cache maintenance when relevant.
 (defgeneric install-mapping (client page frame protection))
   ; => mapping | signals mapping-error
 (defgeneric remove-mapping (client page))
-  ; => no values
+  ; => no values after completed visibility
+  ; bounded failure: :failed, reason
 (defgeneric change-protection (client page protection))
   ; => mapping
 (defgeneric mapping-visible-p (client mapping))
@@ -109,7 +138,7 @@ general CLOS, perform storage I/O, or signal an allocating condition.
 
 \begin{lstlisting}[caption={Fault delivery and immediate handler contract.}]
 (defgeneric deliver-fault (client context address access-kind nesting))
-  ; => request, status, reason
+  ; => request, status, reason, request-identity
   ; request is nil with :unrelated-exception; status otherwise
   ; status: :queued, :coalesced, :recursive, or :unrelated-exception
 (defgeneric claim-fault-request (client))
@@ -131,6 +160,21 @@ The immediate handler returns a request and one of
 unrelated exception it returns \code{nil}, \status{:unrelated-exception}, and
 a reason for the host handler.  It must never return \status{:installed}:
 installation is portable service work, not immediate handler work.
+
+Bounded service preserves terminal results on repeated delivery. Unknown I/O
+settlement closes execution and retains the request, destination/scratch and
+backing interests; it cannot free or reuse a root fault record merely because
+the waiting mutator was cancelled. Completion facts must not claim installed or
+verified bytes after any transfer, decode or mapping failure.
+
+A reused pool-slot address is not a request identity.  Delivery binds an
+immutable ownership identity to that claim; asynchronous service, cancellation,
+release and completion must carry and validate it before reading or changing
+the slot.  A late callback must not acquire the identity by rereading a slot
+which may already hold a successor.  A client may encapsulate the identity in
+an immutable opaque handle; the fixed-slot portable profile returns a separate
+fixnum identity without allocating an immediate-entry handle.  Foreign owners,
+released slots and stale identities reject without changing successor state.
 
 \section{Context protocol}
 
@@ -193,7 +237,36 @@ its free-chain head, bitmap, segment cursor, or recovery journal.
 (defgeneric recover-storage-ownership
     (client domain enumerate resources))
   ; => ready-p, reason
+(defgeneric begin-storage-recovery (client))
+  ; => ready-p, reason; allocation disabled before bootstrap reads
+(defgeneric read-bootstrap-record (client key))
+  ; => bounded octets or nil
+(defgeneric write-bootstrap-record (client key octets durability))
+  ; => no values; acknowledged at the requested failure boundary
+(defgeneric admit-storage-purpose (client domain purpose))
+  ; => supported-p, reason
 \end{lstlisting}
+
+\paragraph{Callable bootstrap catalog.}
+The driver owns its candidate issue sequence, bounded pending directory and
+pending records, retained-root retirement records, and optional log metadata.
+The storage client supplies their bootstrap catalog through the calls above;
+these are immutable bounded octet records, not its allocator image. Keys name
+driver records within the admitted image catalog. The catalog's independent
+recovery reserve bounds the supported record count and byte size; exhaustion
+rejects admission before receipt publication. A durable write returns only
+after its bytes and locator survive the requested failure boundary. This does
+not commit an image; only the bootstrap slot publication does so.
+
+\code{begin-storage-recovery} disables backing allocation and settles or stops
+old I/O before bootstrap decoding or ownership recovery. Failure leaves allocation
+disabled. Successful ownership enumeration is the only operation that may
+re-enable it. A client admits a domain's behavior through
+\code{admit-storage-purpose}; policy does not interpret native domain identifiers.
+The explicit profile borrows a read destination octet array as its completion
+argument. Native requests are opaque and client-owned: a route never reads their
+fields. Clients bind direct entries and preadmitted request resources for any
+nonallocating path, with lifetime extending through complete settlement.
 
 An extent is a stable, bounded encoded allocation reference, not a physical
 offset or process pointer.  Reserve returns the same opaque value accepted by

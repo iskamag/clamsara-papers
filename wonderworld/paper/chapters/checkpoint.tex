@@ -1,0 +1,148 @@
+\chapter{Checkpoint, Commit, and Recovery}
+\label{chap:checkpoint}
+
+A checkpoint turns a consistent logical-image cut into a durable recovery
+root.  It is not merely a collection of dirty pages.  Besides page generations,
+the checkpoint contains namespace and allocator state, image roots, runtime
+thread state selected by the integration, log frontiers, format information,
+and the metadata required to interpret every reference.
+
+\section{Consistency provider}
+
+\wonderworld{} cannot infer when arbitrary runtime state is self-consistent.  A
+\emph{consistency provider} supplies a fence.  For an image runtime this will
+usually coordinate the scheduler, object manager, allocator, and compiler
+metadata.  It promises that:
+
+\begin{itemize}
+  \item roots and thread state describe one recoverable execution point;
+  \item no relocation is half-published unless its complete recovery protocol
+    is part of the sealed state;
+  \item initialization/publication ordering is reflected in the WAL frontier;
+  \item newly provisioned and retired pages have consistent namespace state;
+  \item external device state is either excluded or covered by a separate
+    recovery contract.
+\end{itemize}
+
+The provider may stop all mutators, use concurrent snapshot barriers, or combine
+both.  The profile states which.  The provider interface has three operations:
+request a fence at a named consistency point, report seal completion per
+participant, and release the fence.  A stop-based provider performs
+stop, quiesce, and resume around the fence; a barrier-based provider drains
+mutation buffers through the LSN the checkpoint records.  In either form the
+release returns only after sealed bytes can no longer be overwritten.
+
+\section{Checkpoint phases}
+
+\begin{enumerate}
+  \item \textbf{Prepare.} Reserve log, manifest, staging, and frame resources;
+    reject or delay if the candidate cannot make progress.
+  \item \textbf{Fence.} Ask the consistency provider for a recoverable cut and
+    drain required mutation buffers through LSN $s$.
+  \item \textbf{Seal.} Freeze the namespace/root metadata and map every included
+    logical page to a generation.  Establish copy preservation for later
+    writes.
+  \item \textbf{Resume.} Release the consistency fence once sealed bytes can no
+    longer be overwritten.  This is the pause boundary, not the durability
+    boundary.
+  \item \textbf{Drain.} Route sealed generations and metadata to staging and
+    then to domains required by durability policy.  Mutators operate on the
+    live generations concurrently.
+  \item \textbf{Publish.} Write and flush a candidate manifest; atomically
+    publish its identifier in redundant bootstrap metadata.
+  \item \textbf{Reclaim.} Release obsolete sealed generations and truncate WAL
+    prefixes only after all retained recovery roots cease to need them.
+\end{enumerate}
+
+If the client cannot protect or copy lazily, Seal eagerly copies every dirty
+page before Resume.  The checkpoint is still semantically
+the same, but the pause is longer.  An \textbf{Abort} transition releases the
+fence and the reservations of the in-progress checkpoint without publishing
+anything; the last committed manifest remains the recovery root.
+
+\section{Manifest}
+
+A committed manifest includes at least:
+
+\begin{itemize}
+  \item format, implementation ABI, image identity, and checkpoint identifier;
+  \item logical-region placements and allocation maps;
+  \item the page-generation-to-backing mapping with checksums;
+  \item roots and admitted runtime thread state;
+  \item object-manager and integration metadata roots;
+  \item included WAL frontier and replay start/end rules;
+  \item required transform identifiers and key locators;
+  \item parent checkpoint for retention/accounting, not for application
+    branching;
+  \item a checksum or authenticated root over the complete manifest.
+\end{itemize}
+
+The parent link permits incremental storage and fallback after corruption.  It
+does not expose concurrent mutable histories.
+
+\section{Atomic publication}
+
+Publication uses at least two independently verifiable bootstrap slots or an
+equivalent atomic durable-pointer mechanism.  The sequence is:
+
+\begin{enumerate}
+  \item make every named page generation, WAL record, and manifest block
+    durable;
+  \item flush required ordering domains;
+  \item write a new bootstrap generation naming the manifest;
+  \item make the bootstrap update durable;
+  \item only then acknowledge checkpoint commit.
+\end{enumerate}
+
+A crash before the last step recovers the previous committed manifest.  A crash
+after it recovers the new one.  A checksum-valid but incomplete manifest is
+never selected.
+
+\section{Recovery}
+
+Recovery is deterministic for a fixed durable store and policy:
+
+\begin{enumerate}
+  \item validate bootstrap slots and select the newest intact committed
+    manifest according to generation and integrity rules;
+  \item validate ABI and address-space compatibility;
+  \item reconstruct the anchor set and logical-page directory;
+  \item establish the checkpoint's namespace, roots, and committed page
+    generations;
+  \item replay the admitted WAL suffix in LSN order, idempotently or with
+    recorded replay position;
+  \item run object-manager and runtime validation hooks while the image remains
+    stopped;
+  \item enable demand paging and resume only after the recovered state satisfies
+    all invariants.
+\end{enumerate}
+
+Corruption handling consults only manifest ancestors explicitly retained as
+fallback roots.  It does not splice individually newer pages into an older
+manifest unless a policy has proved that operation.
+
+\section{Incrementality and retention}
+
+Incremental checkpoints may refer to unchanged page generations in an earlier
+segment.  Durable garbage collection computes reachability from all retained
+manifests, required WAL suffixes, and in-progress transfers.  A backing segment
+is reclaimable only when no such root can resolve through it.
+
+Retention policy chooses how many recovery points remain.  This is operational
+history, not application MVCC.  Restoring an older point is an administrative
+recovery action that stops and replaces the running image.
+
+\section{External synchrony}
+
+Checkpointing memory does not rewind a packet already sent or a disk device
+programmed outside the image.  Integrations classify external resources as:
+
+\begin{itemize}
+  \item reconstructible from the image;
+  \item reinitialized after recovery;
+  \item coordinated by an explicit durable protocol;
+  \item excluded from the recoverable profile.
+\end{itemize}
+
+A specification claiming whole-system recovery must enumerate each category.
+

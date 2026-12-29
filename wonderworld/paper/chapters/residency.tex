@@ -1,0 +1,135 @@
+\chapter{Residency, Faults, and Tiering}
+\label{chap:residency}
+
+Physical-page residency is policy.  Frame allocation and mapping are
+mechanisms.  This is the principal ownership rule:
+
+\begin{quote}
+The \wonderworld{} configuration decides which logical pages occupy frames and
+where evicted bytes flow.  The client decides how a frame is allocated and how
+the selected mapping is installed.
+\end{quote}
+
+The distinction permits a portable \percival{} replacement policy on Mezzano
+without claiming that portable Common Lisp knows the processor's page-table
+format.
+
+\section{Read-fault path}
+
+A conforming missing-page path proceeds as follows.
+
+\begin{enumerate}
+  \item The immediate handler classifies the address, records a bounded fault
+    request, and suspends the context.
+  \item The service path resolves the address to a logical page using resident
+    anchor metadata.
+  \item Identical requests for the live generation are coalesced.
+  \item Residence policy reserves a frame, possibly initiating an eviction.
+  \item Routing policy selects an authoritative current source and route.
+  \item The data plane transfers and verifies the complete generation into an
+    uninstalled frame.
+  \item The client atomically installs the frame with read permission.
+  \item Blocking predicates become true and eligible contexts resume.
+\end{enumerate}
+
+At no point may a stale committed generation replace a newer uncommitted live
+generation merely because the former is easier to fetch.  The page directory
+identifies the authoritative current source.
+
+\section{Write faults and copy preservation}
+
+A protection fault can mean first write after checkpoint seal, logging
+interposition, read-only policy, or a genuine protection violation.  The policy
+classifies it before granting write permission.
+
+If a sealed epoch refers to the current frame bytes, the policy must first make
+those bytes independently stable.  It may copy them to another frame, write
+them to staging, or retain the original frame while installing a copied live
+frame.  Only then may the original virtual address become writable for the new
+live generation.  A conforming write-fault path proceeds in this order:
+
+\begin{enumerate}
+  \item classify the fault; reject a genuine protection violation;
+  \item reserve log capacity for the mutation about to become visible;
+  \item preserve sealed bytes when a sealed epoch names the current frame;
+  \item reserve a frame for the live generation when residence policy requires
+    one;
+  \item install write permission atomically;
+  \item associate the write with its dirty/log epoch and resume the context.
+\end{enumerate}
+
+\section{Leases and pins}
+
+A \emph{residence lease} prevents eviction for a bounded operation.  A
+\emph{no-fault lease} additionally promises that accesses in a declared range
+will not fault.  A \emph{transfer lease} freezes a source generation while it is
+being copied.  Policies must bound or diagnose lease duration; an unbounded
+lease can defeat the frame budget.  Violating a lease is a closed failure: the
+lease holder's operation stops with a report of the broken contract, and the
+system never silently evicts or faults through a leased range.
+
+``Pinned'' is not a single global property.  Collector immobility belongs to
+the object manager.  Physical residency belongs here.  DMA pinning belongs to
+the client and may imply residence.  Permanent reachability belongs to neither.
+
+\section{Replacement}
+
+Replacement policy receives page heat, recency, cost, dirty state, route cost,
+leases, expected reuse, and integration hints.  It proposes a victim; blocking
+policy verifies that eviction is currently legal.  Clean pages with an
+authoritative backing copy may be discarded.  Dirty pages require a staging or
+writeback route that preserves the live generation.
+
+Writing a dirty page to scratch or swap to permit eviction does not commit it.
+The resulting copy has cache or staging authority.  Durable checkpoint policy
+may later reuse its verified bytes, but must still include them in a committed
+manifest and satisfy log ordering.
+
+\section{Tiering and prefetch}
+
+Tiering is repeated routing among domains, not a different semantic subsystem.
+Promotion routes a generation toward a lower-latency domain; demotion routes it
+away.  Prefetch initiates the same page-in transition without a waiting access.
+
+Hints are advisory unless an integration contract says otherwise.  Examples
+include an object manager announcing an upcoming scan range, the compiler
+identifying code locality, or the scheduler identifying inactive stack pages.
+Ignoring a hint may hurt performance but must not violate correctness.  A
+no-fault lease is stronger and may be refused if the frame budget cannot honor
+it.
+
+\section{Pressure and progress}
+
+The client reports available frames or a budget; residence policy decides how
+to respond.  Pressure handling may throttle allocation, evict, compress, or
+request object collection through an integration hook.  It must not call an
+object manager while holding locks that the object manager needs to fault or
+checkpoint.
+
+A configuration declares a progress reserve: frames, request records, log
+space, and I/O slots sufficient to resolve at least one fault or complete one
+eviction.  If the progress reserve is lost because of device failure, the system enters
+a preallocated failure path; it does not recursively allocate metadata from the
+faulting image.
+
+\section{The anchor set}
+\label{sec:anchor}
+
+The anchor set is the transitive closure of state required to resolve faults
+and write durable recovery metadata.  It normally includes:
+
+\begin{itemize}
+  \item fault handlers, service code, and their stacks;
+  \item page-table and physical-frame allocator state needed by the client;
+  \item the logical-page directory or its root and bounded lookup path;
+  \item fault queues, transfer descriptors, and completion rings;
+  \item emergency frames and log reservations;
+  \item device/I/O completion state and bootstrap manifest roots;
+  \item cryptographic keys or key-locator state required to read metadata.
+\end{itemize}
+
+This is not a catch-all ``wired object area.''  Each member has a reason and a
+bounded representation.  Configuration finalization computes the closure,
+audits references out of it, and rejects an anchor that can fault through an
+unanchored edge on a critical path.
+

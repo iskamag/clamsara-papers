@@ -1,0 +1,180 @@
+\chapter{Semantic Model}
+\label{chap:model}
+
+The model is page-oriented because page protection, mapping, storage transfer,
+and checkpoint copy-on-write naturally operate at that grain.  It does not
+claim that pages are application records.  Objects may cross page boundaries;
+one page may contain many objects; and the object manager may move objects
+without changing the meaning of the storage protocol.
+
+\section{Names and units}
+
+A \emph{region identifier} names a managed virtual extent.  A \emph{logical
+page identifier}
+\[
+  p = \langle r, i \rangle
+\]
+is a region identifier and page index.  Its virtual address is a pure function
+of the region placement, index, and page size while the region is open.  A
+logical page name is not a physical address and is not a durable block number.
+
+A \emph{frame identifier} names a unit of physical memory supplied by the
+client.  A frame is an ephemeral resource.  Replacing frame $f_1$ with $f_2$
+for page $p$ must not change the virtual address or logical contents of $p$.
+
+A \emph{content generation} $g$ identifies bytes retained for an internal
+purpose such as transfer, checkpoint, writeback, or recovery.  Generations are
+not Lisp worlds and are not directly selectable by application code.  At any
+instant exactly one generation of an allocated page is the \emph{live}
+generation.
+
+A \emph{backing copy} is
+\[
+  b = \langle p, g, d, k, h \rangle,
+\]
+where $d$ is a storage domain, $k$ is a domain-local locator, and $h$ is
+integrity metadata.  Its role is one of \emph{cache}, \emph{staging},
+\emph{log}, or \emph{committed}.  A staging or cache copy does not become a
+committed recovery source merely because it survived a crash.
+
+\section{Global state}
+
+The abstract machine state is
+\[
+S = \langle N,P,F,B,T,J,K,Q,A \rangle .
+\]
+
+\begin{description}
+  \item[$N$] The region namespace, placements, sizes, and allocation state.
+  \item[$P$] Per-page logical state: live generation, residence, dirtiness,
+    protection, ownership, and references from retained durable structures.
+  \item[$F$] Frame state and the partial bijection between mapped frames and
+    logical pages.
+  \item[$B$] Known backing copies and their roles.
+  \item[$T$] In-flight transfers, each with source, destination, generation,
+    completion state, and waiters.
+  \item[$J$] The ordered write-ahead history and its durable frontier.
+  \item[$K$] Checkpoint state, including a sealed epoch and candidate manifest.
+  \item[$Q$] Suspended accesses, policy work, completions, and leases.
+  \item[$A$] Permanently resident anchor resources.
+\end{description}
+
+An implementation may encode this state differently.  Conformance is about
+observable transitions and invariants, not CLOS slot layout.
+
+\section{Orthogonal page properties}
+
+A page is not assigned one giant enumerated status.  The following dimensions
+are orthogonal:
+
+\begin{itemize}
+  \item allocated, retired, or free;
+  \item resident or nonresident;
+  \item clean against a named backing generation or dirty;
+  \item writable, read-only, inaccessible, or transitioning;
+  \item unleased or held by one or more residence/no-fault leases;
+  \item unsealed or referenced by a checkpoint epoch;
+  \item without transfer, fetching, or writing back;
+  \item absent from the WAL, logged but not durable, or below the durable log
+    frontier.
+\end{itemize}
+
+The legal-state predicate rules out incoherent products of these dimensions.
+For example, a writable mapping must have a frame; an uncommitted staging copy
+cannot satisfy committed recovery; and a frame under a no-fault lease cannot be
+evicted.
+
+\section{Fundamental invariants}
+\label{sec:model-invariants}
+
+Every policy must preserve these invariants.
+
+\paragraph{Unique live contents.}
+Every allocated logical page has exactly one live generation.  Retained older
+generations are immutable recovery or transfer inputs.
+
+\paragraph{Mapping coherence.}
+At most one frame is installed as the current mapping for a logical page at a
+given virtual address.  No frame is simultaneously a writable mapping for two
+unrelated logical pages.
+
+\paragraph{Atomic installation.}
+A faulting access observes either the complete requested live generation or no
+mapping.  Partially filled frames are never visible.
+
+\paragraph{Stable address.}
+Residence and backing movement do not change an admitted logical page's virtual
+address.
+
+\paragraph{Write-ahead order.}
+The \emph{home page} of a logical page is its durable image in a committed
+manifest or in a backing copy with committed authority.  For a policy that
+permits durable home-page writeback before checkpoint commit, the log records
+needed to recover the overwritten state are durable first.
+
+\paragraph{Commit completeness.}
+A committed manifest names a complete, mutually consistent recovery root and
+only backing generations whose required bytes and integrity metadata are
+durable.
+
+\paragraph{No false durability.}
+Neither eviction, staging, replication attempt, nor I/O completion implies
+durable acknowledgement unless the configured durability predicate is true.
+
+\paragraph{Safe retirement.}
+A logical page is reusable only after it is unreachable from the live image as
+certified by the owner, absent from all retained manifests and logs that require
+its identity, without in-flight transfers, and unleased.
+
+\paragraph{Anchor closure.}
+Resolving a storage fault never requires paging in metadata whose location can
+only be discovered by resolving that same fault.
+
+\section{Legal transitions}
+
+\begin{longtable}{p{0.19\textwidth}p{0.28\textwidth}p{0.43\textwidth}}
+\toprule
+Transition & Preconditions & Required effect \\
+\midrule
+\endhead
+Provision & Region has capacity; identity unused & Allocate a logical page and
+establish initial live contents in a frame or reconstructible backing copy. \\
+Install & Complete verified frame for the current generation & Atomically map
+the frame with the requested protection, then wake eligible waiters. \\
+Read fault & Page allocated; current bytes reconstructible & Route the current
+generation to a frame, install read permission, and retry each suspended
+access after its coalesced completion installs the frame. \\
+Write fault & Page allocated; policy grants mutation & Ensure a writable live
+generation, first preserving or logging any bytes required by a sealed epoch. \\
+Dirty & Successful logical write & Associate the live generation with the
+current dirty/log epoch before any conflicting durable home update. \\
+Seal & Consistency provider has established a fence & Freeze the checkpoint's
+page-generation map and runtime roots; later writes affect a new live
+generation or preserve the sealed bytes first. \\
+Stage & Transfer source is complete and generation-stable & Create a verified
+backing copy with role \emph{staging}; do not advance commit. \\
+Commit & Manifest complete; all required copies and log records durable &
+Publish the manifest atomically and advance the committed frontier. \\
+Evict & Suitable backing exists; no lease; mapping can be revoked & Remove the
+mapping atomically, release the frame, and preserve logical contents. \\
+Retire & Owner certifies logical death; no retained dependency & Remove the
+identity from the live namespace and eventually make its resources reusable. \\
+Recover & Durable metadata selects an intact manifest & Reconstruct the exact
+acknowledged image prefix or fail closed without exposing a partial image. \\
+\bottomrule
+\end{longtable}
+
+\section{Safety and liveness}
+
+Safety is expressed by the invariants above.  Liveness depends on both routing
+and blocking.  If a blocking predicate waits for fact $x$, the composed routing
+policy must contain a path that can eventually establish $x$ under its stated
+fault model and resource assumptions.  Configuration validation rejects a
+wait-for-durable rule with no durable domain, a read-fault rule with no route to
+a mappable domain, or a route whose execution requires more frames than the
+declared progress reserve supplies.
+
+Fair hardware and I/O are assumptions, not invariants.  A profile must state
+whether it guarantees progress under memory pressure, device failure, and
+concurrent checkpoint activity.
+

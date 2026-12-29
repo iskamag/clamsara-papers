@@ -55,6 +55,11 @@ COW avoids that overwrite entirely.
 A mutation reserves log capacity before it can destroy the only recoverable
 bytes.  Per-thread chunks may make the common store a bounded append.  Bulk
 operations reserve their declared maximum or split into recoverable units.
+An unperformed cancelled reservation must not leave a hole in that ordering
+domain. It either returns capacity before any later LSN is assigned under an
+admitted serialization rule, or seals an ordered no-op. In the explicit byte
+encoding, a zero-length payload is that no-op; replay validates its framing and
+chain without changing target bytes, generation or protection.
 Failure is \status{:log-full}; blocking policy may wait for log drain or
 checkpoint progress before the store becomes visible.  Nonblocking contexts
 need preallocated capacity or must be excluded from persistent mutation.
