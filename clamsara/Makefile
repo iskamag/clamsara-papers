@@ -1,6 +1,6 @@
 PDFLATEX ?= pdflatex
 BIBTEX ?= bibtex
-TARGET = clamsara-v14
+TARGET = clamsara-v15
 
 .PHONY: all check clean
 all: $(TARGET).pdf

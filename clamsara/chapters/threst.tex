@@ -166,3 +166,13 @@ and root coverage. Normal completion and failed-Await cancellation both map to
 record crosses the collector interface. Checkpoint participation uses the
 collector transition in Chapter~\ref{chap:persistence} under coverage already
 established by its host. It does not request a nested stop.
+
+The binding must prove acquisition and release of its synchronization
+ownership; a normal return alone proves neither ownership nor a safe resume
+boundary. An uncertain synchronization outcome closes admission and retains
+any established stop, borrowed coverage, saved contexts, and actual substrate
+holds. Cleanup removes only ownership whose acquisition the binding has
+proved. A bounded secondary cleanup failure preserves an already propagating
+error or nonlocal exit, and an unproved release cannot report normal success.
+These are binding obligations beneath the same three operations, not an
+additional collector lock interface.

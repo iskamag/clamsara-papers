@@ -74,6 +74,25 @@ word need updates that preserve their neighbors even under admitted writers.
 An offered scalar field has no enumeration by implication and cannot claim
 \code{range-metadata} without a bounded enumerator implementing its semantics.
 
+The serialized hosted model supplies physical fields in a private header
+representation plane, separate from payload bytes and the authoritative start
+map. Its byte per possible start admits eight independent one-bit fields.
+The default mark field covers every admitted object kind; additional fields
+declare complete kind coverage, distinct identities, relaxed serialized
+read/write/CAS, clear-on-representation-copy and preservation of the header
+backing. Updates preserve neighboring fields. This is a hosted representation
+choice, not a requirement on Mezzano's machine header.
+
+\code{make-host-inline-marks} binds an offered field and an explicit bounded
+enumerator over its address domain. It declares the post-model initialization
+dependency from Chapter~\ref{chap:construction}, resolves its configuration's
+bound model, and establishes zero defaults before its space initializes.
+Unoccupied cells have physical header storage with the same logical default;
+their header does not confer object presence. Allocation, representation copy,
+staged installation and retirement clear the appropriate header, while logical
+metadata transfer establishes destination facts separately. The header plane,
+opaque offers and enumeration backing belong to the construction manifest.
+
 \subsection{Authoritative object-start binding}
 \label{sec:object-start-binding}
 

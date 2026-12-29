@@ -22,6 +22,7 @@ integrations are optional bindings owned by those integrations.
 (defgeneric component-barrier-contributions (component))
 (defgeneric component-result-contributions (component))
 (defgeneric component-cohort (component))
+(defgeneric component-requires-bound-object-model-p (component)) ; => boolean
 (defgeneric initialize-component (component context))
 (defgeneric validate-component (component configuration))
 (defgeneric activate-component (component context))
@@ -142,7 +143,10 @@ reject; the owner snapshots the compatible union without subclassing records.
 
 Barrier identities are non-nil build-wide \code{eql} keys. Events are a
 duplicate-free proper-list subset of \code{:read}, \code{:store}, \code{:cas},
-\code{:root-read}, \code{:root-store} and \code{:bulk}. Each opaque claim names
+\code{:root-read}, \code{:root-store} and \code{:bulk}. Each admitted event
+names a driver entry in Chapter~\ref{chap:execution} (\code{:bulk} through
+\code{barrier-bulk-store}), so a declared event that has no driver rejects
+construction rather than composing inertly. Each opaque claim names
 a tagged resource designator, exact entry representation and checked
 nonnegative maximum simultaneous entries. Before/after identities form one acyclic order;
 replacement policy is \code{:observe}, \code{:transform} or
@@ -181,7 +185,13 @@ finite vector of opaque results, calls \code{bind-object-model} with the
 installed layout, and records the returned configuration-private model.
 \code{configuration-object-model} returns that bound model. Only then \may{} a
 consumer that normalizes, allocates or scans initialize. A cohort cannot bypass
-this ordering. The binding is immutable and has no externally installed state;
+this ordering. A component requiring the returned model declares true through
+\code{component-requires-bound-object-model-p}; its dependents follow it into
+the post-binding phase. The default is false. In particular, offered physical
+metadata requiring that model initializes in this phase before its consuming
+space. Object-start maps and their dependencies remain before binding; a
+dependency cycle across that boundary rejects construction.
+The binding is immutable and has no externally installed state;
 a failed build discards it during ordinary unwind. There is no additional
 metadata initialization or name lookup.
 
@@ -244,12 +254,32 @@ resident-storage, no-allocation and no-open-CLOS restrictions.
   ; => installed-layout, release-capability
 (defgeneric release-managed-layout (address-space-client release-capability))
   ; => no values; bounded/idempotent
-(defgeneric space-of-reference (layout start-reference))
+(defgeneric space-of-reference (layout bound-model start-reference))
+(defgeneric space-of-address (layout byte-address))
+  ; => current installed owner or nil for a gap/released layout
+(defgeneric map-managed-layout-ranges (layout function))
+  ; construction callback: (space authoritative-map base exclusive-limit)
 (defgeneric prepare-space-ownership-update (layout bound-model range owner))
   ; => commit-capability, :ready, nil or nil, :rejected, stable-reason
 (defgeneric update-space-ownership (layout commit-capability))
   ; => no values; consumes capability in non-failing role commit
 \end{lstlisting}
+
+\code{space-of-reference} obtains the canonical byte address through the
+supplied bound model. \code{map-managed-layout-ranges} enumerates every installed
+object range once during binding, including empty ranges, with its current
+owner and exact authoritative map. Callback tokens are borrowed; the model
+validates complete binding coverage and may snapshot immutable geometry while
+current owner and map facts remain authoritative.
+
+\code{space-of-address} queries the same authoritative installed address
+route as \code{space-of-reference}, without decoding a reference. Its input is
+an admitted nonnegative fixnum byte address, for example the validated source
+address of an ordinary borrowed location. It returns the current owning space,
+or nil for a gap or released layout. The bounded nonallocating lookup grants
+no object-start, representation, root, lifetime or epoch authority; recognition
+still requires the bound model and authoritative start map. The stock layout
+uses its existing binary route index rather than a second collector directory.
 
 \code{managed-arena-offer} returns a host-private opaque value.
 \code{describe-managed-arena-offer} is dispatched on both its owner and value;

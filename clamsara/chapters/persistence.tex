@@ -120,6 +120,50 @@ execution. Ordinary \code{validate-component} still covers every participant
 before one host activation barrier; rerunning \code{initialize-component} can
 erase carried marks and is not a substitute.
 
+\par\addvspace{\medskipamount}
+\noindent\begin{minipage}{\linewidth}
+\subsection{Component-owned carried-state validation}
+
+\begin{lstlisting}
+(defgeneric checkpoint-owner-supported-p (owner configuration mode))
+  ; => T or NIL; explicit profile admission
+(defgeneric checkpoint-owner-valid-p (owner configuration mode))
+  ; => T, NIL on success; NIL, reason on rejection
+\end{lstlisting}
+\end{minipage}
+
+The default methods reject. Each owner admits its actual class and mode and
+validates its own carried state through methods: allocator claims, metadata
+interpretation, registry records, participant state, coordinator binding or
+composed barrier state. A subclass with additional state \must{} explicitly
+admit and validate that state; it cannot inherit approval by sharing a parent
+class. Standard method composition \may{} reuse parent invariants, but \must{}
+check both the parent's true primary value and nil reason. A malformed or
+contradictory receipt is failure. These methods are read-only and bounded by
+the owner's admitted storage; that obligation is not a sandbox for arbitrary
+author code. They cannot initialize, reset, activate or acquire a new logical
+collection owner. Their code and dependencies require the same closed target
+admission as other supervisor entries.
+
+Construction derives one fixed, unique owner order from its component order
+and actual composed barrier edges. Components shared through several roles
+occur once. Fixed edge indices retain each actual binding; their vectors and
+headers are included in the configuration's auxiliary capacity account before
+publication. Restore validates this frozen graph and each owner once, without
+another registration API, hot visited table or repeated deduplication. The
+composed barrier validates its own contribution sequence. The runtime plan
+validates its execution contexts and cycle history; it does not interpret
+another owner's private representation or maintain a concrete class whitelist.
+
+The executable \code{:settled} reference accepts an independently implemented
+plan or participant through these methods. Host and Word histories exercise
+shared component/barrier ownership, ordinal metadata, retained bytes,
+unadmitted subclasses, graph corruption and malformed or nonlocal validator
+results. This is carried-state validation, not a codec for an arbitrary new
+owner: a host still supplies that owner's complete encoding, external bindings
+and lifetime proof. It does not admit Claimore's unfinished local publication,
+DLG-r or resumable OVC merely by recognizing their component classes.
+
 \subsection{A callable local-copy step}
 
 The host uses this helper while the actor is dispatch-gated, after saving its
@@ -128,6 +172,7 @@ The helper does not publish the join or release coverage. A rejected result
 leaves cleanup with the caller; there is deliberately no unconditional End in
 an unwind handler.
 
+\noindent\begin{minipage}{\linewidth}
 \begin{lstlisting}[caption={Copy one prepared checkpoint actor.}]
 (defun copy-checkpoint-actor (plan lease actor coverage visit)
   (multiple-value-bind (action reason)
@@ -143,6 +188,7 @@ an unwind handler.
              (values :rejected (or why :capture-failed)))))
       (t (values :rejected :invalid-checkpoint)))))
 \end{lstlisting}
+\end{minipage}
 
 \section{When to request a checkpoint}
 

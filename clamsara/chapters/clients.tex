@@ -11,6 +11,13 @@ an unlisted operation from a similarly named host facility.
 
 \section{References and object representations}
 
+\code{reference-from-start} reconstructs a canonical reference through the
+bound model from an exact byte address and its installed space. It returns
+\code{nil} for an absent start, a non-start address, or a different owner.
+The space's authoritative start map decides presence. Consumers retaining
+addresses across movement reconstruct only published destinations before
+retirement; this operation does not make retired sources resolvable.
+
 \begin{lstlisting}
 (defgeneric make-object-start-binding (model space metadata))
   ; => model-private opaque binding
@@ -22,6 +29,7 @@ an unlisted operation from a similarly named host facility.
 (defgeneric normalize-reference (model reference)) ; => start, descriptor
 (defgeneric rebuild-reference (model new-start descriptor)) ; => reference
 (defgeneric reference-address (model start)) ; => byte address
+(defgeneric reference-from-start (model space address)) ; => start or nil
 (defgeneric object-size (model start)) ; => bytes
 (defgeneric object-alignment (model start)) ; => required byte alignment
 (defgeneric object-kind (model start)) ; => kind-description
@@ -29,6 +37,9 @@ an unlisted operation from a similarly named host facility.
 (defgeneric map-reference-locations (model start function))
 (defgeneric map-weak-descriptors (model start function))
 (defgeneric map-ephemeron-descriptors (model start function))
+(defgeneric describe-reference-location (model location))
+  ; => source-byte-address, source-incarnation, strength, descriptor-identity,
+  ;    stable-source-local-key-hash
 (defgeneric load-reference (model location &optional order))
 (defgeneric store-reference-raw (model location value &optional order))
 (defgeneric cas-reference-raw (model location old new order))
@@ -37,6 +48,10 @@ an unlisted operation from a similarly named host facility.
   ; => handle, :complete, nil; nil, :retry, :capacity-exhausted;
   ;    or nil, :failed, :invalid-location/:generation-exhausted
 (defgeneric call-with-reference-location (model handle function))
+(defgeneric release-reference-location-handle (model handle))
+  ; => :released, :complete, nil; or nil, :failed, stable reason
+(defgeneric call-with-ephemeron-companion (model borrowed-half function))
+  ; => :present, after one fresh opposite-half callback
   ; => :present or :stale; FUNCTION receives one fresh borrowed location
 (defgeneric make-staged-reference-location-handle
     (model staged-object descriptor-strength descriptor-identity future-start))
@@ -44,13 +59,21 @@ an unlisted operation from a similarly named host facility.
 (defgeneric initialize-object (model address kind size descriptor))
   ; => unexposed start reference
 (defgeneric copy-object-representation (model source destination))
+(defgeneric make-object-staging-buffer (model byte-capacity packing-quantum))
+  ; => fresh opaque nonmanaged buffer; construction only
+(defgeneric object-staging-address (model buffer byte-offset))
+  ; => preallocated opaque aligned interval address
 (defgeneric copy-object-to-staging (model source address byte-capacity))
   ; => opaque staged-object, used-bytes; optional construction-bound facility
+(defgeneric reserve-staged-object-destination (model staged-object address))
+  ; => future-base, :complete, nil; or nil, :failed, reason
 (defgeneric map-staged-reference-locations (model staged-object function))
 (defgeneric map-staged-weak-descriptors (model staged-object function))
 (defgeneric map-staged-ephemeron-descriptors (model staged-object function))
 (defgeneric install-staged-object (model staged-object destination))
   ; => no values; bounded/non-failing after admission
+(defgeneric release-staged-object (model staged-object))
+  ; => :released/:complete/nil or nil/:failed/reason
 (defgeneric reference-encoding-equal-p (model left right))
   ; => boolean; exact stored encoding equality used by raw CAS
 (defgeneric reference-equal (model left right))
@@ -135,8 +158,11 @@ descriptor \must{} fit the entry's allocation restrictions. A client that cannot
 recover a base for an interior reference \must{} supply a pinning/conservative
 mechanism accepted by the plan or reject that moving configuration.
 
-\code{reference-address} exposes the base's byte address for layout and
-metadata indexing. Sizes are positive, checked and include representation
+\code{reference-address} decodes an admitted canonical base encoding's byte
+address for layout and metadata indexing, including a reserved unpublished
+future base. It does not establish object existence or incarnation. Ordinary
+normalization and object queries still require current authoritative starts.
+Sizes are positive, checked and include representation
 storage. \code{object-alignment} returns the positive power-of-two byte alignment
 required when copying this object. It includes any object-specific alignment
 promise retained from allocation; the client \may{} derive it from the kind or
@@ -157,11 +183,91 @@ metadata preflight, \code{install-staged-object} copies to the admitted
 destination without failure. The opaque staged handle---not the copied
 reference-bearing bytes---contains no managed reference and lasts only for the
 movement phase.
+Under covering movement and layout protection,
+\code{reserve-staged-object-destination} accepts an exclusively owned active
+stage and an aligned future byte address, including an occupied old extent.
+It returns the canonical future base with \code{:complete},nil. Reservation
+captures the next nonwrapping representation incarnation and the staged kind,
+size and alignment without changing old payload, descriptors or start metadata.
+Rebuilding uses this prospective extent; ordinary normalization continues to use
+the old live interpretation. Complete future reservations precede all rewrites,
+including forward references to later staged objects. Foreign/inactive/borrowed
+stages, repeated reservations, invalid destinations, prospective extent conflicts
+and exhausted incarnations return \code{nil/:failed} with
+\code{:foreign-stage}, \code{:inactive-stage}, \code{:stage-borrowed},
+\code{:destination-reserved}, \code{:invalid-destination},
+\code{:destination-conflict} or \code{:generation-exhausted}, before effects.
+Ordinary initialization cannot consume any reserved cell. The collector owns
+allocation interval authority and \must{} retire every old representation
+overlapping future extents before the first installation; a vacant destination
+base alone does not prove this whole-domain prerequisite. Installation publishes
+the reserved representation and exact installation receipt; Clamsara then
+publishes allocator/start metadata. Reservation grants no root or checkpoint mark.
 \code{make-staged-reference-location-handle} validates the tagged descriptor key
 and reserved future generation/start. Its immutable handle cannot resolve before
 commit and \must{} resolve after staged bytes and map generation publish. It uses
 the ordinary complete/retry/failed convention during participant preflight. A
 model lacking this facility rejects overlap-safe OVC or indexed moved sources.
+
+The optional shared-buffer constructor provisions fresh nonmanaged payload
+backing of exactly $H$ bytes, where $H$ is a nonnegative fixnum multiple of the
+power-of-two packing quantum $Q\geq8$. Independent constructors cannot alias
+that storage. Its construction owner \must{} enumerate and charge the returned
+buffer, payload and all retained auxiliary backing before publication.
+\code{object-staging-address} returns an existing opaque address for a
+$Q$-aligned offset below $H$ without allocating or acquiring an interval. Foreign
+buffers and invalid offsets reject before effects. Copying at that address
+reserves the complete $Q$-rounded representation interval until explicit
+release; overlapping copies and insufficient remaining capacity reject before
+payload or owner changes. Copy and installation use this actual backing, rather
+than treating scratch addresses as labels for unrelated private buffers. All
+buffer sharing and stage operations require the covering owner protection;
+interval checks supply exclusion within that protected execution, not atomics.
+Every staged mapper and installation validates the complete scratch receipt
+before a writable callback or destination publication. A lost receipt also
+refuses a future reservation with \code{:reservation-lost} and future lease
+creation with \code{:invalid-location}; it retains both scratch and prospective
+extent ownership rather than clearing a prefix. Receipt walks occur at
+operation admission, not once per reference field.
+
+The reference ABIs retain one Lisp-valued word plane of $H/8$ cells for their
+reference encoding, two general vectors of $H/Q$ address and owner cells, and
+one fixed address record per quantum. The explicit inventory charges these
+records and vector/header sizes as well as the single $H$-byte payload. Each
+stage adds one scratch-address field; common plan and cycle records gain none.
+The older integer-address/private-stage path remains a separately charged
+facility and does not establish a shared $H$ admission. The object-model gate of the physical reference
+codec waits for every shared scratch owner to release, including after
+installation. It has no codec for a resumable shared-buffer transaction and
+\mustnot{} infer one from a saved opaque address. This boundary grants no
+checkpoint mark, retained root view or after-resume lifetime.
+
+Scratch has an exclusive owner until explicit \code{release-staged-object};
+installation does not implicitly release it. Release cancels an uninstalled
+stage or releases installed scratch and returns \code{:released/:complete/nil}.
+Foreign, already released and currently borrowed stages return
+\code{nil/:failed} with \code{:foreign-stage}, \code{:released-stage} or
+\code{:stage-borrowed}, without effects. Lost scratch-interval or future-index ownership returns
+\code{:reservation-lost} before effects and retains scratch; the client never
+guesses prefix cleanup. All stage aliases expire before its
+finite backing is reacquired. Uninstalled future location leases stay stale;
+installed leases retain the exact destination installation and incarnation
+independently of scratch release and reuse. The client \must{} not infer that a
+copy or installation completed after an unknown exit. Installation while a
+staged location is borrowed rejects before effects. Pool acquisition and release
+use constant-time owner links, apart from copying or clearing the actual extent.
+The host reference ABI charges one installation-token plane over possible starts;
+its nonwrapping token combines stage index and generation, without a handle-pool
+scan. This plane is client representation state, not a second allocation map.
+Each independent model also charges one temporary future-extent index: one
+general vector over hosted possible-start quanta, or over word-ABI cells.
+Every covered cell names its exclusive stage; conflict checks, installation
+validation and cancellation walk only that actual extent. Future base lookup
+uses one indexed cell rather than a stage-pool or heap scan. Each stage carries
+two additional fields, future address and incarnation. Release removes its exact
+index ownership. The settled physical codec rejects outstanding reservations,
+even after installation, until their scratch owners release them. This model
+validation does not establish a complete OVC allocator/participant checkpoint.
 
 Allocated object starts are Clamsara metadata. After normalization, the owning
 space checks the canonical base against its authoritative object-start map.
@@ -192,8 +298,34 @@ with a successful atomic update. \code{reference-equal} compares normalized
 object identity within a valid reference epoch; Clamsara resolves forwarding
 before invoking it for references from different movement states.
 
+Within an admitted ordinary object-location borrow,
+\code{describe-reference-location} returns the source object's byte address,
+nonwrapping allocation-incarnation generation, descriptor strength, opaque
+non-nil \code{eql} identity and stable nonnegative fixnum descriptor-key hash.
+Strength is \code{:strong}, \code{:weak},
+\code{:ephemeron-key} or \code{:ephemeron-value}; ephemeron halves share their
+pair identity and hash and differ by strength. The hash is source-local, derived
+from immutable admitted descriptor metadata and may collide. It is stable under
+movement and mutation of an opaque identity; consumers \mustnot{} rehash a
+mutable identity with a structural hash. It grants no physical-offset or access
+authority. The query validates the owning model,
+authoritative published start and current incarnation. It rejects expired,
+foreign, root-provider, numeric and unpublished staged locations. It is bounded
+and nonallocating, reads no reference field and retains no borrow. A field's
+physical byte address is distinct from its source address.
+
+The returned tuple names an incarnation and tagged descriptor key; it does not
+root the source, grant a retained lease, or admit a heap epoch. The caller keeps
+covering protection throughout use; an index retains an admitted immutable
+location handle instead of a borrow. Source incarnations cannot wrap or alias
+an earlier object published at that same start. They are separate from directory
+event generations, heap exposure epochs, stop coverage and checkpoint marks.
+The query's code and metadata path must itself be admitted for its execution
+context; a valid borrow alone does not prove supervisor residency.
+
 An exact-boundary profile \may{} create a bounded, nonallocating, nontracing
-immutable location handle while the source location is borrowed. It contains no
+location handle whose lease fields remain immutable while owned, created while
+the source location is borrowed. It contains no
 managed reference, does not root its source and names the source generation plus
 one tagged descriptor key. Construction charges backing from the proved slot
 bound and initializes it at object publication. Success returns the handle,
@@ -206,11 +338,30 @@ exposes an index record or reference.
 Under covering protection, \code{call-with-reference-location} validates source
 generation, allocation, kind and key. It calls its function once with a fresh
 location and returns \code{:present}, or calls nothing and returns \code{:stale}.
-The callback cannot retain its fresh location. A handle needs no release; reuse
-invalidates it. Before source retirement a movement participant atomically
-substitutes each destination handle in every owning index; old handles never
-mutate.
+The callback cannot retain its fresh location. An exclusive owner calls
+\code{release-reference-location-handle} only after dropping every retained
+alias and index reference. Release invalidates the lease and returns its backing
+to a construction-fixed intrusive free pool without allocation or a pool scan.
+It returns \code{:released}, \code{:complete}, nil. A foreign, already released
+or currently borrowed handle returns nil, \code{:failed} and respectively
+\code{:foreign-handle}, \code{:released-handle} or \code{:handle-borrowed},
+without effects. Stale-source and successful staged leases remain releasable.
+Before reacquisition a released handle resolves as \code{:stale}; use of any
+old alias after release is outside the ownership contract. This explicit
+ownership rule permits finite backing reuse rather than lifetime consumption.
+Before source retirement a movement participant substitutes each destination
+lease in every owning index and releases its old exclusive leases afterwards.
 Claimore and indexed Evha share this resolver.
+
+Under covering ordinary pair protection, \code{call-with-ephemeron-companion}
+validates an active ephemeron half and invokes its function once with a fresh
+opposite-half borrow, returning \code{:present}. Both halves name the same
+source incarnation and pair identity. The owner derives the opposite location
+directly from authoritative descriptor metadata, with no whole-source mapper,
+reference-field load or retained secondary index. It rejects foreign, expired,
+stale, staged, root, numeric, strong and weak locations before invoking the
+callback. The fresh borrow expires on normal and nonlocal exits. The caller's
+covering pair protection remains necessary; the query does not acquire it.
 
 \section{Physical metadata offers}
 
@@ -259,6 +410,8 @@ retaining its old forwarding or mark interpretation at the destination.
 (defgeneric load-root (root-client location))
 (defgeneric store-root (root-client location reference))
 (defgeneric root-location-kind (root-client location))
+(defgeneric root-location-identity (root-client location))
+  ; => ordinal, domain-bound, interpretation-generation; optional projection
 (defgeneric root-provider-load (root-client provider-token location))
 (defgeneric root-provider-read (root-client context provider-token location))
   ; => usable-value, :complete or :retry; optional guarded runtime read
@@ -290,6 +443,29 @@ implementation routes a store through its configured root/barrier insertion
 path before exposing the replacement. These operations are distinct from
 \code{load-root} and \code{store-root}, which are borrowed only by an active
 snapshot callback.
+
+Staged root correction requires \code{root-location-identity} while the
+location is borrowed. It returns a nonnegative fixnum ordinal smaller than a
+fixed nonnegative fixnum domain bound, and a nonnegative fixnum interpretation
+generation. Within one protected interpretation of a root client, different
+writable cells have distinct ordinals; repeated enumeration or another wrapper
+for the same cell returns the same ordinal. The root client, ordinal and
+generation together identify the site. The domain bound is the reserved
+identity domain, not the current root count or an enumeration position. This
+permits direct bounded indexing without retaining borrowed locations or hashing
+opaque wrappers. The caller stages original and replacement encodings, then
+re-enumerates and validates each staged identity and original encoding before
+its first correction. It rejects duplicate, missing or unexpected sites.
+
+The client protects the same interpretation through staging, validation and
+correction. A generation changes before a cell can be assigned another
+interpretation and never wraps; exhaustion rejects before publication. The
+serialized simulator uses one immutable index per existing root-entry record
+and its protected registry generation. Root clients without this projection
+remain usable by immediate snapshot consumers; an OVC binding must require it
+before admitting staged correction. These numbers grant neither root access
+outside a borrow nor ownership after resume, and are not checkpoint, adoption
+or durability marks. Retained checkpoint roots require their own view lifetime.
 
 A profile with selective exposure implements \code{root-provider-read}. It
 enters the composed pre-load manager/barrier admission before loading, publishes

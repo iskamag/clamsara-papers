@@ -68,20 +68,224 @@ pairs but do not seed strong liveness. Finalizers remain solely in their
 registry. The index is a movement participant, so every installed mover/sweeper
 repairs or tombstones handles before source retirement.
 
-The reference MGC uses a covering stop over mutators, roots and incoming
-publishers. Any narrower variant \must{} prove equivalent reader admission and
-writer/conditional exclusion. Seeds are local roots plus validated incoming and
-other external roots. Occupancy covers an object's full extent; structural edges
-join its start granule in both directions with every granule it spans and remain
-until reclamation. Thus granule closure retains complete allocations; a
-configuration \may{} instead prohibit spanning objects.
+\subsection{Exact incoming location component}
 
-From complete seeds $R$, compute
+The stock hosted component factory is
+\code{make-nursery-incoming-directory}, with a nursery \code{:space}, descriptor
+lease \code{:capacity}, cycle source \code{:movement-capacity}, and positive
+\code{:probe-bound} (default 32). Install that same component in the plan's
+movement participants. Its separate source-directory dependency is internal;
+installing it again as a participant is rejected. The component owns bounded
+rows, bucket heads, dedup scratch, free links, staged destination leases and
+fixed callbacks. It adds no mixed-purpose fields to the plan or metadata ABI.
+
+The exact key is source byte address, nonwrapping allocation incarnation,
+strong/weak/pair role, opaque \code{eql} descriptor identity and its admitted
+stable hash. Both ephemeron halves name one pair lease. Outside strong stores
+register only possible nursery targets; outside weak/pair stores register
+regardless of the current target, so future conditional state is covered.
+Nursery sources belong to the complete local descriptor set. Root providers
+and finalizers retain their own protocols. Stock initialized outside reference
+fields are empty; a different initializer must publish complete incoming
+locations before exposing nonempty fields.
+
+Registration uses the actual final borrowed locations before scalar, successful
+CAS or aggregate exposure. Failed CAS publishes no new registration. Existing
+keys deduplicate. Exhausted row, handle or probe capacity refuses before any
+payload exposure; aggregate cancellation removes only its exact new prefix and
+releases those known leases. Dense hash collisions are legal and may exhaust
+the explicit work bound, but cannot silently omit coverage or force an unbounded
+chain walk. Directory lookup work is bounded by the probe limit; matching a
+source's descriptor batch is linear in its enumeration size times that limit.
+Source-dedup probes have the same bound. No consumer rehashes an opaque identity.
+
+Under caller-owned covering source, field and pair protection,
+\code{map-nursery-incoming-locations} calls its function with owning space,
+current source start, canonical strong/weak/pair kind and a fresh borrowed
+location. A pair lease may resolve either half; companion access uses the
+existing pair protocol. Complete mapping returns \code{:complete},nil;
+stale source/key or exhausted source-dedup coverage returns
+\code{:retained},reason, never a fabricated empty snapshot. This component
+supplies neither publisher sealing nor concurrent reader admission/grace.
+
+Movement preparation validates every old lease's exact incarnation before
+consulting the address-keyed move/death table. A moved mapper must enumerate the
+intended destination address and one protected incarnation, not merely return
+some valid location with a matching key. It acquires all replacement leases and
+checks the prospective index's probe bounds before readiness. Known refusal
+cancels its staged prefix; unknown exits retain its failed owner. Closed finish
+transfers destination ownership or tombstones dead sources before source
+retirement, releases old exclusive leases and rebuilds bucket heads once per
+batch. It does not root sources or turn weak/pair fields into strong seeds.
+
+The directory itself supplies exact typed location maintenance, rather than
+a liveness query, DLG-r epoch protocol or native supervisor admission. The stock preparation
+helper uses construction-fixed callbacks and hosted source indexing; a native
+binding still has to prove its complete code, storage and indexing bounds.
+Physical settled checkpoint admission currently rejects this nursery component
+rather than reconstructing unproved saved lease lifetimes.
+
+\subsection{Executable covering-stop MGC binding}
+
+\code{make-claimore-reference-plan} binds the descending query to the real
+collection driver. It takes the nursery, its exact incoming directory, the
+fixed image-space profile, a pass bound, roots, coordinator, registry,
+diagnostics, ordinary capacity bounds, packing quantum, allocation routes and
+optional movement participants:
+
+\begin{lstlisting}
+(make-claimore-reference-plan
+ :nursery nursery :incoming incoming :spaces image-spaces
+ :pass-limit pass-bound :root-client roots :coordinator coordinator
+ :diagnostics diagnostics :registry registry
+ :trace-capacity population-bound :conditional-capacity conditional-bound
+ :finalizer-capacity finalizer-bound :packing-quantum quantum
+ :allocation-routes routes :movement-participants participants)
+\end{lstlisting}
+
+The bound entry admits \code{:mgc} with \code{:all} covering protection and
+selects only the nursery for reclamation. An unbound \code{:ovc} request rejects
+before admission. The fixed profile includes every outside allocator that can
+publish indexed fields. Their unresolved raw claims reject collection before
+requesting a stop. Outside initialization enumerates its actual strong,
+weak and pair locations into owned leases before releasing its raw claim;
+partial or unknown publication retains the directory and initialized allocation
+under closed admission. Later barriers maintain those same keys.
+
+A separate query component owns one construction-acquired $N$-bit root plane
+and fixed visitors/cursor; the common plan and metadata classes gain no mixed
+Claimore state. Under covering protection it loads all registered roots,
+active finalizer referents, local registered ephemeron values and exact indexed
+outside strong/pair values. It enumerates nursery starts for typed descriptors,
+without tracing their strong graph. Complete exact incoming loads can supersede
+stale observed outside insertion pins without deleting those stored facts.
+The query writes the reused retained plane, whose spanning-component judgment
+supplies \code{object-live-p} to ordinary MarkSweep candidate construction.
+Every object sharing a retained unit survives. A zero-pass result retains all
+units; bounded peeling can retain unrooted cycles.
+
+The common driver now delegates liveness establishment and conditional
+correction to the selected binding. Precise bindings retain their tracing and
+forwarding behavior. MGC creates no trace discoveries or new finalizer
+candidates, stages the complete local/indexed conditional sets, and revalidates
+them before ordinary all-ready reclamation preflight. A known refusal cancels
+the ready prefix without publishing clears or deaths. Closed commit installs
+exact clears, finishes participants and retires starts/full-span facts before
+publishing allocator holes. It moves no survivors and preserves outside spaces.
+
+The extended owner schema records charged reclaimed/retained nursery bytes,
+actual scalar relation cells and passes, and examined conditional/finalizer
+records. \code{:moved} and \code{:ovc-scratch-bytes} are zero. Without a
+same-snapshot precise oracle, \code{:conservative-retained} remains unavailable;
+the scalar implementation also leaves \code{:relation-words} unavailable instead
+of relabeling cells as words. Incomplete byte/query totals have false known bits.
+This establishes a covering-stop reference binding. Precise OVC, DLG-r local
+publisher/reader epochs, mature collection, native transitive admission and
+saved publication/import lifetimes remain separate implementation obligations.
+
+\subsection{Composable nursery metadata}
+
+Nursery geometry does not prescribe a fixed line hierarchy. The required
+outgoing relation owner and optional owners (for example line occupancy or an
+additional block/metablock level) compose as ordinary components. Each owns its
+geometry, resources, auxiliary storage and barrier contributions. No line slots
+or mandatory second matrix belong in the common metadata class.
+
+\begin{minipage}{\linewidth}
+\begin{lstlisting}
+(defclass nursery-metadata-owner (component)
+  ((space :initform nil :reader nursery-metadata-space)
+   (rebuild-cycle :initform nil)))
+(nursery-metadata-space owner) ; bound nursery
+(nursery-metadata-compatible-p owner space) ; cold check
+(prepare-nursery-allocation owner context address charged)
+(finish-nursery-allocation owner context reference)
+(retire-nursery-object owner cycle reference)
+(rebuild-nursery-metadata owner cycle incoming)
+(make-claimore-nursery-space
+  :name :nursery :object-start-map starts :marks marks
+  :extent H :packing-quantum Q :descriptor-capacity C
+  :relations relation-owner :metadata-owners extra-owners)
+\end{lstlisting}
+\end{minipage}
+
+The cold constructor checks the complete, identity-unique owner set and each
+owner's primary operations before binding any owner. Rejected construction
+leaves every owner unbound. Runtime allocation/death updates visit that frozen
+set in order; partial unknown exits retain the enclosing allocation or commit.
+Primary operations specialize the owner; the remaining arguments carry data.
+
+A space invocation of \code{rebuild-nursery-metadata} visits every owner under
+the selected nursery's active closed commit and complete protected coverage.
+\code{incoming} names its exact outside descriptor directory, exposed through
+\code{nursery-incoming-space}; it does not denote a reverse block matrix.
+The relation owner enumerates installed object starts and actual strong fields,
+recomputes full-$Q$ occupancy and spanning components, clears every outgoing
+row (including empty rows), dirty state, initialization counts and query scratch,
+and derives external strong pins from completely revalidated incoming sites.
+Weak/pair fields retain their distinct conditional semantics. Old numerical
+coordinates, unions and conservative external insertions are not transferred
+as new facts. A rebuild keeps all units unknown until both scans complete.
+Every owner holds its rebuild cycle receipt until normal completion. An unknown
+exit in any owner refuses further nursery queries and keeps the image protected;
+clearing an operation flag is not recovery.
+
+This operation is a metadata prerequisite for OVC, not an admitted OVC driver.
+The finite physical-staging producer verifies refresh after overlapping
+left-packed installation and independent line-owner composition. It does not
+establish complete OVC liveness, conditional/finalizer preflight, retained
+checkpoint adoption or native supervisor closure.
+
+\subsection{Source provenance and distinct matrix queries}
+
+The historical \code{newgc.txt} note predates the Claimore paper design. The
+archived papers already specify DLG-r and mature obligations absent from the
+incomplete pre-v14 simulator. In particular, DLG-r registers exact public
+locations before exposure, resolves every foreign read, seals the owner's
+publication epoch and admitted publishers before its root snapshot, and retains
+moved interpretation until guarded readers quiesce. Its scope is owner-local;
+a global stop or two unsealed drains do not implement that handshake. The
+covering stop below is a comparison reference, not the target pause mechanism.
+
+There are two distinct conservative matrix queries. The archived general
+stratum query and the following reference use ascending rooted closure. The
+CPU MGC experiments in \code{../bitmatrices} instead use descending peeling
+from all live. Those algorithms are not interchangeable: an unrooted cycle
+survives converged peeling but is absent from rooted closure. The configuration
+\must{} name the selected query and account for its actual maintenance,
+bounds and false positives. A finite rooted-closure model does not establish
+implementation parity with peeling.
+
+The comparison reference uses a covering stop over mutators, roots and incoming
+publishers. An owner-local binding \must{} supply its DLG-r publisher handshake,
+reader admission and writer/conditional exclusion. Seeds are local roots plus
+validated incoming and other external roots. Occupancy covers an object's full
+extent. Spanning granules form indivisible components; a configuration \may{}
+instead prohibit spanning objects. Ascending traversal can encode this
+constraint with bidirectional structural edges. Descending peeling instead
+collapses the components: structural edges \mustnot{} create artificial
+self-sustaining reference cycles.
+
+For ascending rooted closure, from complete seeds $R$, compute
 \[
  L_0=R,\qquad L_{k+1}=L_k\cup\{j\mid i\in L_k\land M[i,j]=1\}
 \]
-to a fixed point. Unknown/saturated rows reach every target; an early probe only
-selects policy. MGC conservatively seeds every registered in-nursery finalizer
+to a fixed point. Unknown/saturated rows reach every target; an unfinished
+ascending traversal cannot classify its unvisited units as dead.
+
+For descending peeling, let $C$ be the spanning components, $R_C$ their root
+pins, and $T(S)$ the components targeted by sources in $S$, ignoring ordinary
+within-component edges. Compute
+\[
+ P_0=C,\qquad P_{k+1}=P_k\cap(R_C\cup T(P_k)).
+\]
+Every bounded descending result is a conservative retained set when coverage is
+complete. Extra passes can remove more false positives but need not remove
+unrooted inter-component cycles. Unknown source rows target every different
+component; unknown incoming coverage pins every possible target. The scalar
+bit-plane implementation counts examined cells, not packed relation words.
+
+Both queries conservatively seed every registered in-nursery finalizer
 referent and every registered ephemeron value targeting the nursery. Existing
 candidate/pending/running finalizers are roots. It selects no new finalizers;
 precise OVC does.
@@ -105,13 +309,14 @@ and finishes the nursery; cancellation leaves prior bytes/state. MGC never moves
 survivors or creates finalizer candidates. OVC is selected before admission when
 precise collection is required.
 
-\subsection{A decision that can be checked by hand}
+\subsection{An ascending decision that can be checked by hand}
 
 Take four occupied granules. A root names A in granule 0; A points to B in
 1. Unrooted C and D occupy 2 and 3 and point to each other. With no other
 objects or conditional registrations, the relation contains $0\to1$,
 $2\to3$ and $3\to2$. Starting from $R=\{0\}$, closure visits 0 then 1;
-MGC frees 2 and 3 without scanning the C--D object cycle. Incoming references
+The rooted-closure variant frees 2 and 3 without scanning the C--D object cycle;
+converged descending peeling retains that cycle. Incoming references
 from a mature space would have added their nursery targets to $R$ first.
 
 Now let B span granules 1 and 2 while C starts later in 2. Structural edges
@@ -128,10 +333,13 @@ is a negative control: it \must{} produce a counterexample rather than another
 passing test. This checks a discrete safety property, not the runtime barrier's
 coverage or a concurrent memory-order implementation.
 
-\section{Reference offset-vector compaction}
+\section{Reference offset-vector sliding compaction}
 
-Let $N$ be the nursery source domain. Under a covering stop, OVC uses
-provisioned $H$-byte scratch whose base is $Q$-aligned:
+Let $N$ be the nursery source domain. OVC slides survivors left in old-address
+order into a $Q$-aligned packed prefix of the same nursery, beginning at its
+base. The reference uses provisioned $H$-byte scratch as its transport so that
+all old representations can remain intact during preflight; scratch does not
+change the sliding placement algorithm. Under a covering stop:
 \begin{enumerate}
 \item Run only the common precise liveness, conditional/finalizer judgment and
 staging phases for $N$ from roots and all typed incoming sites; defer their
@@ -140,9 +348,13 @@ mature/out-of-scope targets. Preserve old nursery descriptors/metadata.
 \item In old-address order compute $Q$-aligned destinations and the complete
 checked packed size. Map exactly each live old start to its nursery destination
 and stage its destination metadata before overwriting any source.
-\item Copy each live representation to its exact nonoverlapping scratch interval.
+\item Copy every live representation to its exact nonoverlapping scratch interval.
 Require positive \code{used-bytes} equal to the validated extent and within the
-charged interval. Rewrite it only through staged mappers/raw operations. Stage root and
+charged interval. For each stage, reserve its mapped future representation through
+\code{reserve-staged-object-destination}; all future extents and incarnations
+\must{} be ready before the first reference rewrite. This includes destinations
+inside old representations or currently empty cells, and forward references to
+later survivors. Rewrite payloads only through staged mappers/raw operations. Stage root and
 strong-incoming corrections only for nursery targets. Re-resolve every external
 weak handle and ephemeron pair, stage its strength-specific correction or clear
 (including a required out-of-scope paired-value clear), and stage finalizer
@@ -151,13 +363,23 @@ from the map is proof failure.
 Prepare the nursery reclaim candidate and all movement participants, using future
 staged handles for moved indexed sources. Failure cancels everything without
 published changes.
-\item Revalidate every stable identity, then enter the common closed commit:
-correct/freeze registry records, install staged objects and destination metadata,
+\item Re-enumerate roots through \code{root-location-identity}, validating each
+staged ordinal, interpretation generation and original encoding; enumeration
+order and borrowed wrapper identity never select a correction. Revalidate every
+other stable identity, then enter the common closed commit:
+correct/freeze registry records, retire old nursery representations in one
+complete old-domain pass before the first overlapping installation, preserving
+all still-needed old logical metadata under checkpoint retention. Then install
+staged objects and destination metadata,
 apply every root, incoming and conditional correction once, finish participants,
-finish the nursery, then publish pending finalizers. Mature liveness, placement and allocation state are unchanged. Their exact
+recompute all affected block/metablock metadata and optional grain owners from
+the installed layout, including their outgoing points-to relations, then finish
+the packed-prefix allocator and publish pending finalizers. Copying old rows or
+clearing only newly empty rows does not implement this reset. Mature liveness,
+placement and allocation state are unchanged. Their exact
 sites are rewritten only to correct a moved nursery target or perform a
 conditional clear required by a dead nursery key/referent.
-\item After no protected site contains an old-$N$ interpretation, release scratch
+\item After no protected site contains an old-$N$ interpretation, release each scratch owner through \code{release-staged-object}
 and old metadata under checkpoint rules and release the stop.
 \end{enumerate}
 
@@ -177,7 +399,11 @@ liveness tracing, relocation, mapping, metadata rebuilding or reclamation.
 
 The shared space groups blocks into metablocks and metablocks into
 superblocks. Geometry is a configuration parameter. Relations summarize
-within-parent strong edges, and a superblock's external incoming count counts
+within-parent strong edges: $M[i,j]$ means that child $i$ contains a strong
+reference into child $j$. The block and metablock matrices are points-to
+matrices; no block-granular pointed-by matrix is required. A transpose can be
+an analysis view, but the implementation need not store a second dense plane.
+A superblock's separate external incoming count counts
 strong source locations outside that superblock. Roots contribute counts or
 a separate root-presence veto. Pending logs and unknown count state also veto
 zero-count release. Cycles spanning superblocks require a union or full trace.
@@ -245,8 +471,8 @@ Counts, occupancy, dirty indexes, root summaries and all auxiliary arrays are
 additional. The scratch OVC reference reserves one $H$-byte payload area at
 the nursery's maximum alignment, plus checked word-rounded source/destination
 maps, opaque staged-object handles, metadata arrays and every root/incoming/
-conditional correction entry. A smaller-space sliding algorithm
-requires a separate overlap and reconstruction proof.
+conditional correction entry. An in-place transport with smaller scratch
+requires its own overlap and reconstruction proof for the same sliding placement.
 
 Measure references scanned, matrix words visited, source rows rebuilt,
 objects/bytes copied, virtual mappings changed, reference corrections,
@@ -260,8 +486,8 @@ in the configuration's capacity account.
 
 \section{Conformance gates}
 
-A conforming MGC path \must{} execute the coarse closure and release only units
-proved dead by complete root, relation and spanning-object coverage. Its
+A conforming MGC path \must{} execute its declared coarse query and release only
+units proved dead by complete root, relation and spanning-object coverage. Its
 negative controls omit one root or spanning edge and require the model to
 retain a counterexample. OVC \must{} compare its exact liveness and relocation
 map against a direct graph oracle, including overlapping destinations and

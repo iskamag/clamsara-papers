@@ -22,6 +22,31 @@ not alternative meanings for these plans.
 
 \section{SemiSpace: the moving baseline}
 
+\subsection{Space protocols}
+
+Reference-plan code composes against behavioral space roles. Construction
+selects concrete allocation and reclamation implementations; tracing does not
+inspect a concrete subclass to decide whether it can copy or mark.
+
+\begin{lstlisting}
+(defclass runtime-space (component) ())
+(defclass copying-space (runtime-space) ())
+(defgeneric copying-partner (space)) ; => the other copying space
+(defgeneric copying-role (space)) ; => :allocation or :reserve
+(defclass marking-space (runtime-space) ())
+(defgeneric space-marks (space)) ; => shared logical mark component
+\end{lstlisting}
+
+A copying pair has reciprocal partners, equal charged extents and matching
+packing geometry. Its role observations change only at the stopped cycle's
+closed commit. The SemiSpace and nursery spaces implement this role and reuse
+the same copying action. A marking space shares its mark component with its
+consumers, including its ordinary dependency and admission obligations;
+MarkSweep and Immix implement this role and supply their own reclamation
+geometry. A generational mature provider must also implement the promotion
+reservation and reclamation obligations below: marking alone does not prove
+promotion admission.
+
 A SemiSpace configuration contains two equal bump spaces, one authoritative
 object-start map per space, forwarding storage, a full-stop coordinator, one
 shared trace context, and the selected conditional/finalizer components. The
