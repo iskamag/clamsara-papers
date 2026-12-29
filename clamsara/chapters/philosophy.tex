@@ -1,31 +1,48 @@
 \chapter{Design Philosophy}
 \label{chap:philosophy}
 
-\section{MOP for structure, compilation for the hot path}
+\section{MOP composition, frozen dispatch for the hot path}
 
-The metaobject protocol describes collectors and branches primitives.
-Metaclasses validate invariants at class-finalization time. Method
-combinations express collection phases. Mixins select primitive
-implementations on each axis (\Cref{chap:axes}). None of this dispatch
-survives into the collection path.
+The metaobject protocol describes collectors as graphs of classes, component
+instances, generic functions, methods, and resource specifications.  Metaclasses
+validate invariants at finalization.  Ordinary generic protocols express axis
+behavior; method combination expresses behavior with multiple contributors,
+such as collection phases.  These definitions are the sole semantic source for
+simulation and target execution.
 
-This is the two-world rule of \Cref{sec:worlds}. At boot each component
-contributes lambda forms through \code{compile-to-functions}. The plan
-aggregates and compiles them (\Cref{chap:compilation}). After boot,
-collection is plain function calls. Mezzano has no CLOS in supervisor
-threads, so this is availability, not optimisation.
+Boot may use unrestricted CLOS to construct and inspect the graph.  The freeze
+compiler enumerates admitted generic argument tuples, asks the MOP for their
+already compiled effective-method functions, wires the complete reachable
+function/data graph (including the GF objects), builds ordinary closed-world
+dispatchers, and replaces the generic names' definitions with those functions (\Cref{chap:compilation}).  Collection still uses the authored
+classes and methods, but never method discovery, cache growth, method mutation,
+or an allocating miss path.
 
-The slogan: the MOP composes the collector once. The compiler runs it
-many times.
+The slogan is literal: the MOP composes the collector once; frozen CLOS runs it
+many times.  Common Lisp compilation and method semantics stay in the target
+Common Lisp implementation.  Clamsara owns the GC component graph, resource
+linking, tuple admission, placement, GF freezing, and availability checks.  It
+does not duplicate the language compiler or collector bodies.
 
 \section{Primitives are branched, not hardcoded}
 
-Each axis in \Cref{chap:axes} is realised as a small protocol plus a set of mixin
-classes. A new primitive, a new publication strategy, a new metadata location, a
-new space structure, is a new class that implements the protocol and is selected
-by composition. The validation machinery (metaclasses) checks that the
-combination is coherent before any code is generated. This is how the framework
-stays extensible without a privileged set of ``blessed'' collectors.
+Each axis in \Cref{chap:axes} is realized by a small protocol and behavior-bearing
+component classes.  A plan owns a graph of spaces, allocators,
+metadata-location components, reclamation and moving policies, barrier rules,
+publication strategy, and coordinator.  Methods dispatch on those components;
+numeric thresholds, address ranges, and geometries remain instance data.
+
+This distinction avoids a class for every Cartesian combination.  Contained
+component objects are preferred when a primitive varies independently; mixins
+are used for genuine shared representation or capabilities.  A new primitive
+implements the narrow protocol for one axis and declares its constraints.  It
+does not copy a whole plan.
+
+The validation machinery checks the completed graph before resources are laid
+out or GFs are frozen.  The freezer subsequently closes the same graph, so the
+axis table is executable composition rather than documentation over
+collector-specific branches.  There is no privileged set of ``blessed''
+collectors.
 
 \section{The collector's allocation capability}
 
@@ -36,11 +53,13 @@ remembered-set storage, and stratum backing all come from there. If the page
 resource is exhausted, the collector signals \code{heap-exhausted} from a
 preallocated condition instance, since signalling itself must not allocate.
 
-This follows the object-capability model: restrict \emph{what the collector can
-reach} rather than auditing \emph{what it does}. The restriction applies to the
-collection hot path, not to composition: plans, spaces, and their boot-time
-function tables are ordinary host objects, allocated while the MOP is doing its
-work. The collector proper simply has no reference to the Lisp heap allocator.
+This follows the object-capability model.  The restriction applies to the
+collection hot path, not to composition: plans, components, GFs, methods, and
+bridge descriptions are ordinary objects while boot constructs the program.
+Freeze retains the saved/wired original GF objects, their ordinary replacement
+functions, admitted EMFUN closures, component state, tables, constants, and
+resources.  Placement and callable audits reject
+any remaining edge to the Lisp allocator or unsafe runtime state.
 
 \section{Simulation is not optional}
 

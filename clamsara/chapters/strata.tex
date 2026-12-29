@@ -24,7 +24,7 @@ and every collector configures strata rather than reimplementing metadata.
    (granularity :initarg :granularity)  ; words per cell, power of two
    (cell-type   :initarg :cell-type)    ; :bit :u4 :u8 :u16 :ref
    (default     :initarg :default :initform 0)
-   (storage     :initarg :storage)))    ; see Section 4
+   (storage     :initarg :storage)))    ; see Section~5
 \end{lstlisting}
 
 The cell for an address $a$ is $\lfloor (a - \textit{base}) / g \rfloor$, where
@@ -39,36 +39,63 @@ pin, public bit) is a stratum at the VM's minimum object-alignment granularity,
 indexed by object start. This avoids both wasting per-word bits on large objects
 and needing an object-to-index map.
 
+\section{Specifications and logical data}
+\label{sec:stratum-specifications}
+
+A \code{stratum} is physical storage.  Collector methods refer first to a
+logical metadata datum, whose location is selected by Axis~2.  During boot,
+components contribute \code{stratum-specification} objects rather than creating
+private tables in collector code.  A specification names the datum,
+granularity, cell type, default, storage policy, ownership, address range, and
+concurrency requirements.
+
+Plan finalization merges these declarations and rejects incompatible duplicates.
+The resource linker then binds each logical datum either to the resulting
+stratum layout or to its non-stratum location (header, pointer, or off-heap
+table).  The simulator supplies vector-backed layouts; a target backend supplies
+target addresses and placement.  The collection freezer admits the resulting
+logical-datum/location/VM tuples and computes their EMFUNs
+(\Cref{sec:strata-linking}).  Collection uses wired component references and
+frozen GF dispatch, never symbolic lookup or an open storage-policy cache.
+
+This declaration interface is the correspondence with MMTk's
+\code{SideMetadataSpec}; strata additionally cover matrix relations and share
+one scalar/bulk protocol across all storage policies.
+
 \section{Operations}
 
-Consumers use these and never touch storage. Scalar operations are inlined;
-where a stratum is shared by mutator and collector, they may be atomic
-(Section~6).
+Consumers use these ordinary generic protocols and never touch storage.  MOP
+closure freezes their admitted tuples; where a stratum is shared by mutator and
+collector, the methods use the required atomics.
 
 \begin{lstlisting}[caption={Stratum operations.}]
 ;; scalar (hot path)
-(s-get s addr) (s-set s addr v)
-(s-test-bit s addr) (s-set-bit s addr) (s-clear-bit s addr)
-(s-cas s addr old new)
-;; bulk (write once, vectorise once)
-(s-clear s &optional range)          ; reset to default (memset / SIMD fill)
-(s-fold s range fn acc)              ; reduce; popcount for live/occupancy
-(s-for-set-cells s range fn)         ; iterate set cells (sweep, card scan)
-(s-project src dst reduce)           ; coarsen: dst <- reduce over src cells
-(s-refine src dst)                   ; coarse hint bounds fine scans
+(defgeneric s-get (stratum address))
+(defgeneric s-set (stratum address value))
+(defgeneric s-test-bit (stratum address))
+(defgeneric s-set-bit (stratum address))
+(defgeneric s-clear-bit (stratum address))
+(defgeneric s-cas (stratum address old new))
+;; bulk
+(defgeneric s-clear (stratum &optional range))
+(defgeneric s-fold (stratum range function initial-value))
+(defgeneric s-for-set-cells (stratum range function))
+(defgeneric s-project (source destination reduce))
+(defgeneric s-refine (source destination))
 \end{lstlisting}
 
 \code{s-for-set-cells} iterates set cells via SIMD bit-scan: load a 64-bit word,
 skip if zero, else extract each set bit with \code{tzcnt}. The cost is
 $O(n_\text{cells}/64)$ word-loads plus $O(n_\text{dirty})$ extractions, so
 dense-bit iteration is already near-linear in the number of set cells. The
-optional active-set storage policy (Section~4) removes the residual zero-word
+optional active-set storage policy (Section~5) removes the residual zero-word
 cost for hot STW strata.
 
 \section{Storage policies}
 
 Storage is a stratum field, invisible to consumers. \code{s-get} and
-\code{s-set} dispatch on it at boot-compile time, so no run-time branch remains.
+\code{s-set} tuples are closed during MOP freezing.  A singleton call may link
+directly to its EMFUN; otherwise only bounded frozen dispatch remains.
 
 \begin{description}
   \item[\code{:contiguous}.] One flat array for the heap range. Correct for the
@@ -218,14 +245,17 @@ stratum level is what lets concurrent plans be built without re-auditing every
 metadata touch.
 
 The active-set storage policy is incompatible with concurrent access, as noted in
-Section~4: the append is not idempotent, and a lost append is unsound. This is
+Section~5: the append is not idempotent, and a lost append is unsound. This is
 why dense bit arrays, not active lists, are the default for concurrent strata.
 
-\section{Simulator versus Mezzano}
+\section{Simulator versus raw-memory targets}
 
-The protocol is identical on both; only \code{storage} differs. On the simulator,
-a stratum is a host \code{bit-vector} or packed array, and bulk operations use
-\code{bit-ior}, \code{bit-and}, and \code{count}. On Mezzano, a stratum is raw
-immortal pages, and bulk operations are open-coded over \code{memref} with SIMD
-kernels for the matrix closure. This seam lets the simulator validate metadata
-logic before the Mezzano backend exists.
+The authored stratum operations are identical; realization of storage primitives
+differs.  On the simulator, a stratum is a host \code{bit-vector} or packed
+array, and bulk operations use host bit-array primitives.  A raw-memory target
+places it in target-admitted pages, and the target Common Lisp compiler has
+already compiled its ordinary methods to raw loads, stores, atomics, and
+optional SIMD kernels.  MOP closure enumerates the fixed storage-policy, cell-
+type, granularity, and atomicity tuples; no open collection-time dispatch
+remains.  This seam lets the simulator
+validate metadata logic before any particular raw-memory backend exists.

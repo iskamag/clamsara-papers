@@ -28,8 +28,8 @@ hardware.
 
 \section{Motivation}
 
-Mezzano's current collector is slow on large heaps, and its snapshotting writes
-the whole heap. \claimore{} is the response: thread-local nursery pauses, a
+For Mezzano \cite{mezzano}, large-heap collection time and whole-image snapshot
+bandwidth are motivating costs. \claimore{} is the response: thread-local nursery pauses, a
 mature heap reclaimed by page remapping rather than copying, and direct
 image persistence that writes only modified pages. Its design objectives include
 cache-resident nursery work, small dense relation metadata, low synchronization,
@@ -42,18 +42,26 @@ checker, and deploy the compiled result on the target runtime.
 
 \section{Constraints from Common Lisp and Mezzano}
 
-Common Lisp imposes constraints that shape the design. The collector is
-self-hosted: it runs inside the runtime it manages and cannot call the Lisp
-allocator during collection. Delivery is image-based, so the collector must
-bootstrap alongside the language. On Mezzano \cite{mezzano}, CLOS is unavailable
-in supervisor threads, so the collection hot path cannot use generic dispatch.
+Common Lisp imposes constraints that shape the design.  The collector is
+self-hosted: it runs inside the runtime it manages and cannot call the Lisp heap
+allocator during collection.  Delivery is image-based, so composition,
+compilation, target layout, and collector entry must form an explicit bootstrap.
 
-These constraints are met by the same mechanism: the MOP is used for
-\emph{structure} (composition, validation, branching of primitives), and a
-boot-time compiler turns the composed structure into plain functions for the
-\emph{hot path} (\Cref{chap:compilation}). The collector allocates its own
-bookkeeping from a restricted immortal allocator, not the Lisp heap
-(\Cref{chap:philosophy}).
+Mezzano supervisor and interrupt contexts cannot use unrestricted dynamic CLOS:
+method discovery, cache insertion, class/method mutation, pageable metaobjects,
+and allocating next-method machinery are inadmissible.  This does not require
+the framework to abandon classes and methods.  Boot closes the admitted world
+of the complete plan cohort. Boot computes its EMFUNs, places their complete function/data
+graph safely (including the GF objects), builds fixed ordinary dispatchers, and
+replaces the generic names' definitions with those functions.  A singleton
+entry may publish its EMFUN directly; both shapes use the same methods
+(\Cref{chap:compilation}).
+
+The MOP is therefore used for both structure and closure: component composition,
+validation, applicable-method selection, method combination, EMFUN construction,
+and GF replacement turn the cohort's finalized graphs into the
+\emph{collection program}.  The collector obtains bookkeeping only from its declared immortal
+allocator and target resources (\Cref{chap:philosophy}).
 
 \section{Scope}
 

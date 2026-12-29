@@ -37,8 +37,8 @@ It is one of \code{:trace},\allowbreak \code{:refcount},\allowbreak
 \code{:search},\allowbreak or \code{:hierarchical}.
 \code{moving} is one of \code{:none},\allowbreak \code{:map},\allowbreak
 \code{:stw-copy},\allowbreak \code{:sliding-ovc},\allowbreak
-\code{:opportunistic},\allowbreak or \code{:concurrent-relocate}. The space
-metaclass validates coherence (Section~7).
+\code{:opportunistic},\allowbreak \code{:concurrent-relocate},\allowbreak or
+\code{:triaged-map/move}. The space metaclass validates coherence at boot.
 
 Two predicates are distinct in this specification. A \emph{release}
 predicate says a whole region may be folded once reconciled. A
@@ -61,7 +61,7 @@ Space & Allocator & Policy & Moving & Scope \\
 \code{los-space}        & LOS         & trace         & none            & global \\
 \code{cons-space}       & 2-word      & trace         & stw-copy        & global \\
 \code{immortal-space}   & monotone    & none           & none            & global \\
-\code{superblock-space} & hierarchical & hierarchical & (mixed)         & global \\
+\code{superblock-space} & hierarchical & hierarchical & triaged map/move & global \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -119,18 +119,26 @@ how a petabyte virtual heap is sized without committing physical memory.
 Address-to-space resolution must be $O(1)$, not $O(\text{spaces})$. The plan
 builds a \emph{Space Function Table} (SFT) at boot: a simple-vector mapping
 page-index to the space that owns that page. \code{space-contains-p} is the
-logical predicate; at boot it compiles to an SFT read. The SFT is plan-owned and
-allocated from immortal storage, rebuilt when spaces acquire or release pages.
+logical predicate; its admitted tuple's EMFUN performs the SFT read.  The
+simulator stores ordinary component objects.  A target places the corresponding
+component objects and SFT in admitted immortal/wired storage before the GFs are
+replaced. \code{sft-update} is a declared mutator-support protocol; its frozen
+ordinary definition runs when spaces acquire or release pages.
 
 \begin{lstlisting}[caption={SFT construction and lookup.}]
+(defgeneric sft-update (plan first-page page-count owner))
+
+(defmethod sft-update ((plan plan) first-page page-count owner)
+  (loop for p from first-page below (+ first-page page-count)
+        do (setf (aref (plan-sft plan) p) owner)))
+
 (defun plan-build-sft (plan)
-  (let ((sft (make-array (pr-total-pages (plan-page-resource plan))
-                         :initial-element nil)))
-    (dolist (space (plan-spaces plan))
-      (loop for p from (space-start-page space)
-            below (+ (space-start-page space) (space-page-count space))
-            do (setf (aref sft p) space)))
-    (setf (plan-sft plan) sft)))
+  (setf (plan-sft plan)
+        (make-array (pr-total-pages (plan-page-resource plan))
+                    :initial-element nil))
+  (dolist (space (plan-spaces plan))
+    (sft-update plan (space-start-page space)
+                (space-page-count space) space)))
 
 (defun plan-space-for-address (plan addr)
   (aref (plan-sft plan) (ash addr (- +log-page-words+))))
@@ -365,7 +373,7 @@ fence in \claimore{} is the checkpoint (\Cref{chap:persistence}).
    (mb-root-bits     :accessor sb-mb-root-bits)  ; closure seed bits
    (reached-mbs      :accessor sb-reached-mbs)   ; closure result
    (pinned           :accessor sb-pinned))       ; whole-SB release veto
-  (:default-initargs :policy :hierarchical :moving :none)
+  (:default-initargs :policy :hierarchical :moving :triaged-map/move)
   (:metaclass space-metaclass))
 \end{lstlisting}
 

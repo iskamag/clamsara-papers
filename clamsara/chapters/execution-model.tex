@@ -12,30 +12,39 @@ coordinate, the ordered phases they move through, and the one
 A collector runs in two worlds.
 
 \begin{description}
-  \item[Boot.] Composition happens on a full Common Lisp host.
-    CLOS and the metaobject protocol are available. Plans, spaces,
-    barriers, and publication strategies are ordinary objects.
-    Anything may allocate from the host heap.
-  \item[Collection.] The hot path runs inside the target. On Mezzano
-    this is a supervisor thread, where CLOS is unavailable.
-    Collection uses plain function calls, immortal storage, and no
-    generic dispatch.
+  \item[Boot.] CLOS and the metaobject protocol are open.  Plans, spaces, axis
+    components, barriers, publication strategies, stratum specifications,
+    generic functions, and target descriptions are ordinary objects.  Boot may
+    allocate, compute EMFUNs, construct wired state, and mutate the component
+    graph before freeze.
+  \item[Collection.] Only entries in the committed frozen collection program may
+    run.  They use target-admitted memory and never call the Lisp heap allocator.
+    A singleton entry may call its EMFUN directly; otherwise dispatch goes
+    through the GF name after its definition has been replaced by a wired ordinary
+dispatcher whose tuple set, EMFUNs, placement, and miss behavior were closed at
+boot.
 \end{description}
 
-Every protocol in this specification carries one of two labels.
+Every protocol is classified as boot-only or collection-reachable. Presence in
+a collection-protocol descriptor (\Cref{sec:compilation-input}) marks a
+protocol collection-reachable and supplies its execution profile; an absent
+protocol is boot-only and unavailable to collection.
 
 \begin{description}
-  \item[\code{boot}.] The operation runs only during composition and
-    validation. It may use CLOS, allocate, and dispatch generically.
-  \item[\code{collection}.] The operation runs on the collection path.
-    It must be a plain function, must never allocate from the Lisp
-    heap, and must never dispatch on a generic function.
+  \item[\code{boot}.] The operation runs only during composition, validation,
+    resource linking, or compilation.  It may use open CLOS and allocate.
+  \item[\code{collection}.] The operation is reachable from a collection entry.
+    Its generic protocols and ordinary helpers must be present in the frozen
+    registry and target callable audit.  It may not allocate from the Lisp heap,
+    discover or mutate methods, fill a dispatch cache, touch inadmissible target
+    memory, or enter an unaudited operation.
 \end{description}
 
-The labels are normative, not advisory. A \code{collection} operation
-that violates them is a specification defect. The compiler
-(\Cref{chap:compilation}) turns a \code{boot} composition into a
-\code{collection} body.
+The descriptor classification is normative, not advisory. A collection
+operation that violates its entry's placement or callable profile is a
+specification defect.
+The MOP freezer (\Cref{chap:compilation}) turns a validated boot graph into the
+closed program that enforces the boundary.
 
 \section{The event set}
 \label{sec:events}
@@ -86,7 +95,7 @@ world does not use the boundary at all. It captures mutation through
 a barrier (\Cref{chap:barriers}) and drains that barrier at a defined
 phase edge.
 
-This is the MMTk shape. The VM binding owns \code{stop-all-mutators}.
+This is the MMTk shape. The VM binding owns \code{vm-stop-mutators}.
 The plan owns when to call it. The barrier owns capture, and
 \code{flush} is the one mandatory drain point. MMTk cites these three
 seams through its \code{Collection} and \code{Barrier} traits
@@ -110,7 +119,7 @@ which event initiates them, not in structure.
 
 \begin{center}\small
 \setlength{\tabcolsep}{4pt}
-\begin{tabular}{@{}lp{4.0cm}p{4.4cm}p{3.6cm}@{}}
+\begin{tabular}{@{}l>{\raggedright\arraybackslash}p{4.0cm}>{\raggedright\arraybackslash}p{4.4cm}>{\raggedright\arraybackslash}p{3.6cm}@{}}
 \toprule
 Epoch & Opens with & Seals with & Grace closes with \\
 \midrule

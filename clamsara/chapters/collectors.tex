@@ -69,9 +69,9 @@ evacuation. In \clamsara{} it is:
 The configuration listings abbreviate protocol calls. These include
 \code{copy-closure-to-public}, \code{poison-as-error}, and
 \code{satb-enqueue}, as defined in the referenced chapters. \code{defplan} is
-the plan-defining macro of \Cref{chap:compilation}; it expands space initargs
-like \code{:scope} and \code{:moving} into the space's constraint object
-(\Cref{chap:heap}).
+the boot-only configuration shorthand of \Cref{sec:defplan}; it expands space
+initargs like \code{:scope} and \code{:moving} into the space's constraint
+object (\Cref{chap:heap}) and contributes no collection behavior.
 
 It needs no read barrier (a deliberate Java-cost choice) and no VM tier above T0.
 This is the smallest collector that exercises the scope axis, and the recommended
@@ -159,8 +159,8 @@ the axes hold.
 
 \section{What proves the framework general}
 
-The same marking core, the same stratum operations, the same barrier compiler,
-and the same publication protocol serve NoGC and \claimore{} alike. The
+The same marking core, the same stratum operations, the same barrier protocols
+and method combination, and the same publication protocol serve NoGC and \claimore{} alike. The
 worked examples are configurations over those shared parts, not separate
 implementations. That is the concrete meaning of ``general and extensible''
 for \clamsara{}.

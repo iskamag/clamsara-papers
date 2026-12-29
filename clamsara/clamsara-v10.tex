@@ -1,6 +1,7 @@
 \documentclass[11pt,a4paper]{report}
 \usepackage[utf8]{inputenc}
 \usepackage[T1]{fontenc}
+\usepackage[scaled=0.85]{beramono}
 \usepackage{microtype}
 \usepackage{amsmath,amssymb}
 \usepackage{listings}
@@ -8,6 +9,7 @@
 \usepackage{hyperref}
 \usepackage{cleveref}
 \usepackage{booktabs}
+\usepackage{longtable}
 \usepackage{enumitem}
 \usepackage{geometry}
 \usepackage{array}
@@ -62,7 +64,7 @@
 
 \title{\textbf{\clamsara{}}: A Composable, MOP-Based\\
 Garbage Collection Framework for Common Lisp\\
-\large (Version~9)}
+\large (Version~10)}
 \author{Iska Mag}
 \date{\today}
 
@@ -85,7 +87,10 @@ that each collected region is a \emph{point} in the axis space, and that every
 axis is a
 swappable primitive a developer may branch through the metaobject protocol. A
 software-emulated virtual-memory layer keeps even the most hardware-dependent
-collector fully simulatable.
+collector fully simulatable.  A boot MOP pass computes the admitted effective-
+method functions, wires their complete object graph including the GFs, and
+replaces the generic names with ordinary closed-world dispatcher functions,
+without duplicating collector source or compiling method bodies a second time.
 \end{abstract}
 
 \tableofcontents

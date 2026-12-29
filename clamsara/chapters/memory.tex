@@ -31,9 +31,10 @@ values.
 \section{Metadata locations}
 \label{sec:locations}
 
-This is Axis~2 of \Cref{chap:axes}. Every metadatum declares one
-location. The boot compiler emits the matching access. Collector code is
-written against logical accessors such as
+This is Axis~2 of \Cref{chap:axes}. Every metadatum declares one location.
+Ordinary accessor methods implement the alternatives; MOP closure freezes the
+admitted location/component tuples. Collector code is written against logical
+accessors such as
 \code{vm-object-is-marked-p} and is unchanged when the bit moves.
 
 \begin{center}
@@ -109,9 +110,11 @@ forwarding entry, and the slot heals. Java cannot do this because its
 field reads are open-coded. Lisp can because slot access is a function of
 the object's type, not an open-coded load.
 
-The simulator has a raw word-array heap, so the same dispatch is written
-out as an explicit tag test. It is one mechanism in two clothes, not two
-mechanisms.
+The logical slot-access algorithm has one ordinary method definition and calls
+the VM's slot/raw-memory protocol.  The simulator and target Common Lisp
+compilers compile their respective VM primitive methods normally.  MOP closure
+computes and freezes the admitted slot-access/VM EMFUNs; no one hand-writes a
+second tag-test emitter or IR realization.
 
 \code{(safety 0)} code may elide the checked access on reads. The write
 barrier still runs, because it is reference-store semantics, not a safety
@@ -130,6 +133,10 @@ object model directly, using headers and slot maps.
 (defgeneric vm-object-total-words (vm address))
 (defgeneric vm-object-type-tag (vm address))
 (defgeneric vm-object-start-p (vm address))
+(defgeneric vm-valid-reference-p (vm address))
+(defgeneric vm-object-old-p (vm address))
+(defgeneric vm-object-young-p (vm address))
+(defgeneric vm-public-source-p (vm source))
 (defgeneric vm-object-copy (vm src dst))
 (defgeneric vm-object-has-children-p (vm address))
 (defgeneric vm-min-alignment-words (vm))

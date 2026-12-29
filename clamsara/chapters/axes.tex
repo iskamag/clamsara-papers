@@ -8,7 +8,8 @@ primitive on each axis. The axes are not formally orthogonal: a moving
 model selects the barriers and forwarding location it requires, and a
 concurrency model constrains both. They are, however, \emph{independently
 declarable, jointly constrained}: the validation machinery
-(\Cref{chap:heap}) checks every combination before any code is generated, and a
+(\Cref{chap:heap}) checks every combination before any collection GF is
+frozen, and a
 new primitive on one axis composes with the others wherever validation admits
 it. The framework is ``general and extensible'' in a precise
 sense: \emph{every axis is a swappable primitive, and the worked-example
@@ -17,6 +18,46 @@ collectors are configurations, not special cases}.
 We fix the axes by checking them against the full target set: the textbook
 collectors, Iso \cite{iso2025}, C4/ZGC \cite{c4-2011,zgc}, and \claimore{}. A
 target the axes cannot express is a defect in the axes.
+
+\section{From coordinate to component}
+\label{sec:axis-components}
+
+An axis coordinate has four parts:
+
+\begin{enumerate}
+  \item a behavior-bearing component class (or a data specification when no
+        behavior differs);
+  \item collection generic methods implementing the axis protocol;
+  \item boot constraints declaring required and excluded coordinates; and
+  \item any resource specifications, especially logical metadata and strata.
+\end{enumerate}
+
+A plan contains the selected components.  The simulator dispatches on their
+ordinary classes and methods.  Boot validates the joint constraints, links the
+resource specifications, enumerates the component-class tuples admitted by each
+collection protocol, computes their EMFUNs through the MOP, wires the participating
+components, GFs, and function state, and replaces the generic names with wired
+ordinary dispatcher functions (\Cref{chap:compilation}).
+Thus the table below is neither a hand-coded switch statement nor a demand for
+one subclass per row.
+
+The common boot protocol is deliberately small:
+
+\begin{lstlisting}[caption={Axis-component boot protocol.}]
+(defclass axis-component () ())
+(defgeneric component-constraints (component))
+(defgeneric component-resources (component))
+(defgeneric component-collection-entries (component))
+(defgeneric component-collection-protocols (component))
+(defgeneric component-validate (component graph))
+\end{lstlisting}
+
+These methods describe composition.  They do not restate collection algorithms.
+Behavior remains in the axis-specific collection generics.  Entry descriptors
+name externally callable roots such as a fused barrier or allocation slow path;
+protocol descriptors declare every internal collection GF, admitted tuple source,
+and ordinary helper dependency.  They are safety/link metadata, not duplicate
+algorithm bodies.
 
 \section{The seven axes}
 
@@ -49,9 +90,9 @@ detailed in \Cref{chap:heap}.
 
 \subsection{Axis 2: Metadata location}
 
-Where a piece of collector metadata physically lives. This is branched through
-the MOP: a datum declares its location and the compiler emits the matching
-access. Four locations:
+Where a piece of collector metadata physically lives. An ordinary accessor GF
+branches on the location component; boot asks the MOP for the admitted location
+EMFUNs and freezes its definition. Four locations:
 
 \begin{center}
 \begin{tabular}{@{}lll@{}}
@@ -115,8 +156,10 @@ Whether and how objects relocate. Per space, and possibly per cycle.
   probe boundary, and threshold are benchmark parameters. OVC also refreshes nursery
   relation metadata invalidated by mutation or physical renumbering.
   \item \textbf{Move}: C4/ZGC uses off-heap forwarding plus a self-healing load
-  barrier, and mutators run during relocation. Claimore runs this only as the
-  rare hard tail, distinct from the Fine/Mature persistence-state bit.
+  barrier, and mutators run during relocation.
+  \item \textbf{Triaged map/move}: Claimore first attempts copy-free map and
+  uses move only as its rare hard tail, distinct from the Fine/Mature
+  persistence-state bit.
 \end{itemize}
 
 The moving model \emph{selects} which barriers (Axis~5) and which forwarding
@@ -125,8 +168,9 @@ each remains an independent primitive, which is what lets new combinations exist
 
 \subsection{Axis 5: Barrier set}
 
-A barrier is a triple \code{(metadatum, trigger, transfer)}; a plan declares a
-\emph{list} and the compiler fuses them into one inlined sequence
+A barrier-rule mixin declares a metadatum and trigger and supplies an ordinary
+qualified transfer method. A plan declares an ordered mixin list; its composite
+barrier class and method combination determine the effective method
 (\Cref{chap:barriers}).
 
 \paragraph{Write barriers.}

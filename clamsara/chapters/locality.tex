@@ -97,10 +97,20 @@ primitive implementing the \code{publication-strategy} protocol, chosen
 per plan. \claimore{} treats the choice as an experimental parameter.
 
 \begin{lstlisting}[caption={Publication strategy protocol.}]
+(defclass publication-strategy () ())
+(defclass eager-closure (publication-strategy)
+  ((public-region :initarg :public-region
+                  :reader publication-public-region)))
+
 (defgeneric publish (strategy vm object)
   (:documentation "Restore DLG for OBJECT becoming public."))
 (defgeneric publication-read-rule (strategy)
   (:documentation "The read rule this strategy requires, or NIL."))
+(defgeneric copy-closure-to-public (strategy vm object))
+(defgeneric poison-as-error (strategy vm object))
+
+(defmethod publish ((strategy eager-closure) vm object)
+  (copy-closure-to-public strategy vm object))
 \end{lstlisting}
 
 \subsection{Eager closure}
@@ -124,8 +134,9 @@ the public object \cite{domani2002,marlow2011,filatov2020}.
 
 The immediate barrier work is one object. The price is a read rule on
 the public side and a scan of the published-roots set at every private
-collection. \code{publication-read-rule} returns the on-demand rule.
-The compiler installs it only when this strategy is chosen.
+collection. \code{publication-read-rule} returns the on-demand rule. Its admitted component
+tuple contributes the rule only when this strategy is selected; the frozen
+barrier EMFUN therefore contains no runtime strategy choice.
 
 \subsection{Trap and error-copy}
 

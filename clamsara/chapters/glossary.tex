@@ -9,6 +9,34 @@
     memory + atomics), T1 (userspace virtual memory), T2 (ring-0).
   \item[Coloured pointer] A reference carrying metadata in its bits
     (in-pointer location); the basis of C4/ZGC marking and relocation state.
+  \item[Collection program] The closed boot artifact for a target's complete
+    freeze cohort: all plan/component/resource graphs, protocol descriptors, the
+    union of exhaustive tuples per GF, applicable methods,
+    target-MOP-computed EMFUNs, ordinary helpers, frozen functions/tables,
+    placement roots, entries/sites, and invalidation dependencies.
+  \item[Collection-protocol descriptor] Boot-only safety/link metadata naming a
+    collection GF, its admitted-tuple provider, entries, execution context,
+    fixed miss function, and ordinary helpers.  It contains no algorithm body.
+  \item[Freeze cohort] Every plan which may run in one committed target image.
+    Boot closes the union of their tuples and replaces each GF once for the
+    cohort. A plan cannot be added after commit.
+  \item[EMFUN] An effective-method function computed by the target MOP for one
+    admitted generic argument tuple.  It already embodies method combination and
+    invokes the ordinary compiled method functions.
+  \item[Frozen ordinary dispatcher] A wired normal function over an exhaustive
+    tuple-to-EMFUN mapping.  Freeze replaces the generic name's
+    \code{fdefinition} with this function; the saved/wired GF is not on the
+    normal collection call path.
+  \item[Execution profile] The per-entry target contract for callable safety,
+    transitive object/code placement, miss behavior, and context such as
+    stopped-mutator, supervisor, or interrupt execution.
+  \item[Freeze] The transactional replacement after which no plan may join the
+    cohort and participating classes, methods, tuples, layouts, original GFs,
+    ordinary dispatcher definitions, or linked sites may mutate. Changes
+    invalidate before commit and signal after it.
+  \item[Frozen CLOS] Class/method semantics realized by boot-computed EMFUNs and
+    wired ordinary replacement functions over sealed, exhaustive tuples.  It is
+    not unrestricted dynamic CLOS and contains no stock cache/miss path.
   \item[DLG invariant] Disjoint local graph: no public object or public root
     references a private object. Maintained in strong form by eager closure and trap
     Variant~A; the lazy strategy and trap Variant~B maintain the read-guarded
@@ -19,6 +47,10 @@
     reference; if stale, heal it via the forwarding table and update the slot.
   \item[Metadata location] Where a datum lives: side stratum, in-header,
     in-pointer, or off-heap table (Axis 2).
+  \item[Mutator insertion site] A target-maintained call site for allocation,
+    reference load/store, allocation barriers, publication, or safepoint polls.
+    Freeze installs a wired ordinary function there and tracks the site as a
+    program dependency.
   \item[OVC] Offset-vector compaction. Claimore's precise nursery collector:
     trace live objects, compute object offsets, slide survivors, rewrite
     roots/slots, and refresh dirty or physically renumbered nursery relation
@@ -50,8 +82,9 @@
   \item[Points-forward] An outbound source-local bit. The source has an
     edge to a numerically higher destination within the same superblock.
   \item[Boot and collection] The two execution worlds of \Cref{sec:worlds}.
-    Boot composes on a full host with CLOS. Collection runs plain functions
-    with no CLOS dispatch on the target.
+    Boot composes with open CLOS, computes EMFUNs, wires state, and commits
+    ordinary replacement functions. Collection invokes only direct EMFUNs or
+    those wired normal dispatchers.
   \item[Epoch] A token bounding a deferred action. An epoch is open while
     mutation may enter it and sealed once no new mutation may. A resource is
     released only after its grace condition closes (\Cref{sec:epochs}).
@@ -86,4 +119,8 @@
   \item[Superblock hierarchy] \claimore{}'s mature heap: reference-counted
     superblocks, metadata-searched metablocks, and blocks reclaimed by mark,
     map, or move (\Cref{chap:heap}).
+  \item[Wired] Placed in memory/code storage admitted for the execution context
+    and stable for the target's collection, full-GC, supervisor, interrupt, and
+    snapshot rules.  The requirement applies transitively to every reachable
+    closure environment, object, table, method state, and constant.
 \end{description}

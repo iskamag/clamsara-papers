@@ -1,26 +1,59 @@
 \chapter{Plan Composition}
 \label{chap:plans}
 
-A plan binds spaces, allocators, barriers, a publication strategy, and a
-concurrency model into a complete collector. Its spaces are points in the
-axis space (\Cref{chap:axes}). The plan composes them and carries the
+A plan is the root of a component graph. It binds a VM and page resource;
+spaces, their SFT, allocators, and policies; logical metadata locations and
+strata; barrier rules and publication strategy; concurrency, tracing, work, and
+scheduling components; weak/finalizer state; and optional persistence resources
+into a complete collector. Its spaces are points in the axis space
+(\Cref{chap:axes}); the plan composes those points and carries the
 whole-collector constraints.
+
+The graph separates behavior from configuration. Behavior-bearing primitive
+choices are component classes implementing narrow protocols. Page ranges,
+thresholds, capacities, and granules are instance data. Plan classes name useful
+configurations, not private implementations of algorithms already supplied by
+components.
+
+\section{Plan-definition shorthand}
+\label{sec:defplan}
+
+\code{defplan} is a boot-only configuration shorthand, not a collector language
+or compiler input format.  It names a plan class/description and supplies
+constructor forms for existing component classes, constraint objects, and
+resource specifications.  Its expansion is equivalent to defining the plan
+subclass plus an ordinary boot factory which instantiates that component graph.
+It contributes no collection algorithm, lambda body, or backend fragment.
+
+Each resulting plan instance joins the freeze cohort passed to
+\code{close-collection-program}; the MOP freezer traverses those instances and
+their declared resources, not the syntax of \code{defplan}.  Unknown initargs, conflicting component names, and an
+inadmissible axis combination fail while the factory finalizes the graph.  A
+host may spell configurations with ordinary \code{defclass} and
+\code{make-instance} instead; both routes construct the same graph.
 
 \section{Plan and constraints}
 
 \begin{lstlisting}[caption={Plan.}]
 (defclass plan ()
   ((name :initarg :name :reader plan-name)
-   (vm   :initarg :vm   :reader plan-vm)
+   (vm :initarg :vm :reader plan-vm)
+   (page-resource :initarg :page-resource :reader plan-page-resource)
    (spaces :initarg :spaces :accessor plan-spaces)
-   (barrier :initarg :barrier :accessor plan-barrier)        ; rule list
+   (sft :initarg :sft :accessor plan-sft)
+   (barrier :initarg :barrier :accessor plan-barrier) ; composite component
    (publication :initarg :publication :initform nil
-    :accessor plan-publication)                              ; strategy or NIL
+    :accessor plan-publication)
+   (tracer :initarg :tracer :reader plan-tracer)
+   (scheduler :initarg :scheduler :reader plan-scheduler)
+   (weak-state :initarg :weak-state :reader plan-weak-state)
+   (persistence :initarg :persistence :initform nil
+    :reader plan-persistence)
    (constraints :initarg :constraints :reader plan-constraints)
-   (requires-tier :initarg :requires-tier :initform :t0 :reader plan-requires-tier)
-   (page-resource :accessor plan-page-resource)
+   (requires-tier :initarg :requires-tier :initform :t0
+    :reader plan-requires-tier)
    (stats :accessor plan-stats)
-   (function-table :initform (make-hash-table :test #'eq) :reader plan-function-table))
+   (frozen-program :accessor plan-frozen-program))
   (:metaclass plan-metaclass))
 \end{lstlisting}
 
@@ -36,10 +69,11 @@ whole-collector constraints.
 \end{lstlisting}
 
 The constraints are literally the row of \Cref{chap:axes}'s table, but the
-barrier slots are \emph{declarations of required rules}, not the barrier
-itself: the barrier is the rule \emph{list} of \Cref{chap:barriers}, built by
-expanding the declared names plus the publication strategy's optional read rule,
-then fused by the compiler. A plan may therefore declare several write rules
+barrier slots are \emph{declarations of required rule mixins}, not the barrier
+itself.  The plan metaclass forms the composite barrier component class of
+\Cref{chap:barriers} from those mixins plus the publication strategy's optional
+read mixin.  Barrier method combination then composes its ordinary methods, and
+the resulting GF is frozen at boot. A plan may therefore declare several write rules
 (Claimore composes publication, Fine demotion, relations, lazy superblock RC,
 page dirtiness, and a selected concurrent-marking rule) or several read rules
 (Claimore composes the relocation LVB with the publication strategy's optional
@@ -63,37 +97,53 @@ exceed the VM's tier.
 (defgeneric plan-allocate (plan size space-designator))
 (defgeneric plan-get-space (plan designator))
 (defgeneric plan-handle-allocation-failure (plan size space-designator))
-(defgeneric plan-collect-phase (plan cycle-kind))      ; phase method combination
+(defgeneric record-gc-time (stats ticks))
+(defgeneric gc-phase (plan cycle-kind)
+  (:method-combination gc-phase))                    ; boot-computed combination
 \end{lstlisting}
+
+These generics are the authored/reference protocols and boot closure roots.
+After linking, the runtime does not enter collection through the original open
+\code{plan-collect} GF.  A singleton entry invokes its EMFUN directly; otherwise
+the generic name now denotes a wired ordinary closed dispatcher.  The
+boot-to-collection boundary is that committed function definition, while the
+saved/wired GF remains boot provenance.
 
 \section{Phases}
 
-Collection proceeds through ordered phases via the \code{gc-phase} method
-combination: \code{prologue}, \code{mark}, \code{weak}, \code{reclaim},
-\code{compact}, \code{checkpoint}, \code{release}, \code{epilogue}. A plan
-defines the phases it uses. The combination assembles the most-specific
-method per phase, wrapped by any \code{:around}. \code{reclaim} dispatches
+Collection proceeds through ordered phases via the boot-computed
+\code{gc-phase} method combination: \code{prologue}, \code{mark},
+\code{weak}, \code{reclaim}, \code{compact}, \code{checkpoint},
+\code{release}, \code{epilogue}. A plan defines the phases it uses. The
+combination assembles the most-specific method per phase, wrapped by any
+\code{:around}.  \code{:checkpoint} is a qualifier in this same combination,
+not a method on a second phase generic.  MOP closure computes the admitted
+EMFUNs for the ordinary-collection and checkpoint cycle/entry values.  The
+frozen dispatcher selects those values directly, so no
+\code{*gc-phase-selection*} gating special is needed in the linked entries. \code{reclaim} dispatches
 to the space's policy, so the plan loop is policy-agnostic. \code{weak}
 judges weak referents between mark and reclaim (\Cref{chap:weak}).
 \code{checkpoint} is the persistence hook (\Cref{chap:persistence}).
 
 \begin{lstlisting}[caption={Phase example (Immix).}]
-(defmethod plan-collect-phase :prologue ((p immix-plan) k)
-  (vm-stop-mutators (plan-vm p)) (space-prepare (default-space p) (plan-vm p)))
-(defmethod plan-collect-phase :reclaim ((p immix-plan) k)
-  (space-reclaim (default-space p) (plan-vm p)))
-(defmethod plan-collect-phase :around ((p plan) k)
-  (let ((t0 (get-internal-run-time)))
+(defmethod gc-phase :prologue ((p immix-plan) k)
+  (vm-stop-mutators (plan-vm p))
+  (space-prepare (plan-get-space p :default) (plan-vm p) k))
+(defmethod gc-phase :reclaim ((p immix-plan) k)
+  (space-reclaim (plan-get-space p :default) (plan-vm p) k))
+(defmethod gc-phase :around ((p plan) k)
+  (let* ((vm (plan-vm p))
+         (t0 (vm-read-clock vm)))
     (call-next-method)
-    (record-gc-time (plan-stats p) (- (get-internal-run-time) t0))))
+    (record-gc-time (plan-stats p) (- (vm-read-clock vm) t0))))
 \end{lstlisting}
 
-\section{The minor/major decision is compiled}
+\section{The minor/major decision stays in the method}
 
-The minor-versus-major choice is part of the compiled \code{plan-collect}
-body, emitted by \code{compile-to-functions} (\Cref{chap:compilation}), so it
-holds before and after boot. It must not live in a phase wrapper that the
-compiled dispatch can bypass. The generational decision (minor count cap,
+The minor-versus-major choice remains ordinary method logic in the
+\code{plan-collect} EMFUN (\Cref{chap:compilation}), so the same decision runs
+before and after freeze. It must not live in a phase wrapper that the
+frozen definition can bypass. The generational decision (minor count cap,
 nursery occupancy, mature-dead ratio) is computed from counters and stratum
 popcounts. The mature-dead ratio is read from the block-live stratum
 (\code{s-fold popcount}), which exists without a mature sweep. The trigger
@@ -116,7 +166,7 @@ so a private collection cannot loop into itself.
 
 Each thread has a \code{mutator-context} holding its TLAB cursor/limit, its
 allocators, its barrier, and, for thread-local plans, its private space.
-Allocation is an inlined bump of the TLAB cursor; on exhaustion the slow path
-refills from the shared allocator (CAS on T0-with-CAS, lock otherwise). The tracer
+The target's installed ordinary allocation fast function bumps the TLAB cursor;
+on exhaustion its frozen slow path refills from the shared allocator (CAS on T0-with-CAS, lock otherwise). The tracer
 work queue is pre-sized and \emph{spills to immortal storage} on overflow rather
 than dropping references (\Cref{chap:collectors}).

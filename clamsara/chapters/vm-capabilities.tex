@@ -20,7 +20,7 @@ serviced by an MMU or by software bookkeeping is invisible to it.
 
 This single indirection is what lets a ring-0 collector run unchanged in the
 simulator. The simulator provides a \emph{software MMU} (\Cref{sec:software-mmu})
-that implements the same protocol the Mezzano backend implements with real
+that implements the same protocol a T2 raw-memory backend implements with real
 hardware.
 
 \section{Capability tiers}
@@ -46,10 +46,10 @@ fault handlers because its load barrier is in compiled code. \claimore{} needs
 \textbf{T2}: it services reads to relocating pages with a fault handler and
 remaps pages during compaction. The textbook collectors need only \textbf{T0}.
 
-A collector may also \emph{degrade}: a C4/ZGC-style plan can run at T0 by
-emitting a software load barrier instead of relying on protection, at higher
-per-load cost. The plan declares both paths; the compiler picks the best the VM
-offers (\Cref{chap:compilation}).
+A collector may also \emph{degrade}: a C4/ZGC-style plan can run at T0 through
+its ordinary software-load-barrier method instead of relying on protection, at
+higher per-load cost. The plan admits both component/VM tuples; boot selects and
+freezes the tuple supported by the VM (\Cref{chap:compilation}).
 
 \section{The virtual-memory protocol (T1)}
 
@@ -114,8 +114,9 @@ acceptable in a simulator):
 page, so a ZGC ``remapped view'' and a ``marked view'' of the same object are
 two virtual addresses translating to one cell. \code{vm-remap} repoints a virtual
 page at a freshly compacted physical page. \code{vm-install-fault-handler} sets
-\code{mmu-handler}. The collector code is byte-for-byte the same as on Mezzano;
-only the implementation behind the protocol differs.
+\code{mmu-handler}. The collector uses the same generic protocols and ordinary
+method definitions on every Common Lisp target; the target compiler supplies the
+method functions and the MOP freezer closes their admitted EMFUNs.
 
 \paragraph{Fidelity, not speed.} The software MMU trades throughput for
 faithfulness: it reproduces the \emph{observable semantics} of protection,
@@ -145,8 +146,9 @@ boundary (\Cref{chap:testing}).
    The coordinated action runs while all mutators are stopped."))
 \end{lstlisting}
 
-Mutators poll safepoint flags at allocation points and at backward branches; the
-compiler inserts these polls. On a safepoint request, each mutator runs to its
+Mutators poll safepoint flags at allocation points and backward branches.  The
+target Common Lisp compiler inserts calls to its designated poll function; the
+freeze linker installs the wired ordinary poll function for the plan. On a safepoint request, each mutator runs to its
 next poll and suspends. The VM ensures all are suspended before the coordinator
 proceeds, and issues a fence so prior mutator writes are visible. The coordinated
 action (a GC phase, a checkpoint fence, a publication flush) runs in this window;
@@ -189,7 +191,7 @@ it cheap.
 
 This is the seam between the VM object model and the collector's tracer. The
 tracer uses \code{vm-scan-roots} to seed its work queue. It then walks each
-object's children via \code{vm-scan-object-\allowbreak references}. The VM's object model
+object's children via \code{vm-scan-object\discretionary{-}{}{-}references}. The VM's object model
 (\Cref{chap:memory}) decides what counts as a reference slot; the collector
 never interprets object layout directly.
 
@@ -289,6 +291,7 @@ simulator's sanity checker asserts them at every phase and fence boundary.
 (defgeneric cas128 (vm place exp-lo exp-hi new-lo new-hi))
 (defgeneric atomic-incf (vm place delta))
 (defgeneric memory-fence (vm))
+(defgeneric vm-read-clock (vm)) ; raw monotonic, nonallocating
 ;; Only on coloured-pointer-mixin VMs:
 (defgeneric ref-colour       (vm reference))
 (defgeneric ref-set-colour   (vm reference colour))
@@ -301,19 +304,23 @@ On a coloured-pointer VM, \code{ref-strip} yields the bare address and the
 colour bits carry marking/relocation state; the simulator models colour as high
 bits of the word index, masked by \code{ref-strip}. On a VM without coloured
 pointers, a plan that wants colour must fall back to side strata
-(\Cref{chap:strata}) plus a software load barrier. Again, the plan declares both
-and the compiler chooses.
+(\Cref{chap:strata}) plus a software load barrier. Again, the plan declares both and MOP
+closure admits the matching component/VM tuples.
 
-\section{Mezzano backing}
+\section{Mezzano downstream backing}
 
-\begin{lstlisting}[caption={Mezzano VM binding.}]
+\begin{lstlisting}[caption={Downstream VM binding.}]
 (defclass mezzano-vm (vm-binding ring0-mixin has-cas128-mixin)
   ((raw-heap-base :initarg :raw-heap-base :reader mezzano-raw-heap-base)))
-(defmethod ref-u64 ((vm mezzano-vm) address)
-  (mezzano.internals::memref-unsigned-byte-64
-    (+ (mezzano-raw-heap-base vm) (* address 8))))
+;; REF-U64 and the other ordinary VM methods call the backend module's
+;; target raw-memory primitives; the target CL compiler compiles them once.
 \end{lstlisting}
 
-Mezzano provides T2 natively (page tables, fault handlers) and 128-bit CAS via
-\code{\%sys.int}. The same plan that was simulated against the software MMU boots
-here with the hardware implementations of \Cref{sec:software-mmu}'s protocol.
+Mezzano provides T2 natively (page tables and fault handlers) and 128-bit CAS.
+The same plan that was simulated against the software MMU boots here with target
+implementations of \Cref{sec:software-mmu}'s protocol.  A frozen-CLOS target
+profile additionally advertises sealed-class enforcement, wired/snapshot-stable
+placement, EMFUN construction, ordinary-function definition replacement, a raw
+allocation counter, and supervisor/interrupt entry support.
+These are target capabilities checked by compilation, not collector axes, and
+no private Mezzano symbol appears in the portable VM contract.

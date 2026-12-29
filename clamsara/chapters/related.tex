@@ -2,12 +2,31 @@
 \label{chap:related}
 
 \section{MMTk}
-MMTk \cite{mmtk} is the primary architectural influence: the decomposition into
-plans, spaces, allocators, barriers, and mutator contexts, the plan/space
-constraint separation, side metadata, and copy semantics. \clamsara{} adapts this
-to CLOS and the MOP, adds explicit design axes, and widens the target set to
-collectors MMTk does not ship as a unit (request-private, coloured-pointer
-concurrent compaction, a persistence-coupled hierarchical collector).
+
+MMTk \cite{mmtk} is the primary architectural influence.  The correspondences
+are direct: MMTk Plan to plan, Space/Policy to space plus axis policies,
+Allocator to allocator, \code{SideMetadataSpec} to stratum specification, SFT
+to SFT, \code{VMBinding} to VM binding, \code{PlanConstraints} to validated
+axis constraints, \code{MutatorContext} to mutator context,
+\code{PolicyTraceObject} to the tracing-policy protocol, and GCWork packets to
+the scheduler/work-packet layer.
+
+MMTk obtains much of its executable composition from Rust traits, generic types,
+and plan wiring; Rust/LLVM monomorphizes selected policy code.  \clamsara{}
+keeps its CLOS component dispatch.  Boot enumerates the closed component tuples,
+asks the MOP for their EMFUNs, and replaces GF definitions with ordinary frozen
+dispatchers.  The seven axes make the selectable coordinates explicit, while
+strata unify scalar and matrix metadata through one resource linker.  Multiple
+frozen plans may coexist in one image through the union of their admitted GF
+tuples.
+
+The trade is real.  MMTk is mature and obtains strong static and memory-safety
+checks from Rust.  \clamsara{} gains reflective, image-time composition and
+ordinary class/method authoring, but retains a bounded dispatch and must prove
+exhaustive tuples, transitive wired placement, safe ordinary callees, mutation
+freeze, and pre/post-freeze semantic agreement.  A plan class that copies policy
+algorithms instead of configuring components would lose this advantage and
+reproduce MMTk's architecture less safely.
 
 \section{Iso and thread-local collection}
 Iso \cite{iso2025} contributes request-private collection with opportunistic
@@ -41,10 +60,22 @@ direct memory-image, dirty-page/COW, log-structured checkpoint; it does not add
 an object serialization layer.
 
 \section{Foundations}
-Squeak \cite{squeak} for the simulate-then-deploy model; SICL \cite{sicl} for the
-thread-local sliding-nursery lineage, metacircular bootstrap, and headerless cons; Verna \cite{verna2018,verna2023} for
-portable method combinations; Shinmera \cite{shinmera-shaders} for compiling
-class hierarchies into target code; the GC Handbook \cite{Jones:2011:GCH:2025255}
-and the classic algorithms \cite{Blackburn:2008:IMMIX,Cheney:1970:NML,
-Ungar:1984:GENGC,Dijkstra:1976:ODP,Wilson:1992:UGC} for the textbook collectors;
-and the AMOP \cite{Kiczales:1991:AMP:574212} for the metaobject foundations.
+
+Squeak \cite{squeak} supplies the simulate-then-deploy model.  SICL
+\cite{sicl} supplies the metacircular, image-based perspective.  Clamsara needs
+only the target Common Lisp compiler's ordinary method functions plus MOP hooks
+for applicable methods, EMFUN construction, dependents, and GF definition
+replacement; Cleavir/HIR is not part of the v10 contract.
+
+Verna \cite{verna2018,verna2023} supplies reifiable and alternative method
+combination machinery.  It is relevant inside a MOP's EMFUN construction, not
+to method-body capture.  Shinmera \cite{shinmera-shaders} demonstrates CLOS
+composition of explicit target representations, but Clamsara's frozen artifact
+is the target MOP's already compiled EMFUN rather than a separately authored
+method representation.
+
+The GC Handbook \cite{Jones:2011:GCH:2025255} and the classic algorithms
+\cite{Blackburn:2008:IMMIX,Cheney:1970:NML,Ungar:1984:GENGC,
+Dijkstra:1976:ODP,Wilson:1992:UGC} supply the collector foundations.  AMOP
+\cite{Kiczales:1991:AMP:574212} supplies the metaobject protocols through which
+component classes, methods, dependents, and freeze/invalidation are exposed.

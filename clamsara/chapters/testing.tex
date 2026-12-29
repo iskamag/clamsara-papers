@@ -11,8 +11,7 @@ reclaim every mark bit is zero; the plan's declared publication invariant holds.
 object references a private one, for eager closure and trap Variant A.
 Read-guarded strategies require every public-to-private edge to be
 recorded in the published-roots set and intercepted by the read rule or a
-trapping stand-in.
-after reconciliation, a generic object-RC count equals object in-degree and a
+trapping stand-in. After reconciliation, a generic object-RC count equals object in-degree and a
 Claimore superblock count equals the number of incoming cross-superblock pointer
 slots. Before reconciliation Claimore may be high but never low. It also checks
 that every actual block/metablock edge is represented or explicitly unknown,
@@ -22,10 +21,59 @@ a nursery probe's recognised-dead set contains no live graph node, OVC clears
 the dirty-source rows it refreshes, and a write into Fine clears the Fine bit before
 exposure. A violation aborts
 the run with the offending addresses, which is how collector bugs are caught in
-development rather than as silent corruption. The suite also asserts
-the compilation boundary: after boot, no generic-function dispatch is reachable
-from \code{plan-collect} (a wrapped trace on the host; a static audit on the
-target).
+development rather than as silent corruption. The suite also asserts the compilation boundary over every collection entry,
+not only \code{plan-collect}; the proof obligations are detailed below.
+
+\section{MOP freeze and availability tests}
+\label{sec:compilation-tests}
+
+Every plan is executed before and after a disposable freeze: first through its
+ordinary open GFs, then after MOP-computed EMFUNs have been wired and the generic
+names replaced by ordinary closed dispatcher functions.  The same compiled
+method functions run in both arms.  The differential matrix covers every entry
+and admitted tuple, including phase and next-method order, multiple values,
+fused barriers, publication, weak/finalizer state, forwarding, checkpoint-only
+cycles, errors, and unwind cleanup.  A multi-plan test freezes the full cohort at
+once and exercises each plan through the union dispatcher; a late plan must fail.
+
+The closure suite independently recomputes applicable methods for every class/
+\code{eql} tuple and checks the recorded EMFUN.  It rejects an undeclared
+collection GF/helper, a missing tuple, a captured GF object which was neither
+eliminated nor retargeted to the ordinary dispatcher, an early-bound call site
+which bypasses the replacement definition, any changed-argument
+\code{call-next-method} whose replacement tuple changes the ordered next-method
+set, and any stock CLOS cache or miss path reachable after commit.
+
+The placement suite recursively walks from the saved GF objects, ordinary
+replacement functions, EMFUN code and closures, method/next-method state,
+component graph, tables, layouts, constants, and mutator insertion sites.  Every
+edge must occupy memory admitted for the entry.  It then forces a full GC and
+checks address/identity stability.
+
+The link suite compares the program against the backend's entry and mutator-site
+manifests. Every required site is filled once, every public (plan, name) key is
+unique or an identical explicit alias, and no stale site remains. It covers all
+three barrier triggers, including \code{barrier-note-alloc}. Missing and duplicate
+sites fail before publication.
+
+The transaction suite injects a failure after each reversible preparation step.
+It checks placement undo, original GF/function-definition identity, and every
+entry/insertion site.  An exclusive debug rollback must unpublish all sites
+before restoring open GFs; an attempted live rollback is rejected.
+
+The allocation suite measures raw bytes and cons counts from the first call---no
+warm-up---for direct EMFUN entries, ordinary replacement dispatch hits, fixed
+misses, every collection shape, SMP, supervisor-priority calls, and real
+interrupt calls.  Values and method order must match the pre-freeze GFs.  A
+Mezzano test using a hand-authored lookalike dispatcher does not satisfy this
+gate: the function must be returned by the target MOP's effective-method
+constructor and reached through an actually replaced generic definition.
+
+Adding a plan or mutating a class, method, component, layout, tuple, or function
+definition invalidates/recloses the cohort before commit and is rejected after
+it.  An unsupported MOP,
+placement, callable-safety, or VM backend signals \code{plan-incompatible}
+rather than leaving an open GF or interpreted fallback.
 
 \section{Experimental constants}
 

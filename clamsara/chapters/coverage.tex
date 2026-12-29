@@ -10,19 +10,26 @@ the whole document first.
 The index is printed in two parts.
 
 % ---- part one: execution, memory, strata, barriers ----
-\begin{center}\small
+\small
 \setlength{\tabcolsep}{3pt}
-\begin{tabular}{@{}>{\raggedright\arraybackslash}p{3.6cm}
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{3.6cm}
                     >{\raggedright\arraybackslash}p{2.0cm}
                     >{\raggedright\arraybackslash}p{4.6cm}
                     >{\raggedright\arraybackslash}p{3.8cm}@{}}
 \toprule
 Claim & Section & Pre/post & Sanity test \\
 \midrule
+\endfirsthead
+\toprule
+Claim & Section & Pre/post & Sanity test \\
+\midrule
+\endhead
+\bottomrule
+\endlastfoot
 Two run worlds partition boot from collection
   & \Cref{sec:worlds}
-  & no label spans both worlds
-  & every collection op is a plain function \\
+  & collection effects are closed at boot
+  & every collection op is declared in one protocol descriptor \\
 % ---- execution ----
 Safepoint stop boundary
   & \Cref{sec:safepoint}, \Cref{sec:roots}
@@ -88,19 +95,25 @@ Incremental-update marking for C4/ZGC, snapshot for LXR
   & marking rule matches collector lineage
   & no SATB write log in C4/ZGC plan \\
 \bottomrule
-\end{tabular}
-\end{center}
+\end{longtable}
 
 % ---- part two: locality, heap, weak, persistence, compilation ----
-\begin{center}\small
+\small
 \setlength{\tabcolsep}{3pt}
-\begin{tabular}{@{}>{\raggedright\arraybackslash}p{3.6cm}
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{3.6cm}
                     >{\raggedright\arraybackslash}p{2.0cm}
                     >{\raggedright\arraybackslash}p{4.6cm}
                     >{\raggedright\arraybackslash}p{3.8cm}@{}}
 \toprule
 Claim & Section & Pre/post & Sanity test \\
 \midrule
+\endfirsthead
+\toprule
+Claim & Section & Pre/post & Sanity test \\
+\midrule
+\endhead
+\bottomrule
+\endlastfoot
 % ---- locality ----
 Public, private, mature are three facts
   & \Cref{sec:visibility}
@@ -152,22 +165,65 @@ Checkpoint fence writes only modified state
   & \Cref{chap:persistence}
   & base image plus deltas; CoW marked
   & replay reconstructs live heap \\
+Persistence facts cross a sealed record ring
+  & \Cref{chap:persistence}
+  & collection only appends fixed preallocated records
+  & no subscriber dispatch runs inside any entry \\
 Torn segment truncates, never replays
   & \Cref{chap:persistence}
   & checksum detects the tear
   & recovery stops at first bad segment \\
 % ---- compilation ---
+Each collection operation has one method/function definition
+  & \Cref{sec:compilation-input}
+  & EMFUNs and ordinary dispatchers are derived
+  & protocol inventory has no duplicate body \\
 Compilation is two honest stages
   & \Cref{sec:two-stage}
-  & stage one resolves phases; stage two splices fragments
-  & no generic dispatch after stage two \\
-Boot and collection worlds meet only at the function table
+  & MOP closure before target freeze/link
+  & tuples, methods, and EMFUNs are complete \\
+All coexisting plans freeze as one cohort
+  & \Cref{sec:collection-program}, \Cref{sec:compilation-invalidation}
+  & each GF contains the union of admitted tuples
+  & every plan runs; a late plan is rejected \\
+Boot and collection meet at replaced definitions
   & \Cref{chap:compilation}, \Cref{chap:bootstrap}
-  & MOP gone from collection path
-  & static audit finds no dispatch \\
+  & named GFs now denote audited ordinary functions
+  & stale GF objects/early-bound calls are rejected \\
+Rollback never opens CLOS under collection
+  & \Cref{sec:compilation-backend}
+  & pre-publication undo or exclusive unpublish transition
+  & injected failure restores all sites atomically \\
+Actual MOP EMFUNs implement every admitted tuple
+  & \Cref{sec:effective-method-compilation}
+  & direct and replacement calls share one EMFUN
+  & values, method order, and failures agree \\
+Changed-argument next-method calls stay closed
+  & \Cref{sec:effective-method-compilation}
+  & ordered next-method set is invariant or boot rejects
+  & positive and negative tuple tests agree with CLOS \\
+The complete frozen graph is safely placed
+  & \Cref{sec:compilation-backend}
+  & GFs, functions, closures, methods, tables all admitted
+  & graph walk plus full-GC identity test \\
+Every required target site is linked
+  & \Cref{sec:compilation-backend}
+  & entry and mutator-site manifests are exhaustive
+  & missing, duplicate, and stale site tests fail \\
+No unsupported path silently falls back
+  & \Cref{sec:collection-effects}
+  & undeclared protocol/callable/backend makes boot fail
+  & \code{plan-incompatible} tests signal \\
+First and subsequent entries allocate zero Lisp-heap bytes
+  & \Cref{sec:compilation-completion}
+  & no warm-up; direct, hit, miss, and every entry included
+  & raw allocation counter is exactly zero \\
+Mezzano frozen CLOS is closed and nonallocating
+  & \Cref{sec:frozen-clos}
+  & actual boot EMFUN, replaced definition, wired state
+  & hit/miss, GC, SMP, and real IRQ tests allocate zero \\
 \bottomrule
-\end{tabular}
-\end{center}
+\end{longtable}
 
 The mark, map, and move scheduling heuristic and the mature relation
 deletion trigger are applied by experiment-driven policy, and none of the

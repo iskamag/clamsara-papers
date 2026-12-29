@@ -75,7 +75,7 @@ pages through the same interface.
 \begin{lstlisting}[caption={Persistence-aware allocation.}]
 (defclass persistent-allocator (bump-allocator)
   ((dirty-pages :initarg :dirty-pages :accessor allocator-dirty-pages)))
-(defmethod alloc ((a persistent-allocator) size &key)
+(defmethod alloc ((a persistent-allocator) size &key &allow-other-keys)
   (let ((addr (call-next-method)))
     (when addr
       (note-dirty-address-range (allocator-dirty-pages a) addr size))
@@ -88,7 +88,7 @@ A checkpoint is an extra plan phase (\Cref{chap:plans}). It composes
 with collection and reuses the safepoint machinery.
 
 \begin{lstlisting}[caption={Checkpoint phase.}]
-(defmethod plan-collect-phase :checkpoint ((plan persistent-plan) cycle-kind)
+(defmethod gc-phase :checkpoint ((plan persistent-plan) cycle-kind)
   (let* ((vm (plan-vm plan))
          (pages (collector-dirty-set plan)))   ; from the collector
     (mark-pages-cow vm pages)
@@ -98,16 +98,28 @@ with collection and reuses the safepoint machinery.
 
 \section{Event protocol}
 
-The same facts are exposed as events, so an external store can subscribe
-without the collector knowing about it.
+Persistence event production is a collection operation; subscriber dispatch is
+not.  Each event has a fixed record shape established at boot.  A collection
+entry appends that record to a preallocated immortal ring through a verified,
+nonallocating operation.  Ring overflow follows a declared handshake or
+preallocated failure path and never drops a persistence fact.
 
-\begin{lstlisting}[caption={Persistence events.}]
-(defgeneric gc-event-pre-collection   (plan vm))
-(defgeneric gc-event-post-collection  (plan vm))
-(defgeneric gc-event-object-forwarded (vm old new))
-(defgeneric gc-event-pages-released   (vm page-start count))
-(defgeneric gc-event-checkpoint       (plan vm dirty-pages))
+\begin{lstlisting}[caption={Persistence event split.}]
+;; collection world: closed, nonallocating record append
+(gc-record-event event-ring :object-forwarded old new)
+(gc-record-event event-ring :pages-released page-start count)
+(gc-record-event event-ring :checkpoint dirty-pages epoch)
+
+;; outside the collection window: ordinary open subscriber protocol
+(defgeneric gc-handle-event (subscriber event record))
 \end{lstlisting}
+
+The pre/post-collection, object-forwarded, pages-released, and checkpoint facts
+are event kinds, not open generic calls from the collection path.  External
+stores drain the sealed ring after the entry returns (or on a separately
+admitted asynchronous service entry).  The checkpoint phase's
+\code{plog-enqueue-frozen-pages} is this kind of bounded record publication; it
+does not construct a list or invoke a subscriber in the collection window.
 
 \section{Simulation}
 
