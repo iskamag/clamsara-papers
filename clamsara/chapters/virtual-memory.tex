@@ -1,0 +1,129 @@
+\chapter{Virtual Memory}
+\label{chap:virtual-memory}
+
+Runtimes that execute in ring~0 (such as Mezzano) have direct access to
+virtual memory operations. \clamsara{} models this as the
+\code{virtual-memory-mixin} feature, which the \code{ring0-mixin} inherits.
+
+\section{Virtual Memory Mixin}
+
+\begin{lstlisting}[caption={VM feature mixins.}]
+(defclass virtual-memory-mixin ()
+  ()
+  (:documentation "VM exposes virtual memory operations:
+   page protection, page fault handling, per-page write barriers."))
+
+(defclass ring0-mixin (virtual-memory-mixin)
+  ()
+  (:documentation "VM runs in ring 0. Inherits virtual-memory-mixin."))
+\end{lstlisting}
+
+\section{Virtual Memory Protocol}
+
+\begin{lstlisting}[caption={Virtual memory generics.}]
+(defgeneric vm-mprotect (vm page-index count protection)
+  (:documentation "Set memory protection for COUNT pages starting at
+   PAGE-INDEX. PROTECTION is :none, :read, :read-write, or :read-execute."))
+
+(defgeneric vm-page-fault-handler (vm fault-address)
+  (:documentation "Called when a page fault occurs at FAULT-ADDRESS.
+   Returns T if handled, NIL otherwise."))
+
+(defgeneric vm-page-dirty-p (vm page-index)
+  (:documentation "Return T if the page has been written since the last
+   call to vm-clear-page-dirty."))
+
+(defgeneric vm-clear-page-dirty (vm page-index)
+  (:documentation "Clear the dirty flag for PAGE-INDEX."))
+\end{lstlisting}
+
+\section{Per-Page Write Barriers}
+
+On VMs with \code{virtual-memory-mixin}, the write barrier can be implemented
+via page protection instead of (or in addition to) card tables:
+
+\begin{enumerate}
+  \item The GC write-protects mature pages using \code{vm-mprotect} with
+    \code{:read} protection.
+  \item When a mutator writes to a protected page, a page fault occurs.
+  \item The fault handler records the page as dirty and unprotects it
+    (\code{:read-write}).
+  \item During minor GC, dirty pages are scanned for inter-generation
+    pointers.
+\end{enumerate}
+
+This is how Mezzano implements its write barrier. The advantage over card
+tables is zero per-write overhead for mutators that do not write to mature
+objects. The cost is the page fault overhead when a write does occur to a
+protected page.
+
+\section{Per-Page Read Barriers}
+
+The same mechanism can implement read barriers for concurrent evacuation:
+
+\begin{enumerate}
+  \item The GC read-protects pages containing from-space objects using
+    \code{vm-mprotect} with \code{:none} protection.
+  \item When a mutator reads from a protected page, a page fault occurs.
+  \item The fault handler evacuates the object at the fault address (or
+    follows its forwarding pointer), updates the mutator's register/stack
+    to point to the new address, and unprotects the page.
+\end{enumerate}
+
+\section{Hardware Dirty Tracking}
+
+When \code{vm-page-dirty-p} and \code{vm-clear-page-dirty} are backed by
+hardware page table dirty bits (as in Mezzano via
+\code{+block-map-track-dirty+}), the write barrier \code{barrier-note-write}
+becomes a no-op. The plan's compiled barrier code checks the VM features at
+compile time and emits either the software card-marking path or the no-op.
+
+\section{Mezzano Integration}
+
+Mezzano's platform constraints for any GC running in supervisor mode:
+
+\begin{enumerate}
+  \item CLOS is unavailable in supervisor threads (including GC).
+  \item The collector uses pre-allocated structures only.
+  \item Atomics available: fixnum CAS and 128-bit CAS via \code{\%sys.int}
+    primitives.
+  \item Raw memory access via \code{\%sys.int} primitives.
+  \item Virtual memory operations: \code{mprotect}, page fault handling,
+    hardware dirty-bit tracking.
+  \item Semi-fixed heap size: allocated at boot, cannot grow during a session.
+\end{enumerate}
+
+The Mezzano VM binding declares these capabilities:
+
+\begin{lstlisting}[caption={Mezzano VM binding.}]
+(defclass mezzano-vm (vm-binding ring0-mixin has-cas-mixin)
+  ((raw-heap-base :initarg :raw-heap-base
+    :reader mezzano-raw-heap-base))
+  (:metaclass vm-metaclass))
+\end{lstlisting}
+
+Memory access uses raw physical memory:
+
+\begin{lstlisting}[caption={Mezzano memory access.}]
+(defmethod ref-u64 ((vm mezzano-vm) address)
+  (mezzano.internals::memref-unsigned-byte-64
+    (+ (mezzano-raw-heap-base vm) (* address 8))))
+\end{lstlisting}
+
+Root scanning includes all globally-reachable Lisp objects:
+
+\begin{lstlisting}[caption={Mezzano root scanning.}]
+(defmethod vm-scan-roots ((vm mezzano-vm) plan visitor-fn)
+  (funcall visitor-fn (object-address nil))
+  (funcall visitor-fn
+           (object-address (mezzano.internals::%unbound-value)))
+  (loop for thread = mezzano.supervisor::*all-threads*
+          then (mezzano.supervisor::thread-global-next thread)
+        while thread
+        do (mezzano.internals::scan-thread-stack thread visitor-fn)))
+\end{lstlisting}
+
+\section{Simulator Behavior}
+
+The simulator uses card-table barriers exclusively. The virtual memory mixin
+is a no-op on the simulator.

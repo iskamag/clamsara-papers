@@ -1,294 +1,113 @@
-\chapter{Collectors}
-\label{ch:collectors}
+\chapter{The Collectors}
+\label{chap:collectors}
 
-\section{Plan Base Class}
+This chapter describes the base collection algorithms and how they combine
+into generational plans.
 
-\begin{lstlisting}[caption={Plan class.}]
-(defclass plan ()
-  ((name          :initarg :name          :reader plan-name)
-   (vm            :initarg :vm            :reader plan-vm)
-   (spaces        :initarg :spaces        :accessor plan-spaces)
-   (constraints   :initarg :constraints   :reader plan-constraints)
-   (stats         :initarg :stats         :accessor plan-stats)
-   (page-resource :initarg :page-resource :accessor plan-page-resource)
-   (card-table    :initarg :card-table    :accessor plan-card-table)
-   (barrier       :initarg :barrier       :accessor plan-barrier)
-   (scheduler     :initarg :scheduler     :accessor plan-scheduler)
-   (function-table :initform (make-hash-table :test #'eq :size 64)
-                   :reader plan-function-table)
-   (default-space  :initform nil :accessor plan-default-space))
-  (:metaclass plan-metaclass))
-\end{lstlisting}
+\section{Base Algorithms}
 
-\subsection{Plan Constraints}
+\subsection{NoGC}
 
-\begin{lstlisting}[caption={Plan constraints.}]
-(defclass plan-constraints ()
-  ((moves-objects        :initarg :moves-objects        :reader plan-moves-objects-p)
-   (generational         :initarg :generational         :reader plan-generational-p)
-   (nursery-kind         :initarg :nursery-kind         :reader plan-nursery-kind)
-   (num-generations      :initarg :num-generations      :reader plan-num-generations)
-   (needs-log-bit        :initarg :needs-log-bit        :reader plan-needs-log-bit-p)
-   (barrier-type         :initarg :barrier-type         :reader plan-barrier-type)
-   (needs-forwarding     :initarg :needs-forwarding     :reader plan-needs-forwarding-p)
-   (max-non-los-alloc-bytes :initarg :max-non-los-alloc-bytes
-                          :reader plan-max-non-los-alloc-bytes)))
-\end{lstlisting}
+Allocates from a monotone space, never collects. \code{plan-collect} signals
+\code{heap-exhausted}. One \code{nogc-space} with a monotone bump allocator.
+No barrier.
 
-\subsection{Plan Protocol}
+\subsection{SemiSpace}
 
-\begin{lstlisting}[caption={Plan protocol.}]
-(defgeneric plan-collect (plan &key cycle-kind))
-(defgeneric plan-allocate (plan size space-designator))
-(defgeneric plan-get-space (plan designator))
-(defgeneric plan-handle-allocation-failure (plan size space-designator))
-\end{lstlisting}
+A Cheney-style copying collector~\cite{Cheney:1970:NML}. Two semispaces, each
+with a bump allocator and \code{copying-space-trait}, linked as mutual
+partners. No barrier.
 
-\subsection{Space Resolution}
+Collection: prepare to-space, trace roots evacuating from-space objects,
+Cheney-scan to-space from start to end, update forwarded roots, swap from/to
+roles, clear forwarding.
 
-The framework needs to map an object address to the space that contains it.
-This is used during tracing to dispatch to the correct space's trace function.
+\subsection{MarkSweep}
 
-\begin{lstlisting}[caption={Space resolution.}]
-(defgeneric vm-find-space-for-address (vm addr))
-\end{lstlisting}
+Non-moving mark-and-sweep~\cite{Wilson:1992:UGC}. One \code{:ms-heap} with a
+free-list allocator and \code{mark-sweep-space-trait}. No barrier.
 
-The VM binding implements this.
-A flat-heap VM might use a page-indexed array (SFT).
-A VM with non-contiguous address spaces might use range checks or a hash
-table.
-The framework calls \code{vm-find-space-for-address} during tracing and does
-not prescribe the implementation.
+Collection: trace from roots, set mark bits. Sweep all pages: unmarked ranges
+are coalesced onto the free list. Clear all mark bits.
 
-\section{NoGC}
+\subsection{Immix}
 
-\begin{lstlisting}[caption={NoGC plan.}]
-(defclass nogc-plan (plan) ())
+Mark-region collector with block and line
+granularity~\cite{Blackburn:2008:IMMIX}. One \code{:immix-heap} with an immix
+allocator and \code{immix-space-trait}. No barrier. Blocks are 32~KiB,
+lines are 128~bytes.
 
-(defmethod plan-collect-phase :prologue ((plan nogc-plan) cycle-kind)
-  (error 'heap-exhausted :plan plan :message "NoGC cannot collect"))
-
-(defmethod plan-allocate ((plan nogc-plan) size designator)
-  (let ((alloc (space-allocator (plan-get-space plan :default))))
-    (or (alloc alloc size)
-        (error 'heap-exhausted :plan plan))))
-\end{lstlisting}
-
-\section{SemiSpace}
-
-Two copy spaces as mutual partners.
-Cheney-style evacuation~\cite{cheney70}.
-
-\begin{lstlisting}[caption={SemiSpace collection.}]
-(defmethod plan-collect-phase :mark ((plan semispace-plan) cycle-kind)
-  (let ((vm (plan-vm plan)) (tracer nil))
-    (flet ((trace-fn (ref)
-             (let ((space (vm-find-space-for-address vm ref)))
-               (when (typep space 'collectable-space)
-                 (space-trace-object space vm ref tracer)))))
-      (setf tracer (make-tracer vm #'trace-fn))
-      (setf (tracer-trace-fn-enqueues-p tracer) t)
-      (vm-scan-roots vm plan
-        (lambda (root)
-          (when (and root (not (zerop root)))
-            (let ((result (funcall #'trace-fn root)))
-              (when result (tracer-enqueue tracer result))))))
-      (tracer-process-queue tracer))))
-
-(defmethod plan-collect-phase :release ((plan semispace-plan) cycle-kind)
-  (let ((vm (plan-vm plan)))
-    (space-release (plan-from-space plan) vm)
-    (vm-update-roots-forwarded vm)
-    (vm-clear-all-forwarding vm)
-    (vm-resume-mutators vm)))
-\end{lstlisting}
-
-\section{MarkSweep}
-
-\begin{lstlisting}[caption={MarkSweep collection.}]
-(defmethod plan-collect-phase :mark ((plan marksweep-plan) cycle-kind)
-  ;; Trace from roots, set mark bits.
-  ...)
-
-(defmethod plan-collect-phase :sweep ((plan marksweep-plan) cycle-kind)
-  (dolist (space (plan-spaces plan))
-    (when (typep space 'marksweep-space-trait)
-      (space-sweep space (plan-vm plan)))))
-
-(defmethod plan-collect-phase :release ((plan marksweep-plan) cycle-kind)
-  (vm-clear-all-mark-bits (plan-vm plan))
-  (vm-post-gc-cleanup (plan-vm plan))
-  (vm-resume-mutators (plan-vm plan)))
-\end{lstlisting}
-
-\section{Immix}
-
-The Immix collector~\cite{blackburn08} uses block-and-line granularity for
-mark-region collection.
-
-\begin{lstlisting}[caption={Immix collection.}]
-(defmethod plan-collect-phase :prologue ((plan immix-plan) cycle-kind)
-  (vm-stop-mutators (plan-vm plan))
-  (space-prepare (plan-get-space plan :default) (plan-vm plan)))
-
-(defmethod plan-collect-phase :mark ((plan immix-plan) cycle-kind)
-  ;; Trace from roots, mark lines.
-  ...)
-
-(defmethod plan-collect-phase :sweep ((plan immix-plan) cycle-kind)
-  (space-sweep (plan-get-space plan :default) (plan-vm plan)))
-
-(defmethod plan-collect-phase :release ((plan immix-plan) cycle-kind)
-  (vm-clear-all-mark-bits (plan-vm plan))
-  (vm-post-gc-cleanup (plan-vm plan))
-  (vm-resume-mutators (plan-vm plan)))
-\end{lstlisting}
+Collection: toggle line mark state, trace from roots marking occupied lines,
+sweep block descriptors. A block is recyclable if no line has the current mark
+state. With \code{trace-kind = :defrag}, surviving objects are opportunistically
+copied to consolidate live lines.
 
 \section{Generational Plans}
-\label{sec:generational}
 
-Generational collection~\cite{wilson92,jones11} exploits the observation that
-most objects die young.
+Generational plans combine a base mature-space algorithm with a nursery. Two
+nursery strategies exist: copying (the nursery is a dedicated semispace that
+evacuates survivors to the mature space) and sticky (nursery and mature objects
+coexist in one space, differentiated by the log bit).
 
-\subsection{Generational Trait}
+\begin{center}
+\begin{tabular}{@{}llllll@{}}
+\toprule
+Plan & Nursery & Mature Space & Spaces & Moves & Barrier \\
+\midrule
+GenCopy & copying & copying & 4 & yes & object \\
+GenMS & copying & mark-sweep & 3 & nursery only & object \\
+GenImmix & copying & immix & 3 & nursery + defrag & object \\
+StickyImmix & sticky & immix (shared) & 1 & defrag & object \\
+StickyMS & sticky & mark-sweep (shared) & 1 & no & object \\
+\bottomrule
+\end{tabular}
+\end{center}
 
-\begin{lstlisting}[caption={Generational trait.}]
-(defclass generational-plan-trait ()
-  ((survivor-threshold :initform 4 :accessor plan-survivor-threshold)
-   (minor-gc-count :initform 0 :accessor plan-minor-gc-count)
-   (major-gc-count :initform 0 :accessor plan-major-gc-count)
-   (last-major-gc-minor-count :initform 0)
-   (nursery :initarg :nursery :accessor plan-nursery)
-   (nursery-from :initform nil :accessor plan-nursery-from)
-   (nursery-to :initform nil :accessor plan-nursery-to)
-   (mature-from :initform nil :accessor plan-mature-from)
-   (mature-to :initform nil :accessor plan-mature-to)))
-\end{lstlisting}
+\subsection{GenCopy}
 
-\subsection{Decision Policy}
+Nursery evacuates to a copying mature space. Major GC is full SemiSpace
+applied to both nursery and mature pairs simultaneously.
 
-\begin{lstlisting}[caption={Minor/major decision.}]
-(defmethod should-minor-gc-p ((plan generational-plan-trait))
-  (and (not (plan-gc-requested plan))
-       (< (plan-minor-gc-count plan)
-          (+ (plan-last-major-gc-minor-count plan)
-             (plan-max-minor-gcs-before-major plan)))
-       (not (nursery-exhausted-p plan))
-       (not (mature-dead-ratio-exceeded-p plan))))
+\subsection{GenMS}
 
-(defmethod nursery-exhausted-p ((plan generational-plan-trait))
-  (let ((nursery (plan-nursery-from plan)))
-    (> (bump-allocator-occupancy (space-allocator nursery)) 3/4)))
-\end{lstlisting}
+Nursery evacuates to a mark-sweep mature space. Promoted objects are allocated
+into \code{:ms-mature}. Major GC sweeps the mature space and evacuates the
+nursery.
 
-Three conditions gate minor vs.\ major:
-\begin{enumerate}
-\item Minor count cap: after $N$ minor collections since the last major,
-  force major.
-\item Nursery exhaustion: if nursery occupancy exceeds 75\%, trigger major.
-\item Mature dead ratio (sticky only): when dead mature bytes exceed $2
-  \times$ live nursery bytes, trigger major.
-\end{enumerate}
+\subsection{GenImmix}
 
-\subsection{Promotion}
+Nursery evacuates to an Immix mature space. Promoted objects are allocated via
+the Immix allocator's line-allocation path. Major GC applies full Immix
+collection to the mature space and evacuates the nursery.
 
-\begin{lstlisting}[caption={Promotion.}]
-(defun should-promote-p (plan vm ref)
-  (>= (vm-object-age vm ref) (plan-survivor-threshold plan)))
+\subsection{StickyImmix}
 
-(defun gen-promote-object (plan vm src-addr space)
-  (let* ((alloc (space-allocator space))
-         (n-words (vm-object-total-words vm src-addr))
-         (dst (alloc alloc n-words)))
-    (vm-object-copy vm src-addr dst)
-    (setf (vm-object-generation vm dst) 1
-          (vm-object-age vm dst) 0)
-    dst))
-\end{lstlisting}
+Nursery and mature objects share one Immix space. \code{mixed-age = t}. Minor
+GC clears the log bit on surviving young objects (promotion in place). Major
+GC is full Immix: mark, sweep, optional defrag.
 
-\subsubsection{GenCopy}
+\subsection{StickyMS}
 
-Nursery: two copy spaces (1/8 heap). Mature: two copy spaces (1/4 heap).
-Object-barrier with card table.
-Minor GC: copy nursery survivors, promote aged objects to mature.
-Major GC: full SemiSpace on both nursery and mature pairs simultaneously.
+Nursery and mature objects share one mark-sweep space. \code{mixed-age = t}.
+Minor GC clears the log bit on surviving young objects; dead young objects are
+swept back to the free list. Major GC is full mark-sweep.
 
-\subsubsection{GenMS}
+\section{Summary Table}
 
-Nursery: two copy spaces. Mature: free-list allocator.
-Minor GC: copy nursery survivors, promote to MS mature space.
-Promoted objects are allocated into the mature space and marked as live.
-Major GC: full trace across all spaces, then MS sweep of the mature space.
-
-\subsubsection{GenImmix}
-
-Nursery: two copy spaces. Mature: Immix space with Immix allocator.
-Minor GC: copy nursery survivors, promote to Immix mature via line allocation.
-Promoted objects have their Immix lines marked.
-Major GC: full trace across all spaces, then Immix sweep of the mature space.
-
-\section{Sticky Generational Plans}
-
-Two sticky plans use a single mixed-age space with log-bit discrimination.
-
-\textbf{StickyImmix} uses a single Immix space with \code{mixed-age = t}.
-The log bit discriminates young from mature objects.
-During minor collection, young survivors have their log bit cleared
-(promotion in place) and age incremented.
-Dead young objects are reclaimed by \code{space-sweep-young}; dead mature
-objects survive and are deferred to major collection.
-
-\textbf{StickyMS} uses a single mark-sweep space with the same log-bit
-discrimination and nursery sweep semantics.
-Major collection is a full mark-sweep.
-
-Both plans track \code{live-young-bytes} and \code{dead-mature-bytes} during
-nursery sweep.
-A mature-dead-ratio heuristic triggers major collection when dead mature
-bytes exceed $2 \times$ live nursery bytes.
-
-\begin{lstlisting}[caption={Sticky nursery collection.}]
-(defun sticky-nursery-collect (plan)
-  (let ((vm (plan-vm plan))
-        (space (plan-get-space plan :default))
-        (barrier (plan-barrier plan)))
-    (vm-stop-mutators vm)
-    (setf (plan-live-young-bytes plan) 0)
-    ;; Trace: young survivors have log bit cleared (promote in place),
-    ;; age incremented. Mature objects just marked.
-    ;; ...
-    ;; Sweep: reclaim dead young objects only.
-    (space-sweep-young space vm)
-    (when barrier (barrier-clear-all barrier))
-    (vm-clear-all-mark-bits vm)
-    (incf (plan-minor-gc-count plan))
-    (vm-resume-mutators vm)))
-\end{lstlisting}
-
-\section{Allocation Failure Escalation}
-
-\begin{lstlisting}[caption={Generational escalation.}]
-(defmethod plan-handle-allocation-failure ((plan generational-plan-trait)
-                                           size space-designator)
-  (plan-request-gc plan)
-  (or (try-alloc)
-      (progn (plan-collect plan :cycle-kind :minor)
-             (or (try-alloc)
-                 (progn (plan-collect plan :cycle-kind :major)
-                        (or (try-alloc)
-                            (error 'heap-exhausted :plan plan)))))))
-\end{lstlisting}
-
-Sticky plans bypass \code{plan-collect} in escalation to avoid infinite
-nursery loops:
-
-\begin{lstlisting}[caption={Sticky escalation.}]
-(defmethod plan-handle-allocation-failure ((plan stickyimmix-plan) size space)
-  (plan-request-gc plan)
-  (or (try-alloc)
-      (progn (sticky-nursery-collect plan)
-             (or (try-alloc)
-                 (progn (sticky-major-collect plan)
-                        (or (try-alloc)
-                            (error 'heap-exhausted :plan plan)))))))
-\end{lstlisting}
+\begin{center}
+\begin{tabular}{@{}lllll@{}}
+\toprule
+Plan & Generational & Nursery & Mature & Barrier \\
+\midrule
+NoGC & no & --- & --- & none \\
+SemiSpace & no & --- & --- & none \\
+MarkSweep & no & --- & --- & none \\
+Immix & no & --- & --- & none \\
+GenCopy & yes & copying & copying & object \\
+GenMS & yes & copying & mark-sweep & object \\
+GenImmix & yes & copying & immix & object \\
+StickyImmix & yes & sticky & immix (shared) & object \\
+StickyMS & yes & sticky & mark-sweep (shared) & object \\
+\bottomrule
+\end{tabular}
+\end{center}

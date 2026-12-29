@@ -32,12 +32,7 @@
     ash,logior,logand,logandc2,logbitp,ldb,dpb,
     define-method-combination,
     the,values,multiple-value-bind,multiple-value-prog1,funcall,
-    with-slots,with-accessors,destructuring-bind,
-    define-plan,define-space,define-barrier,
-    plan-collect,space-trace-object,
-    barrier-note-write,barrier-note-read,
-    gc-phase,with-active-vm,with-active-plan,
-    boot-gc,compile-plan},
+    with-slots,with-accessors,destructuring-bind},
   sensitive=true,
   morecomment=[l]{;},
   morestring=[b]",
@@ -64,13 +59,11 @@
 
 \newcommand{\clamsara}{\textsc{Clamsara}}
 \newcommand{\code}[1]{\texttt{#1}}
-\newcommand{\metaclass}[1]{\code{#1}}
-\newcommand{\generic}[1]{\code{#1}}
 \newcommand{\package}[1]{\code{#1}}
 
 \title{\textbf{\clamsara{}}: A Composable, MOP-Based\\
 Garbage Collection Framework for Common Lisp\\
-\large (Version~4)}
+\large (Version~5)}
 \author{Iska Mag}
 \date{\today}
 
@@ -81,17 +74,22 @@ Garbage Collection Framework for Common Lisp\\
 \newpage
 
 \input{chapters/introduction}
-\input{chapters/architecture}
+\input{chapters/philosophy}
 \input{chapters/memory}
-\input{chapters/metadata}
+\input{chapters/vm}
 \input{chapters/spaces}
 \input{chapters/barriers}
+\input{chapters/plans}
 \input{chapters/mutator}
-\input{chapters/compilation}
+\input{chapters/compilable-framework}
 \input{chapters/collectors}
 \input{chapters/weak}
-\input{chapters/integration}
+\input{chapters/bootstrap}
+\input{chapters/virtual-memory}
+\input{chapters/snapshots}
+\input{chapters/testing}
 \input{chapters/extensibility}
+\input{chapters/related}
 \input{chapters/glossary}
 
 \bibliographystyle{alpha}

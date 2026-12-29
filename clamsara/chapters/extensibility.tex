@@ -1,15 +1,13 @@
 \chapter{Extensibility}
-\label{ch:extensibility}
+\label{chap:extensibility}
 
-The protocol (\cref{ch:spaces}, \cref{ch:barriers}) defines the standard
-interface.
-This chapter describes how to go beyond it.
+The protocol defines the standard interface. This chapter describes how to go
+beyond it.
 
 \section{Custom Spaces}
 
 A new space type is a class that inherits from \code{space} and contributes
-code fragments for \code{space-trace-object}, \code{space-prepare},
-\code{space-sweep}, and \code{space-release}.
+code fragments for the space protocol.
 
 \begin{lstlisting}[caption={A custom sliding space.}]
 (defclass sliding-space (collectable-space)
@@ -18,9 +16,8 @@ code fragments for \code{space-trace-object}, \code{space-prepare},
   (:metaclass space-metaclass))
 
 (defmethod space-trace-object ((space sliding-space) vm ref tracer
-                                &key cycle-kind trace-kind)
-  (declare (ignore cycle-kind trace-kind))
-  ;; Slide the object to the front of the region.
+                                &key cycle-kind trace-kind copy-semantics)
+  (declare (ignore cycle-kind trace-kind copy-semantics))
   (let ((dst (slide-allocate space (vm-object-total-words vm ref))))
     (vm-object-copy vm ref dst)
     (setf (vm-object-forwarding-pointer vm ref) dst)
@@ -31,15 +28,13 @@ code fragments for \code{space-trace-object}, \code{space-prepare},
   (slide-reset space))
 \end{lstlisting}
 
-The sliding space composes with other spaces via inheritance, just like the
-built-in space types.
-
 \section{Custom Barriers}
 
 A barrier is a class that implements \code{barrier-note-write} and optionally
-\code{barrier-note-read}.
+\code{barrier-note-read}. A barrier for hierarchical remembered sets might
+update block-level bitmaps:
 
-\begin{lstlisting}[caption={A hierarchical remembered-set barrier.}]
+\begin{lstlisting}[caption={Hierarchical remembered-set barrier.}]
 (defclass rs-barrier (barrier)
   ((block-bitmaps :initarg :block-bitmaps :accessor barrier-block-bitmaps)))
 
@@ -49,36 +44,19 @@ A barrier is a class that implements \code{barrier-note-write} and optionally
     (set-bit (barrier-block-bitmaps b) src-block dst-block)))
 \end{lstlisting}
 
-A barrier can serve multiple purposes simultaneously.
-A generational remembered-set barrier can also track dirty pages for
-persistence:
-
-\begin{lstlisting}[caption={Dual-purpose barrier.}]
-(defmethod barrier-note-write ((b persistence-barrier) source slot new-value)
-  (update-remembered-set b source new-value)
-  (mark-page-dirty b (page-for-address source)))
-\end{lstlisting}
+A dual-purpose barrier can track both generational references and dirty pages
+for persistence.
 
 \section{Custom Allocators}
 
-An allocator is a class that implements the \code{alloc} generic.
-
-\begin{lstlisting}[caption={A persistence-aware allocator.}]
-(defclass persistent-allocator (bump-allocator)
-  ((wal :initarg :wal :accessor allocator-wal)))
-
-(defmethod alloc ((a persistent-allocator) size &key)
-  (let ((addr (call-next-method)))
-    (when addr
-      (wal-log (allocator-wal a) addr size))
-    addr))
-\end{lstlisting}
+An allocator is a class that implements the \code{alloc} generic. A
+persistence-aware allocator might track allocation regions for checkpointing.
 
 \section{Custom Collection Lifecycle}
 
 The standard phases are \code{:prologue}, \code{:mark}, \code{:sweep},
-\code{:compact}, \code{:release}, \code{:epilogue}.
-A plan can add custom phases:
+\code{:compact}, \code{:release}, \code{:epilogue}. A plan can add custom
+phases:
 
 \begin{lstlisting}[caption={A checkpoint phase.}]
 (defmethod plan-collect-phase :checkpoint ((plan claimore-plan) cycle-kind)
@@ -86,44 +64,25 @@ A plan can add custom phases:
   (mark-pages-cow (plan-vm plan)))
 \end{lstlisting}
 
-Custom phases are registered with the metaclass, which inserts them into the
-phase ordering at the correct position.
-
 \section{Protocol Extension}
 
-A plan can define new generic functions that extend the protocol.
-These generics compose through the same metaclass machinery as the standard
-protocol.
-
-\begin{lstlisting}[caption={Protocol extension.}]
-(defgeneric plan-before-checkpoint (plan))
-(defgeneric plan-after-checkpoint (plan))
-
-(defmethod plan-before-checkpoint ((plan claimore-plan))
-  (plan-collect plan :cycle-kind :minor))
-
-(defmethod plan-after-checkpoint ((plan claimore-plan))
-  (vm-resume-world (plan-vm plan)))
-\end{lstlisting}
-
-The framework has no built-in concept of checkpoints.
-The plan defines the protocol, the metaclass composes it, and the plan's code
-calls it.
+A plan can define new generic functions that extend the protocol. These
+generics compose through the same metaclass machinery as the standard
+protocol. The framework has no built-in concept of checkpoints; the plan
+defines the protocol, the metaclass composes it, and the plan's code calls it.
 
 \section{Direct VM Access}
 
 When the framework's abstractions are insufficient, the plan calls VM
-primitives directly.
-This is expected for plans that co-design the GC with other runtime
-components (persistence, concurrency, hardware features).
+primitives directly. This is expected for plans that co-design the GC with
+other runtime components (persistence, concurrency, hardware features).
 
 \begin{lstlisting}[caption={Direct VM access.}]
 (defmethod plan-collect-phase :mark ((plan claimore-plan) cycle-kind)
-  ;; Use hardware dirty bits instead of a card table.
   (let ((dirty-pages (vm-dirty-pages (plan-vm plan))))
     (dolist (page dirty-pages)
       (scan-page-for-refs (plan-vm plan) page))))
 \end{lstlisting}
 
-The framework does not prevent this.
-It provides invariants and composition; the plan provides the algorithm.
+The framework provides invariants and composition; the plan provides the
+algorithm.

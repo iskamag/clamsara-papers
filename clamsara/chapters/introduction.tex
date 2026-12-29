@@ -1,104 +1,84 @@
 \chapter{Introduction}
-\label{ch:introduction}
+\label{chap:intro}
 
-\clamsara{} is a composable, MOP-based garbage collection framework for
-Common Lisp.
-It provides reusable building blocks (spaces, allocators, barriers, traits)
-that combine via the Common Lisp Object System to form complete collectors.
-A runtime integrates \clamsara{} by implementing a binding protocol; the
-framework provides the collection algorithms.
+The Memory Management Toolkit (MMTk)~\cite{mmtk} demonstrated that garbage
+collection algorithms can be decomposed into orthogonal, composable components:
+spaces, allocators, barriers, plans, and mutator contexts. Originally
+implemented for Jikes RVM and later ported to OpenJDK and Rust, MMTk provides
+a framework for mixing and matching collection strategies without rewriting
+boilerplate.
+
+Common Lisp presents unique opportunities and challenges for an MMTk-style
+framework. Self-hosting means a CL implementation may be its own host: the GC
+cannot allocate host \code{cons} cells, vectors, or hash tables while it is
+collecting. Image-based delivery means the object model and type system are
+part of the delivered image; the GC must be bootstrapped alongside the language
+itself~\cite{Kiczales:1991:AMP:574212}. Metacircular runtimes such as
+Mezzano~\cite{mezzano} and SICL~\cite{sicl} are written in the language they
+implement, and their GC must run inside the runtime it manages, creating tight
+constraints on what abstractions are available during collection.
+
+\clamsara{} addresses these challenges by treating the CLOS Metaobject Protocol
+(MOP) as a \emph{definition-time} abstraction. Metaclasses enforce structural
+invariants at class-finalization time. Custom method combinations express GC
+phase protocols. At boot time, the framework \emph{compiles} each plan
+component into plain Lisp functions, producing flat \code{lambda} expressions
+with direct function calls, no CLOS dispatch remaining in the hot path.
+
+\section{Motivation}
+
+Squeak~\cite{squeak} showed that a Smalltalk VM written entirely in Smalltalk
+enables rapid experimentation with VM internals, including the garbage
+collector. The GC runs in the same image as the application, so a developer can
+modify the collector, simulate its behavior, and validate correctness without
+leaving the development environment.
+
+\clamsara{} extends this model to Common Lisp. A developer composes a plan from
+existing spaces, barriers, and allocators, simulates it against synthetic heap
+snapshots, and iterates using a built-in sanity checker. At boot time the plan
+compiles into supervisor-safe code. The target may be Mezzano, SICL, a
+Smalltalk interpreter, or any runtime implementing the VM binding protocol.
 
 \section{Scope}
 
-The framework covers:
-\begin{itemize}
-\item A formal protocol between the collection framework and the host runtime
-  (the VM binding).
-\item A composition mechanism that assembles collection algorithms from
-  reusable components at class-finalization time.
-\item A metadata system with explicit lifecycle invariants.
-\item Nine concrete collector plans: NoGC, SemiSpace, MarkSweep, Immix,
-  GenCopy, GenMS, GenImmix, StickyImmix, StickyMS.
-\item Barrier protocols for generational and concurrent collection.
-\item Allocator abstractions: bump-pointer, free-list, Immix, large-object.
-\item Mutator context with TLAB (Thread-Local Allocation Buffer) support.
-\item A tracer with pre-allocated ring-buffer work queue.
-\item Weak reference and finalization processing.
-\end{itemize}
+\clamsara{} includes a metaclass hierarchy for GC components; nine collection
+plans from NoGC through StickyMS; support for both copying and sticky
+generational collection; a VM feature mixin system; a compilable framework
+architecture that generates plain functions at boot time via a
+\code{compile-to-functions} protocol~\cite{shinmera-shaders}; a portable memory
+and atomic abstraction layer; a simulator backend for testing; scaffolding for
+concurrent collection; an event protocol for snapshot integration; weak
+reference and finalization support; software and hardware write-barrier
+support; and a virtual memory protocol for runtimes with ring-0 access.
 
-\section{Goals}
+It does not include runtime concurrent GC, snapshot persistence (a separate
+library), compiler integration (GC maps, safepoint emission), or a
+thread-local collector.
 
-\begin{description}[style=nextline, leftmargin=3cm]
+\section{Heap Sizing Model}
 
-\item[G1: Composability.]
-Collectors are assembled from reusable parts.
-A copying nursery composes with a mark-sweep mature space to form a
-generational collector; a different combination yields an Immix collector.
-Adding a new space type or barrier does not require modifying existing code.
-
-\item[G2: Portability.]
-The framework is written in standard Common Lisp with no
-implementation-specific extensions.
-A runtime integrates \clamsara{} by implementing a binding protocol.
-The complete protocol comprises approximately forty generic functions covering
-object model, metadata, addresses, root scanning, thread control, collection
-lifecycle, heap statistics, atomic operations, and memory access.
-Most have sensible defaults; a minimal integration requires implementing
-approximately twenty-five.
-The framework provides everything else.
-
-\item[G3: Correctness by construction.]
-The metaclass system enforces structural invariants at class-finalization
-time.
-A generational plan cannot accidentally use a copying space with
-\code{mixed-age} set.
-A space that inherits \code{copying-space-trait} must provide a
-\code{partner-space} slot.
-These checks run once, when the class is defined.
-
-\item[G4: Extensibility.]
-The protocol is thin.
-Plans can access VM primitives directly, extend the collection lifecycle with
-custom phases, and define new barrier and allocator types.
-The framework enforces invariants; it does not constrain algorithmic design.
-
-\end{description}
-
-\section{Influence}
-
-\clamsara{} draws on two systems.
-MMTk~\cite{mmtk} provides the model of a portable, composable
-collection framework where the runtime implements a binding protocol and the
-framework provides the algorithms.
-Trial~\cite{hafner18} provides the technique: CLOS metaclasses compose code
-fragments at class-finalization time, producing compiled output without
-runtime dispatch overhead.
-
-The framework is designed for integration with runtimes such as Mezzano and
-SICL, where the collection algorithm must interoperate with the runtime's
-compiler, memory manager, and persistence layer.
+The heap is semi-fixed: its size is determined when the image is loaded and
+does not change during a session. Metadata (side metadata, page tables, card
+tables, forwarding tables) is allocated once during initialization and never
+resized. There is no dynamic heap growth. The GC must work within the fixed
+heap or signal \code{heap-exhausted}.
 
 \section{Supported Collectors}
 
 \begin{center}
 \begin{tabular}{llll}
 \toprule
-\textbf{Plan}       & \textbf{Algorithm}        & \textbf{Moving} & \textbf{Barrier} \\
+\textbf{Plan} & \textbf{Algorithm} & \textbf{Moving} & \textbf{Barrier} \\
 \midrule
-NoGC                & Monotone bump             & No              & None     \\
-SemiSpace           & Cheney copying            & Yes             & None     \\
-MarkSweep           & Mark-and-sweep            & No              & None     \\
-Immix               & Mark-region               & Defrag only     & None     \\
-GenCopy             & Generational copying      & Yes             & Card table \\
-GenMS               & Copying + MS              & Nursery only    & Card table \\
-GenImmix            & Copying + Immix           & Nursery + defrag& Card table \\
-StickyImmix         & Sticky Immix              & Defrag only     & Card table \\
-StickyMS            & Sticky MS                 & No              & Card table \\
+NoGC        & Monotone bump        & No              & None       \\
+SemiSpace   & Cheney copying       & Yes             & None       \\
+MarkSweep   & Mark-and-sweep       & No              & None       \\
+Immix       & Mark-region          & Defrag only     & None       \\
+GenCopy     & Generational copying & Yes             & Card table \\
+GenMS       & Copying + MS         & Nursery only    & Card table \\
+GenImmix    & Copying + Immix      & Nursery + defrag& Card table \\
+StickyImmix & Sticky Immix         & Defrag only     & Card table \\
+StickyMS    & Sticky MS            & No              & Card table \\
 \bottomrule
 \end{tabular}
 \end{center}
-
-Additional collector designs (sliding collectors, region-based collectors
-with hierarchical remembered sets, concurrent collectors with
-snapshot-at-the-beginning barriers) can be implemented as plans using the
-framework's extension points.

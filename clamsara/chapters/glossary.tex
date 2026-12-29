@@ -1,25 +1,23 @@
 \chapter{Glossary}
-\label{ch:glossary}
+\label{chap:glossary}
 
 \begin{description}[style=nextline, leftmargin=2.5cm]
 
 \item[Address]
-A fixnum representing a word index into the heap.
+A fixnum. The VM defines what address bits mean.
 
 \item[Age]
 A per-object counter (4 bits) incremented each time the object survives a
-nursery collection.
-Used for promotion decisions.
+nursery collection. Used for promotion decisions. Stored in side metadata.
 
 \item[Allocator]
-A class that implements \code{alloc}.
-Bump allocators advance a cursor; free-list allocators maintain segregated
-free lists; Immix allocators do bump-pointer allocation within block lines.
+A class that implements \code{alloc}. Bump allocators advance a cursor;
+free-list allocators maintain segregated free lists; Immix allocators do
+bump-pointer allocation within block lines.
 
 \item[Barrier]
-A class that implements \code{barrier-note-write} and optionally
-\code{barrier-note-read}.
-Called by the mutator after every reference write.
+A class that implements \code{barrier-note-write}. Called by the mutator after
+every reference write. Collector-internal writes bypass the barrier.
 
 \item[Block]
 In Immix, a contiguous region of memory (32\,KiB) divided into lines (128
@@ -30,16 +28,14 @@ The \code{boot-gc} function that compiles hot-path code fragments into the
 plan's function table.
 
 \item[Card table]
-An array of bytes, one per card (1\,KiB of heap per card).
-Used by the generational write barrier to track dirty regions.
-
-\item[Collector state]
-Per-collection-cycle state: the plan, the current phase, and forwarding
-information.
+An array of bytes, one per card (1\,KiB of heap per card). Used by the
+generational write barrier to track dirty regions.
 
 \item[Copy semantics]
-When copying an object, whether to do a deep copy (\code{:default}) or a
-shallow copy that does not enqueue the destination (\code{:shallow}).
+When copying an object, why it is being copied: \code{:default} (normal
+evacuation), \code{:promote-to-mature} (nursery to mature),
+\code{:mature} (within mature, defrag), \code{:shallow} (no transitive
+tracing).
 
 \item[Cycle kind]
 \code{:minor} (nursery only), \code{:major} (full heap), or \code{:full}
@@ -51,82 +47,66 @@ major collection.
 
 \item[Forwarding pointer]
 A pointer from a dead object's old location to its new location after
-copying.
-Resolved during root update after marking.
+copying. Stored in-object (tagged) or in a separate table.
 
 \item[Function table]
 A hash mapping symbolic names to compiled functions, maintained by each plan.
+Populated by \code{boot-gc}.
 
 \item[Generation]
-An integer (0 = nursery, 1 = mature) stored in metadata.
+An integer (0 = nursery, 1 = mature) managed by the plan, not the VM. For
+copying plans, derived from space membership. For sticky plans, stored in side
+metadata.
 
 \item[Log bit]
-A metadata bit set when an object is young (sticky plans) or when a
-reference to it is overwritten (SATB barrier).
+A metadata bit. For sticky plans: set on allocation (young), cleared on
+promotion (mature). For SATB: set on write.
 
 \item[Mark bit]
-The authoritative metadata bit indicating object reachability.
-Set during mark, cleared during sweep.
-
-\item[Mature dead ratio]
-The ratio of dead mature bytes to live young bytes, tracked by sticky
-generational plans.
+The authoritative metadata bit indicating object reachability. Stored in a
+sparse bitmap. Set during mark, cleared during sweep. ~0.8\% overhead.
 
 \item[Metaclass]
-A CLOS class that controls the behavior of other classes.
-\clamsara{} uses custom metaclasses to enforce structural invariants and
-compose code fragments.
+A CLOS class that controls the behavior of other classes. \clamsara{} uses
+custom metaclasses to enforce structural invariants and compose code fragments.
 
 \item[Mixed-age]
 A space constraint indicating that the space holds objects of multiple
 generations.
 
 \item[Moves-objects]
-A space constraint indicating that objects may be relocated during
-collection.
+A space constraint indicating that objects may be relocated during collection.
 
 \item[Nursery]
-The young generation: a small, frequently-collected region where most
-objects die young.
+The young generation: a small, frequently-collected region where most objects
+die young.
 
 \item[Object-start]
-A metadata bit indicating that this address is the first word of an object.
-Set once during allocation, never cleared.
-
-\item[Page resource]
-Manages page allocation from the heap.
+Per-card metadata recording the byte offset from the card start to the first
+object within that card.
 
 \item[Plan]
 A class that inherits from \code{plan} and composes spaces, barriers, and
 traits into a complete collector.
 
-\item[Plan constraints]
-A description of the plan's properties: generational, nursery kind, barrier
-type, moves-objects, etc.
-
 \item[Promotion]
-Moving an object from the nursery to the mature space when its age exceeds
-the survivor threshold.
-
-\item[Remembered set]
-A data structure tracking references from mature objects to nursery objects.
+Moving an object from the nursery to the mature space. For copying plans:
+allocation in mature space. For sticky plans: log bit cleared.
 
 \item[Root]
 An object reachable without tracing: global variables, thread stacks,
-registers.
+registers, the special stack.
 
 \item[Side metadata]
-Metadata stored in a separate array, one word per heap word.
+Metadata stored separately from the object payload. Layout is VM-defined.
 
 \item[Space]
 A contiguous region of the heap with a specific allocation strategy and
 collection behavior.
 
-\item[Space function table]
-A page-indexed array mapping addresses to spaces for O(1) lookup.
-
 \item[Sticky generational]
 A generational plan where nursery and mature objects share a single space.
+The log bit discriminates young from mature.
 
 \item[Survivor threshold]
 The number of nursery collections an object must survive before promotion.
@@ -145,8 +125,5 @@ Manages the work queue for transitive closure during GC tracing.
 \item[VM binding]
 The abstract class defining the interface between the framework and the
 runtime.
-
-\item[Work queue]
-A pre-allocated ring buffer of object addresses used by the tracer.
 
 \end{description}

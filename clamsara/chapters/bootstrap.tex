@@ -1,0 +1,94 @@
+\chapter{Bootstrapping Strategy}
+\label{chap:bootstrap}
+
+\clamsara{} follows a metacircular bootstrap model inspired by SICL~\cite{sicl},
+with phases that progressively move from host CLOS to target execution.
+
+\section{Phase 1: Host Definition and Simulation}
+
+Run on any conforming Common Lisp host (SBCL, CCL, ECL). Define all
+metaclasses, generic functions, methods, plan classes, space classes, and
+barrier classes. The code is ordinary CLOS. All generic functions are satiated;
+their discriminating functions are compiled via the MOP to plain lambdas by the
+host compiler.
+
+\begin{lstlisting}[caption={Host phase.}]
+(ql:quickload :clamsara)
+(ql:quickload :clamsara.vm.simulator)
+
+(let ((vm (make-instance 'simulator-vm :heap-size 65536))
+      (plan (make-plan :semispace vm 65536)))
+  (boot-gc plan)
+  (with-active-gc (vm plan)
+    (let ((x (plan-allocate plan 2 :default)))
+      (register-root (vm-root-set vm) x)
+      (plan-collect plan))))
+\end{lstlisting}
+
+\section{Phase 2: Simulator Development and Testing}
+
+Run the full test suite against the simulator VM. This is the primary
+development environment. The simulator uses host \code{simple-vector}s as the
+heap and metadata.
+
+\section{Phase 3: Boot Compilation}
+
+Call \code{boot-gc} on the plan. This triggers \code{compile-to-functions}
+across all plan components. The MOP is fully available during this phase:
+\code{compute-effective-method} runs on \code{gc-phase} method combinations;
+\code{class-of} inspects the plan's concrete class; \code{vm-has-feature-p}
+resolves VM feature mixins. The output is a function table of compiled
+\code{lambda}s.
+
+After this phase, the plan can collect on the host simulator without CLOS
+dispatch.
+
+\section{Phase 4: Bridge (Metacircular Loader)}
+
+The target runtime's loader creates bridge classes that represent target MOP
+classes. The GC framework runs on the host but dispatches on bridge classes.
+This validates that the metaclass hierarchy is compatible with the target
+runtime's eventual CLOS implementation.
+
+Both Mezzano and SICL use this pattern: the host compiler can reason about
+target classes without the target CLOS being available.
+
+\section{Phase 5: Target Memory Abstraction}
+
+Switch memory access from vector access to raw memory access. Page tables,
+metadata arrays, and immortal allocators are allocated in the target runtime's
+physical memory.
+
+For Mezzano: immortal \code{simple-vector}s become raw pages allocated by the
+runtime's physical page allocator. The function table remains a host-side hash
+table during the bridge, then becomes a target-side vector of function
+pointers.
+
+\section{Phase 6: Target CLOS}
+
+The target runtime's own CLOS is now running. Bridge classes become target
+classes. Since the GC's hot paths were already compiled to non-CLOS code in
+Phase~3, the transition is seamless; the function table is not affected.
+
+\section{Phase 7: Supervisor Mode Entry (Mezzano)}
+
+Mezzano's supervisor thread invokes GC through pre-compiled entry points. No
+CLOS dispatch occurs inside the supervisor. All GC operations use the compiled
+functions from the plan's function table:
+
+\begin{lstlisting}[caption={Supervisor entry.}]
+(defun gc-entry-point ()
+  "Supervisor-safe GC entry. No CLOS dispatch."
+  (let ((plan *active-plan*))
+    (funcall (gethash 'plan-collect
+                      (plan-function-table plan)))))
+\end{lstlisting}
+
+\section{Non-CL Targets}
+
+\clamsara{} can target non-CL runtimes by implementing the VM binding protocol
+in that runtime's language. For example, a Smalltalk interpreter would subclass
+\code{vm-binding} in Smalltalk, implementing the object model and memory access
+generics against the Smalltalk heap. The plan and space classes remain in
+Common Lisp (the development/simulation side); only the VM binding moves to the
+target language. Boot compilation still occurs on the CL host.

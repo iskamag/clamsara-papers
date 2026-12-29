@@ -1,17 +1,24 @@
-\chapter{Spaces and Allocators}
-\label{ch:spaces}
+\chapter{Spaces, Allocators, and Page Resources}
+\label{chap:spaces}
 
-\section{Space Base Class}
+\section{Space Classes}
+
+A space is a region of the heap with a specific allocation policy and
+collection behavior. Spaces are classes using \code{space-metaclass}. Each
+space has its own allocator; different spaces in the same plan may use
+different allocator types.
+
+\subsection{Space Base Class}
 
 \begin{lstlisting}[caption={Space class.}]
 (defclass space ()
-  ((name       :initarg :name       :reader space-name)
-   (kind       :initarg :kind       :reader space-kind)
-   (start-page :initarg :start-page :accessor space-start-page)
-   (page-count :initarg :page-count :accessor space-page-count)
-   (allocator  :initarg :allocator  :accessor space-allocator)
+  ((name :initarg :name :reader space-name :type keyword)
+   (kind :initarg :kind :reader space-kind :type keyword)
+   (start-page :initarg :start-page :reader space-start-page)
+   (page-count :initarg :page-count :reader space-page-count)
+   (allocator :initarg :allocator :accessor space-allocator)
    (page-resource :initarg :page-resource :reader space-page-resource)
-   (constraints   :initarg :constraints   :reader space-constraints))
+   (constraints :initarg :constraints :reader space-constraints))
   (:metaclass space-metaclass))
 \end{lstlisting}
 
@@ -19,51 +26,67 @@
 
 \begin{lstlisting}[caption={Space constraints.}]
 (defclass space-constraints ()
-  ((moves-objects   :initarg :moves-objects   :reader space-moves-objects-p)
-   (accepts-copies  :initarg :accepts-copies  :reader space-accepts-copies-p)
-   (mixed-age       :initarg :mixed-age       :reader space-mixed-age-p)
-   (immortal        :initarg :immortal        :reader space-immortal-p)))
+  ((moves-objects :initarg :moves-objects :reader space-moves-objects-p
+    :initform nil)
+   (accepts-copies :initarg :accepts-copies :reader space-accepts-copies-p
+    :initform nil)
+   (mixed-age :initarg :mixed-age :reader space-mixed-age-p
+    :initform nil)
+   (immortal :initarg :immortal :reader space-immortal-p
+    :initform nil)))
 \end{lstlisting}
+
+\subsection{Space Types}
+
+\begin{center}
+\begin{tabular}{@{}llllll@{}}
+\toprule
+Space Class & Traits & Allocator & Moves & Mixed-Age & Copies-In \\
+\midrule
+\code{copy-space} & copying & bump & yes & no & yes \\
+\code{mark-sweep-space} & mark-sweep & free-list & no & yes & yes \\
+\code{immix-space} & immix & immix & defrag & yes & yes \\
+\code{large-object-space} & LOS & LOS & no & yes & no \\
+\code{immortal-space} & (none) & bump (monotone) & no & no & no \\
+\code{cons-space} & cons & bump & yes & no & yes \\
+\code{nogc-space} & (none) & bump (monotone) & no & no & no \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Spaces with \code{moves-objects = t} cannot have \code{mixed-age = t}.
 
 \subsection{Space Protocol}
 
-\begin{lstlisting}[caption={Space protocol generics.}]
-(defgeneric space-contains-p (space addr))
+\begin{lstlisting}[caption={Space protocol.}]
+(defgeneric space-contains-p (space address))
 (defgeneric space-trace-object (space vm ref tracer
                                 &key cycle-kind trace-kind copy-semantics))
 (defgeneric space-prepare (space vm &key cycle-kind))
 (defgeneric space-release (space vm &key cycle-kind))
 (defgeneric space-sweep (space vm))
 (defgeneric space-sweep-young (space vm))
+(defgeneric space-allocate-pages (space count &key kind))
 \end{lstlisting}
 
-\code{space-trace-object} returns the (possibly forwarded) object address.
-\code{trace-kind} is \code{:fast} (no move), \code{:defrag} (allow move),
-or \code{:pin} (guarantee no move).
+\section{Copying-Space Trait}
 
-\section{Space Traits}
-
-Space traits are mixin classes that provide default implementations of the
-space protocol.
-
-\subsection{Copying-Space Trait}
-
-\begin{lstlisting}[caption={Copying space trait.}]
+\begin{lstlisting}[caption={Copying trait class.}]
 (defclass copying-space-trait (collectable-space)
-  ((from-space-p    :initform t   :accessor copying-from-space-p)
-   (partner-space   :initform nil :accessor copying-partner-space)))
+  ((partner-space :initarg :partner-space :accessor copying-partner-space)
+   (from-space-p :initform t :accessor copying-from-space-p)))
 \end{lstlisting}
 
-\subsubsection{Trace}
+\subsection{Trace}
 
-When the reference is in from-space and not already forwarded:
-allocate in to-space, copy the object, set the forwarding pointer, enqueue
-the destination for tracing.
-When already forwarded: return the forwarding address.
+When the reference is in from-space and not already forwarded: allocate in
+to-space, copy the object, set the forwarding pointer, enqueue the
+destination. When already forwarded: return the forwarding address.
 
 \begin{lstlisting}[caption={Copying trace.}]
 (defmethod space-trace-object ((space copying-space-trait) vm ref tracer
                                 &key cycle-kind trace-kind copy-semantics)
+  (declare (ignore cycle-kind trace-kind))
   (when (and (copying-from-space-p space)
              (vm-address-in-space-p vm ref space))
     (let ((to (copying-partner-space space)))
@@ -72,6 +95,8 @@ When already forwarded: return the forwarding address.
           (unless fwd
             (let ((dst (alloc (space-allocator to)
                               (vm-object-total-words vm ref))))
+              (when (null dst)
+                (error 'heap-exhausted :message "To-space exhausted"))
               (vm-object-copy vm ref dst)
               (setf (vm-object-forwarding-pointer vm ref) dst)))
           (let ((result (or (vm-object-forwarding-pointer vm ref) ref)))
@@ -81,278 +106,267 @@ When already forwarded: return the forwarding address.
             result))))))
 \end{lstlisting}
 
-\subsubsection{Prepare}
+\subsection{Prepare}
 
-Reset the to-space bump allocator.
+Reset the to-space bump allocator:
 
 \begin{lstlisting}[caption={Copying prepare.}]
 (defmethod space-prepare ((space copying-space-trait) vm &key cycle-kind)
+  (declare (ignore vm cycle-kind))
   (unless (copying-from-space-p space)
     (let ((alloc (space-allocator space)))
       (when (typep alloc 'bump-allocator)
-        (bump-allocator-reset alloc
-          :cursor (* (space-start-page space) +page-size-words+)
-          :limit (* (+ (space-start-page space) (space-page-count space))
-                    +page-size-words+))))))
+        (let* ((start (* (space-start-page space) +page-size-words+))
+               (end (* (+ (space-start-page space) (space-page-count space))
+                       +page-size-words+)))
+          (bump-allocator-reset alloc :cursor start :limit end))))))
 \end{lstlisting}
 
-\subsubsection{Release}
+\subsection{Release}
 
-Swap from/to roles.
+Swap from/to roles:
 
 \begin{lstlisting}[caption={Copying release.}]
 (defmethod space-release ((space copying-space-trait) vm &key cycle-kind)
+  (declare (ignore vm cycle-kind))
   (let ((partner (copying-partner-space space)))
     (when partner
       (rotatef (copying-from-space-p space)
                (copying-from-space-p partner)))))
 \end{lstlisting}
 
-\subsubsection{Sweep}
+\subsection{Sweep}
 
 No-op. Copying spaces do not sweep; they swap.
 
-\subsection{Mark-Sweep Space Trait}
-
-\begin{lstlisting}[caption={Mark-sweep space trait.}]
-(defclass marksweep-space-trait (collectable-space) ())
-\end{lstlisting}
-
-\subsubsection{Trace}
-
-Mark the object and enqueue it for transitive scanning.
+\section{Mark-Sweep Space Trait}
 
 \begin{lstlisting}[caption={Mark-sweep trace.}]
 (defmethod space-trace-object ((space marksweep-space-trait) vm ref tracer
                                 &key cycle-kind trace-kind copy-semantics)
+  (declare (ignore space cycle-kind trace-kind copy-semantics))
   (unless (vm-object-is-marked-p vm ref)
     (setf (vm-object-is-marked-p vm ref) t)
     (when tracer (tracer-enqueue tracer ref))
     ref))
 \end{lstlisting}
 
-\subsubsection{Sweep}
+\subsection{Sweep}
 
-Walk pages, rebuild free lists from unmarked regions.
+Walk pages, rebuild free lists from unmarked regions:
 
 \begin{lstlisting}[caption={Mark-sweep sweep.}]
 (defmethod space-sweep ((space marksweep-space-trait) vm)
-  (let ((start (space-start-page space))
-        (n (space-page-count space))
-        (alloc (space-allocator space)))
+  (let* ((start (space-start-page space))
+         (n (space-page-count space))
+         (alloc (space-allocator space)))
     (free-list-allocator-clear alloc)
     (loop for page from start below (+ start n)
           do (let ((addr (* page +page-size-words+))
                    (end (+ (* page +page-size-words+) +page-size-words+)))
                (loop while (< addr end)
-                     do (if (and (object-start-p addr)
-                                 (object-marked-p addr))
-                            (incf addr (object-total-words addr))
-                            ;; Free region
+                     do (if (and (vm-object-start-p vm (make-address addr))
+                                 (vm-object-is-marked-p vm (make-address addr)))
+                            (incf addr (vm-object-total-words vm (make-address addr)))
                             (let ((free-start addr) (free-size 0))
                               (loop while (and (< addr end)
-                                               (not (and (object-start-p addr)
-                                                         (object-marked-p addr))))
+                                               (not (and (vm-object-start-p
+                                                           vm (make-address addr))
+                                                         (vm-object-is-marked-p
+                                                           vm (make-address addr)))))
                                     do (incf addr) (incf free-size))
                               (when (>= free-size 4)
-                                (free alloc free-start free-size)))))))))
+                                (free alloc (make-address free-start)
+                                      free-size)))))))))
 \end{lstlisting}
 
-\subsubsection{Sweep-Young}
+\subsection{Sweep-Young}
 
-Reclaims only dead young objects.
-Mature dead objects survive and are deferred to major GC.
+Reclaims only dead young objects. Mature dead objects survive and are deferred
+to major GC. The log bit discriminates young from mature.
 
-\begin{lstlisting}[caption={Mark-sweep sweep-young.}]
-(defmethod space-sweep-young ((space marksweep-space-trait) vm)
-  ;; Walk pages. For each object:
-  ;;   - Marked: live, skip.
-  ;;   - Unmarked + logged (young): reclaim.
-  ;;   - Unmarked + not logged (mature dead): skip, count for metrics.
-  ...)
-\end{lstlisting}
+\section{Immix Space Trait}
 
-\subsection{Immix Space Trait}
-
-\begin{lstlisting}[caption={Immix space trait.}]
-(defclass immix-space-trait (collectable-space) ())
-\end{lstlisting}
-
-Immix uses block-and-line granularity.
-Blocks are \code{+page-size-words+} (4096) words.
-Lines are \code{+card-size-words+} (128) words.
-Each block has a line-mark array (one byte per line) with a toggling mark
-state (1 or 2).
-
-\subsubsection{Trace}
-
-Mark the object, optionally defragment, mark lines, enqueue.
+Block-and-line granularity mark-region collection. Blocks are 32~KiB, lines
+are 128~bytes. Each block has a line-mark array (one byte per line) with a
+toggling mark state (1 or 2).
 
 \begin{lstlisting}[caption={Immix trace.}]
 (defmethod space-trace-object ((space immix-space-trait) vm ref tracer
                                 &key cycle-kind trace-kind copy-semantics)
+  (declare (ignore cycle-kind copy-semantics))
   (unless (vm-object-is-marked-p vm ref)
     (setf (vm-object-is-marked-p vm ref) t)
     (when (eq trace-kind :defrag)
-      ;; Copy to compact block.
       (let ((dst (alloc (space-allocator space)
                         (vm-object-total-words vm ref))))
         (when dst
           (vm-object-copy vm ref dst)
           (setf (vm-object-forwarding-pointer vm ref) dst)
           (setf ref dst))))
-    (immix-mark-object-lines vm space ref
-                             (immix-space-line-mark-state space))
+    (immix-mark-object-lines vm space ref (immix-space-line-mark-state space))
     (when tracer (tracer-enqueue tracer ref))
     ref))
 \end{lstlisting}
 
-\subsubsection{Prepare}
+\begin{lstlisting}[caption={Immix prepare: toggle line mark state.}]
+(defmethod space-prepare ((space immix-space-trait) vm &key cycle-kind)
+  (declare (ignore vm cycle-kind))
+  (let ((old (immix-space-line-mark-state space)))
+    (setf (immix-space-line-mark-state space) (if (= old 1) 2 1))))
+\end{lstlisting}
 
-Toggle the line mark state (1 to 2 or 2 to 1).
+\begin{lstlisting}[caption={Immix sweep: recycle dead blocks.}]
+(defmethod space-sweep ((space immix-space-trait) vm)
+  (declare (ignore vm))
+  (let ((mark-state (immix-space-line-mark-state space)))
+    (maphash (lambda (page block)
+               (declare (ignore page))
+               (let ((has-live nil))
+                 (loop for line below +immix-lines-per-block+
+                       when (= (aref (immix-block-line-marks block) line)
+                               mark-state)
+                         do (setf has-live t))
+                 (unless has-live
+                   (setf (immix-block-recycled-p block) t
+                         (immix-block-live-lines block) 0)
+                   (push (cons page block)
+                         (immix-space-recycled-blocks space)))))
+             (immix-space-blocks space))))
+\end{lstlisting}
 
-\subsubsection{Sweep}
+\section{Cons-Space Trait}
 
-Recycle blocks with no live lines.
-Blocks with some live lines are added to the recycled list for bump-pointer
-allocation within surviving lines.
+Headerless cons cells. Tracing reads CAR and CDR directly and enqueues them.
+Sweep is a no-op.
 
-\subsection{Cons-Space Trait}
+\section{Large-Object Space Trait}
 
-The cons-space trait handles headerless cons cells.
-In the simulator, cons cells have no header word; they occupy exactly two
-words (CAR and CDR).
-Tracing reads CAR and CDR directly and enqueues them for transitive closure.
-Sweep is a no-op: cons cells have no mark bits and are reachable if any
-reference points to them.
+Treadmill-style collector for large objects. Sweep iterates LOS entries, frees
+unmarked objects' pages.
 
-\subsection{Large-Object Space Trait}
-
-The large-object space trait provides a treadmill-style collector for objects
-that exceed \code{max-non-los-alloc-bytes} (typically 8\,KiB).
-Each large object occupies whole pages; the large-object allocator tracks
-entries as a flat \code{(addr size addr size ...)} array.
-Sweep iterates the entries array, checks mark bits, and frees pages for
-unmarked objects.
-
-\section{Concrete Spaces}
-
-\begin{center}
-\begin{tabular}{lll}
-\toprule
-\textbf{Class} & \textbf{Traits} & \textbf{Allocator} \\
-\midrule
-\code{copy-space}          & Copying           & Bump \\
-\code{mark-sweep-space}    & Mark-sweep        & Free-list \\
-\code{immix-space}         & Immix             & Immix \\
-\code{cons-space}          & Cons              & Bump \\
-\code{large-object-space}  & Large-object      & Large-object \\
-\code{nogc-space}          & (none)            & Bump (monotone) \\
-\bottomrule
-\end{tabular}
-\end{center}
-
-\section{Allocators}
+\section{Allocator Classes}
 
 \subsection{Bump Allocator}
 
 \begin{lstlisting}[caption={Bump allocator.}]
 (defclass bump-allocator ()
-  ((cursor    :initform 0 :accessor allocator-cursor)
-   (limit     :initform 0 :accessor allocator-limit)
-   (space     :initarg :space :reader allocator-space)
-   (page-resource :initarg :page-resource :reader allocator-page-resource)
-   (alignment :initarg :alignment :initform 1 :accessor allocator-alignment)))
+  ((cursor :accessor allocator-cursor :type fixnum)
+   (limit :accessor allocator-limit :type fixnum)
+   (space :initarg :space :reader allocator-space)
+   (page-resource :initarg :page-resource :reader allocator-page-resource))
+  (:metaclass allocator-metaclass))
 \end{lstlisting}
-
-Fast path: check \code{cursor + size <= limit}; if true, return cursor and
-advance.
-Slow path: acquire a new page from the page resource, reset cursor and limit.
 
 \begin{lstlisting}[caption={Bump allocation.}]
 (defmethod alloc ((a bump-allocator) size &key)
-  (let* ((align (allocator-alignment a))
-         (cursor (allocator-cursor a))
-         (aligned (if (= align 1) cursor (* (ceiling cursor align) align)))
-         (new-cursor (+ aligned size)))
+  (let* ((cursor (allocator-cursor a))
+         (new-cursor (+ cursor size)))
     (when (> new-cursor (allocator-limit a))
       (unless (bump-allocator-acquire-page a size)
         (return-from alloc nil))
       (setf cursor (allocator-cursor a)
-            aligned cursor
             new-cursor (+ cursor size)))
     (setf (allocator-cursor a) new-cursor)
-    (make-address aligned))))
+    (make-address cursor)))
 \end{lstlisting}
 
 \subsection{Free-List Allocator}
 
-Power-of-2 segregated free lists with best-fit allocation.
-64 bins: bin $N$ holds free chunks of size $2^N$ words.
+Power-of-2 segregated free lists with best-fit allocation. 64 bins. Chunk
+descriptors stored in a pre-allocated immortal array.
 
-\begin{lstlisting}[caption={Free-list allocator.}]
-(defclass free-list-allocator ()
-  ((bins :initform (make-array 64 :initial-element nil))
-   (page-resource :initarg :page-resource)
-   (space :initarg :space)))
+\begin{lstlisting}[caption={Free-list allocation.}]
+(defmethod alloc ((a free-list-allocator) size &key)
+  (let ((bin-idx (bin-index-for-size size)))
+    (loop for bin from bin-idx below 64
+          for candidates = (aref (allocator-bins a) bin)
+          when candidates do
+            (let ((found (find-chunk-in-bin candidates size)))
+              (when found
+                (let ((addr (chunk-start found))
+                      (chunk-words (chunk-size found)))
+                  (remove-chunk-from-bin a bin found)
+                  (let ((excess (- chunk-words size)))
+                    (when (>= excess 1)
+                      (add-chunk-to-bin a
+                        (make-free-list-chunk :start (+ addr size)
+                                              :size excess))))
+                  (return-from alloc (make-address addr))))))
+    ;; No free chunk: acquire new page
+    (let ((page-idx (page-resource-get (allocator-page-resource a) 1)))
+      (when page-idx
+        (add-chunk-to-bin a
+          (make-free-list-chunk :start (* page-idx +page-size-words+)
+                                :size +page-size-words+))
+        (alloc a size)))))
 \end{lstlisting}
 
-Allocation: find the smallest bin that fits, scan for a chunk, split if
-excess $\geq$ 4 words.
-Free: insert chunk, coalesce with adjacent if possible.
-The free-list chunk struct stores start and size as two fixnums in a
-pre-allocated array (no host cons cells during GC).
+\begin{lstlisting}[caption={Free-list free with coalescing.}]
+(defmethod free ((a free-list-allocator) addr size &key)
+  (let* ((start (address-index addr))
+         (chunk (make-free-list-chunk :start start :size size)))
+    ;; Coalesce with preceding chunk
+    (when (> start 0)
+      (let ((prev (find-chunk-ending-at a start)))
+        (when prev
+          (remove-chunk-from-bin a (bin-index-for-size (chunk-size prev)) prev)
+          (setf (free-list-chunk-start chunk) (chunk-start prev)
+                (free-list-chunk-size chunk) (+ (chunk-size prev) size)
+                start (chunk-start prev)))))
+    ;; Coalesce with following chunk
+    (let ((following (find-chunk-by-address a
+                      (+ start (free-list-chunk-size chunk)))))
+      (when following
+        (remove-chunk-from-bin a (bin-index-for-size (chunk-size following))
+                               following)
+        (incf (free-list-chunk-size chunk) (chunk-size following))))
+    (add-chunk-to-bin a chunk)))
+\end{lstlisting}
 
 \subsection{Immix Allocator}
 
-Bump-pointer within blocks.
-Acquires new blocks from the recycled list or from the page resource.
+Bump-pointer within blocks. Acquires new blocks from the recycled list or
+from the page resource.
 
-\begin{lstlisting}[caption={Immix allocator.}]
-(defclass immix-allocator ()
-  ((space :initarg :space :reader allocator-space)
-   (page-resource :initarg :page-resource :reader allocator-page-resource)))
+\begin{lstlisting}[caption={Immix allocation.}]
+(defmethod alloc ((a immix-allocator) size &key)
+  (when (> size +immix-block-size-words+)
+    (return-from alloc nil))
+  (let ((space (allocator-space a)))
+    (immix-space-ensure-block space (allocator-page-resource a))
+    (let ((block (immix-space-current-block space)))
+      (unless block (return-from alloc nil))
+      (let ((cursor (immix-block-cursor block))
+            (new-cursor (+ (immix-block-cursor block) size)))
+        (when (> new-cursor (immix-block-limit block))
+          (setf (immix-space-current-block space) nil)
+          (immix-space-ensure-block space (allocator-page-resource a))
+          (setf block (immix-space-current-block space))
+          (unless block (return-from alloc nil))
+          (setf cursor (immix-block-cursor block)
+                new-cursor (+ cursor size)))
+        (setf (immix-block-cursor block) new-cursor)
+        (make-address cursor)))))
 \end{lstlisting}
-
-Allocation: find free line in current block by scanning the line-mark table.
-If none, try a recycled block.
-If none, acquire a new page.
 
 \subsection{Large-Object Allocator}
 
-Multi-page allocation.
-Entries stored as a flat \code{(addr size addr size ...)} array.
-Grows by 2x when full.
-Lookup by linear scan (or binary search for large entry counts).
+Multi-page allocation. Entries stored as a flat \code{(addr size addr size
+...)} array. Grows by 2x when full.
 
-\begin{lstlisting}[caption={Large-object allocator.}]
-(defclass large-object-allocator ()
-  ((entries :initform (make-array 256 :element-type 'fixnum
-                                      :initial-element 0))
-   (entry-count :initform 0)
-   (page-resource :initarg :page-resource)
-   (space :initarg :space)))
+\section{Page Resources}
+
+\begin{lstlisting}[caption={Page resource protocol.}]
+(defgeneric page-resource-get (pr n-pages &key space kind))
+(defgeneric page-resource-release (pr start-page n-pages))
 \end{lstlisting}
 
-The immortal allocator is a bump-pointer allocator for never-collected space.
-It is used for GC-internal bookkeeping structures (work queues, page tables,
-free-list arrays).
-When the immortal region is exhausted, it acquires new pages from the page
-resource.
-Immortal space is never swept or compacted.
+Three page resource types: \code{page-resource} (bitmap-based, linear scan),
+\code{monotone-pr} (bump-pointer, no release), \code{free-list-pr}
+(releasable with coalescing).
 
-\section{Space Metaclass Validation}
+\section{Immortal Space}
 
-At class-finalization time, the space metaclass checks:
-
-\begin{enumerate}
-\item Copying spaces must provide a \code{partner-space} slot.
-\item Immix spaces must use an \code{immix-allocator}.
-\item Mark-sweep spaces must use a \code{free-list-allocator}.
-\item If \code{moves-objects = t}, then \code{mixed-age = nil}.
-\item If \code{mixed-age = t}, the VM binding must support
-  \code{vm-object-generation}.
-\end{enumerate}
-
-These checks run once, when the class is defined.
-They prevent invalid space configurations at compile time.
+The immortal space holds GC-internal bookkeeping structures. Every plan has at
+least one immortal space. The immortal allocator is a monotone bump allocator.

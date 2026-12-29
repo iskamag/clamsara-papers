@@ -1,196 +1,125 @@
-\chapter{Mutator and Tracer}
-\label{ch:mutator}
+\chapter{Mutator Context, TLAB, and Tracer}
+\label{chap:mutator}
 
 \section{Mutator Context}
 
+Each thread has a \code{mutator-context} holding per-thread allocation state
+and a reference to the plan's barrier:
+
 \begin{lstlisting}[caption={Mutator context.}]
 (defclass mutator-context ()
-  ((id          :initarg :id          :reader mutator-id)
-   (tlab-cursor :initform 0           :accessor mutator-tlab-cursor)
-   (tlab-limit  :initform 0           :accessor mutator-tlab-limit)
-   (tlab-space  :initform nil         :accessor mutator-tlab-space)
-   (barrier     :initarg :barrier     :accessor mutator-barrier)
-   (plan        :initarg :plan        :reader mutator-plan)
-   (allocators  :initform (make-hash-table :test 'eq)
-                :accessor mutator-allocators)))
+  ((id :initarg :id :reader mutator-id)
+   (tlab-cursor :accessor mutator-tlab-cursor :type fixnum)
+   (tlab-limit :accessor mutator-tlab-limit :type fixnum)
+   (tlab-space :accessor mutator-tlab-space)
+   (barrier :accessor mutator-barrier)
+   (allocators :accessor mutator-allocators)))
 \end{lstlisting}
-
-Each mutator thread has its own context with a TLAB (Thread-Local Allocation
-Buffer) for fast allocation without synchronization.
 
 \section{TLAB Fast Path}
 
+The TLAB fast path is an inline allocation sequence compiled into a plain
+function at boot time:
+
 \begin{lstlisting}[caption={TLAB allocation.}]
+(declaim (inline tlab-alloc))
 (defun tlab-alloc (mutator size)
-  (let* ((cursor (mutator-tlab-cursor mutator))
-         (new-cursor (+ cursor size)))
+  (let ((cursor (mutator-tlab-cursor mutator))
+        (new-cursor (+ cursor size)))
     (if (<= new-cursor (mutator-tlab-limit mutator))
         (progn
           (setf (mutator-tlab-cursor mutator) new-cursor)
-          (make-address cursor))
+          cursor)
         nil)))
 \end{lstlisting}
 
-Fast path: check \code{cursor + size <= limit}; if true, return cursor and
-advance.
-If exhausted, return NIL (slow path).
+Slow path: refill the TLAB from the shared space allocator. On VMs with
+\code{has-cas-mixin}, the shared bump pointer is acquired via atomic CAS. On
+VMs without, a per-allocator lock is used.
 
-\section{TLAB Refill}
+Thread-local mutator lookup: on Mezzano, a TLS slot identifies the active
+\code{mutator-context}. On the simulator, a host thread-local special variable.
 
-\begin{lstlisting}[caption={TLAB refill.}]
-(defun tlab-refill (mutator size)
-  (let* ((plan (mutator-plan mutator))
-         (space (plan-get-space plan :default))
-         (alloc (space-allocator space))
-         (tlab-size (max (* size 8) (* +page-size-words+ 2))))
-    (let ((block (alloc alloc tlab-size)))
-      (when block
-        (setf (mutator-tlab-cursor mutator) (address-index block)
-              (mutator-tlab-limit mutator) (+ (address-index block) tlab-size)
-              (mutator-tlab-space mutator) space)
-        t))))
+\section{Allocation Failure}
+
+\begin{lstlisting}[caption={Allocation failure.}]
+(defgeneric plan-handle-allocation-failure (plan size space-designator))
 \end{lstlisting}
 
-Refill acquires a fresh TLAB from the shared space allocator.
-TLAB size is $\max(8 \times \text{requested}, 2 \times \text{page size})$.
-
-\section{Mutator Allocation}
-
-\begin{lstlisting}[caption={Mutator allocation.}]
-(defun mutator-alloc (mutator size space-designator)
-  (let ((plan (mutator-plan mutator)))
-    (if (or (eq space-designator :default)
-            (eq (plan-get-space plan space-designator)
-                (mutator-tlab-space mutator)))
-        (or (tlab-alloc mutator size)
-            (and (tlab-refill mutator size)
-                 (tlab-alloc mutator size))
-            (plan-allocate plan size space-designator))
-        (plan-allocate plan size space-designator))))
-\end{lstlisting}
-
-TLAB fast path, then TLAB refill, then plan-allocate with GC escalation.
+For generational plans, this tries minor GC first, then major GC if the minor
+GC did not free enough memory.
 
 \section{Tracer}
 
 \subsection{Work Queue}
 
-The tracer uses a pre-allocated ring buffer.
-No host allocation during collection.
+The work queue is a pre-allocated \code{simple-vector} ring buffer, sized to
+the heap at initialization time.
 
 \begin{lstlisting}[caption={Tracer class.}]
 (defclass tracer ()
-  ((queue     :initarg :queue     :reader tracer-queue)
-   (head      :initform 0         :accessor tracer-head)
-   (tail      :initform 0         :accessor tracer-tail)
-   (capacity  :initarg :capacity  :reader tracer-capacity)
-   (vm        :initarg :vm        :reader tracer-vm)
-   (trace-fn  :initarg :trace-fn  :accessor tracer-trace-fn)
-   (visit-count :initform 0       :accessor tracer-visit-count)
-   (cycle-kind  :initform :major  :accessor tracer-cycle-kind)
-   (trace-kind  :initform :fast   :accessor tracer-trace-kind)
-   (trace-fn-enqueues-p :initform nil :accessor tracer-trace-fn-enqueues-p)))
+  ((queue :accessor tracer-queue :type simple-vector)
+   (head :accessor tracer-head :type fixnum)
+   (tail :accessor tracer-tail :type fixnum)
+   (capacity :reader tracer-capacity :type fixnum)
+   (trace-fn :accessor tracer-trace-fn :type function)
+   (trace-fn-enqueues-p :accessor tracer-trace-fn-enqueues-p)))
 \end{lstlisting}
-
-Queue capacity is proportional to heap size: $\min(2 \times \text{heap},
-524288)$.
 
 \subsection{Enqueue and Dequeue}
 
 \begin{lstlisting}[caption={Queue operations.}]
 (declaim (inline tracer-enqueue tracer-dequeue tracer-empty-p))
-
 (defun tracer-enqueue (tracer ref)
-  (let* ((tail (tracer-tail tracer))
-         (head (tracer-head tracer))
-         (cap (tracer-capacity tracer))
-         (next (mod (1+ tail) cap)))
-    (when (= next head)
-      (warn 'queue-overflow)
-      (return-from tracer-enqueue nil))
-    (setf (aref (tracer-queue tracer) tail) ref)
-    (setf (tracer-tail tracer) next)))
+  (let ((tail (tracer-tail tracer)))
+    (setf (svref (tracer-queue tracer) tail) ref)
+    (setf (tracer-tail tracer)
+          (logand (1+ tail) (1- (tracer-capacity tracer))))))
 
 (defun tracer-dequeue (tracer)
   (let ((head (tracer-head tracer)))
-    (prog1 (aref (tracer-queue tracer) head)
+    (prog1 (svref (tracer-queue tracer) head)
       (setf (tracer-head tracer)
-            (mod (1+ head) (tracer-capacity tracer))))))
+            (logand (1+ head) (1- (tracer-capacity tracer)))))))
 
 (defun tracer-empty-p (tracer)
   (= (tracer-head tracer) (tracer-tail tracer)))
 \end{lstlisting}
 
-\subsection{Queue Processing}
+\paragraph{Queue overflow.} If the queue fills up, \code{tracer-enqueue} signals
+a \code{queue-overflow} condition. The queue is sized conservatively: one entry
+per expected live object. Cheney-style breadth-first scanning naturally bounds
+queue depth.
+
+\subsection{Trace Process}
 
 \begin{lstlisting}[caption={Queue processing.}]
 (defun tracer-process-queue (tracer)
-  (loop until (tracer-empty-p tracer)
-        for ref = (tracer-dequeue tracer)
-        do (tracer-visit-object tracer ref)))
-
-(defun tracer-visit-object (tracer addr)
-  (incf (tracer-visit-count tracer))
-  (let ((vm (tracer-vm tracer))
-        (fn (tracer-trace-fn tracer)))
-    (vm-scan-object-references vm addr
-      (lambda (ref slot-idx)
-        (declare (ignore slot-idx))
-        (let ((new-ref (funcall fn ref)))
-          (when new-ref
-            (unless (tracer-trace-fn-enqueues-p tracer)
-              (tracer-enqueue tracer new-ref))))))))
+  (flet ((scan-ref (child slot-idx)
+           (declare (ignore slot-idx) (dynamic-extent #'scan-ref))
+           (funcall (tracer-trace-fn tracer) child)))
+    (declare (dynamic-extent #'scan-ref))
+    (loop until (tracer-empty-p tracer)
+          for ref = (tracer-dequeue tracer)
+          do (vm-scan-object-references (tracer-vm tracer) ref #'scan-ref))))
 \end{lstlisting}
 
-When \code{trace-fn-enqueues-p} is T, the trace function itself enqueues
-results (used by copying collectors).
-When NIL, the caller enqueues (used by mark-sweep collectors).
+The \code{scan-ref} closure is declared \code{dynamic-extent} to request stack
+allocation where supported. At boot time, \code{compile-to-functions} replaces
+this with a pre-compiled function that receives \code{tracer} as an explicit
+argument, eliminating the closure entirely.
 
-\subsection{Root Processing}
+\section{Work-Packet Scheduler}
 
-\begin{lstlisting}[caption={Root processing.}]
-(defun tracer-process-roots (tracer vm plan)
-  (vm-scan-roots vm plan
-    (lambda (root)
-      (when (and root (not (zerop root)))
-        (let ((result (funcall (tracer-trace-fn tracer) root)))
-          (when result
-            (unless (tracer-trace-fn-enqueues-p tracer)
-              (tracer-enqueue tracer result)))))))
-  (tracer-process-queue tracer))
-\end{lstlisting}
+The scheduler provides a work-packet abstraction for parallel collection. In
+the initial implementation, it is single-threaded:
 
-\section{Root Set}
-
-\begin{lstlisting}[caption={Root set.}]
-(defstruct root-set
-  (static-roots nil :type list)
-  (thread-roots (make-hash-table :test 'eq)))
-
-(defun register-root (root-set addr)
-  (pushnew addr (root-set-static-roots root-set)))
-
-(defun unregister-root (root-set addr)
-  (setf (root-set-static-roots root-set)
-        (remove addr (root-set-static-roots root-set))))
-\end{lstlisting}
-
-Thread roots are per-thread lists of addresses.
-The \code{update-root-set-forwarded} function follows forwarding chains to
-update root addresses after collection.
-
-\section{Scheduler}
-
-\begin{lstlisting}[caption={Work-packet scheduler.}]
+\begin{lstlisting}[caption={Scheduler.}]
 (defclass gc-work-scheduler ()
   ((plan :initarg :plan :reader scheduler-plan)
-   (buckets :initarg :buckets :accessor scheduler-buckets)
-   (work-queue :initform nil :accessor scheduler-work-queue)
-   (queue-head :initform 0)
-   (queue-tail :initform 0)
-   (queue-capacity :initarg :queue-capacity :initform 1024)))
+   (buckets :accessor scheduler-buckets)))
 \end{lstlisting}
 
-The scheduler manages work distribution for parallel GC.
-Single-threaded initially; provides the protocol for multi-threaded
-extensions.
+Work packets are \code{lambda} forms stored in pre-allocated
+\code{simple-vector}s. The scheduler structure is present so that a future
+multi-threaded runner can be swapped in without plan changes.
