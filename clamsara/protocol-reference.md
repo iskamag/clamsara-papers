@@ -1,296 +1,175 @@
-# Clamsara v20 protocol reference
+# Clamsara v21 Protocol Reference
 
-Status: design. This document states the protocol surface, not implemented
-conformance.
+Status: **normative v21 specification**.
 
 ## 1. Conventions
 
-- A protocol is a set of generic operations and laws. It owns no runtime.
-- An implementation is a library that supplies methods for a protocol.
-- A declaration is cold data used for admission and construction.
-- MUST, MUST NOT, MAY and SHOULD are normative.
-- Runtime state belongs to implementations, never to Capabara.
+- A protocol is a set of generic functions and invariants; it owns no concrete collector.
+- Hot supervisor/mutator protocols MUST lower via Snowgrave to 0-allocation, 0-selector code.
+- Downward lexical closures (`(lambda (...) ...)`) are first-class protocol arguments; preallocated `*-visitor` singleton classes are deprecated and forbidden in new v21 components.
+- Concurrent background GC phases (not supervisor code) MAY allocate dynamic analysis graphs (e.g. Claimore's `block-worklist` and `learned-cross-edges`).
 
-## 2. Capabara vocabulary
+---
 
-Capabara is a SICL-shaped protocol leaf. It is loaded before runtime libraries
-and depends on none of them.
+## 2. Memory & Cold-Time Capability Protocol (`clamsara/memory-protocol`)
 
-Capabara is maintained in its own Git repository at `../Capabara/`.
+Raw 64-bit memory + 2-primitive atomic seam (`cas-u64-vector`, `memory-fence-primitive`), plus orthogonal capability protocol mixins:
+
+- `memory-space` (base: `mem-u8/u32/u64`, `(setf mem-u8/u32/u64)`, `mem-move`, `mem-zero`)
+- `atomic-memory` (`mem-cas-u64`, `mem-fetch-add-u64`, `mem-atomic-or-u64`, `mem-atomic-and-u64`, `mem-fence`)
+- `paged-memory-capability` (`page-size`, `commit-pages`, `decommit-pages`)
+- `page-protection-capability` (`protect-pages`)
+- `wired-memory-capability` (`wire-pages`, `unwire-pages`)
+- `pte-access-bits-capability` (`page-dirty-p`, `clear-page-dirty`, `page-accessed-p`, `clear-page-accessed`)
+- `va-remap-capability` (`remap-pages`, `map-alias-pages`, `unmap-alias-pages`)
+- `tlb-shootdown-capability` (`shootdown-tlb`, `tlb-epoch`)
+
+### Cold Admission & Strategy Dispatch Laws
+```lisp
+(defgeneric validate-component (component host)
+  (:method-combination progn))
+```
+1. Cold admission calls `(validate-component component host)` BEFORE mutators start, verifying via `compute-applicable-methods` that **concrete primary methods** exist for every required capability operation (no hollow marker classes!).
+2. Capability-dependent behavior (e.g. `compact-sparse-metablock` via PTE `remap-pages` vs copy; `sync-dirty-pages` via PTE dirty bits vs software dirty stratum; `protect-relocation-set` via `protect-pages` vs software LVB) dispatches through **CLOS methods on the space/strategy classes** — folded statically by Snowgrave.
+3. Hot paths MUST NOT call `typep`, `has-capability-p`, or read cached boolean capability slots.
+
+---
+
+## 3. Object-Model & Downward-Closure Traversal Protocol
 
 ```lisp
-(capability-level object)        ; => capability level or NIL
-(owner-of object)                ; => owner or NIL
-(coverage-of object)             ; => coverage or NIL
-(phase-of object)                ; => phase or NIL
-(charge-of object)               ; => nonnegative integer or NIL
-(custody-of object)              ; => owner or NIL
-(admitted-p object requirement)  ; => boolean
+(reference-address model reference)              ; => (values address pointer-p)
+(reference-at model address)                     ; => reference
+(rebuild-reference model reference new-address)  ; => reference
+(reference-color model reference)                ; => (unsigned-byte 3)
+(with-reference-color model reference color)     ; => reference
+(object-span-bytes model reference)              ; => byte-count
+(load-reference model location)                  ; => reference
+(store-reference model location value)           ; => value
+(cas-reference model location expected new)      ; => (values previous won-p)
+(load-reference-ordered model location order)    ; => reference
+(store-reference-ordered model location value order) ; => value
+(copy-object model source destination)           ; => destination
+(retire-region model start length)               ; => (values)
 ```
 
-These are client protocols. A runtime library supplies client objects and
-implements methods on them. Capabara MUST NOT export flags, plists, registries,
-or singleton capability objects. `admitted-p` is a generic question asked of a
-client; the client decides how the requirement is proved.
-
-### Laws
-
-1. `owner-of` returns the party accountable for state transitions.
-2. `custody-of` returns the party holding responsibility after failure.
-3. `coverage-of` is bounded; an operation outside its coverage has no
-   authority.
-4. `phase-of` is monotone for a view until explicit retirement or failure.
-5. `charge-of` counts reserved backing, not merely used prefixes.
-6. `admitted-p` is deterministic for a fixed object and requirement.
-7. No Capabara generic function knows a collector, scheduler, pager, store or
-   closing job.
-
-Capabara MAY define constants for capability levels and phases. It MUST NOT
-define runtime adapters or default owners for particular systems.
-
-## 3. Domain and root-location protocols
-
-These protocols belong to Clamsara, not Capabara.
-
+### Downward-Closure Reference Iteration (Replaces `*-visitor` Singletons!)
 ```lisp
-(acquire-protection domain participant)
-(release-protection domain participant)
-(abandon-protection domain participant)
-(domain-access-permitted-p domain participant)
+(map-object-references model object fn)
+;; Calls (funcall fn location) for each strong reference slot in OBJECT.
+;; FN is dynamic-extent; Snowgrave specializes/inlines FN directly at 0 B!
 
-(load-root-location location)
-(store-root-location location value)
-(map-root-locations provider visitor)
-(root-location-owner location)
+(map-root-references root-provider fn)
+;; Calls (funcall fn location) for each root location.
 ```
+*Rule:* `fn` receives the mutable `location` directly and captures any local state (`collector`, `work-packet`, `epoch-slot`, `nursery`, `space`) lexically — eliminating BOTH `*-visitor` classes AND `*worker-pkt*` special variables!
 
-### Laws
+---
 
-1. A root location is borrowed. It is visited in its owner's callback
-   lifetime.
-2. A moving collector repairs locations. A copied root snapshot is not
-   authority for movement.
-3. Protection release MAY be noninterruptible. A failed collection after the
-   first irreversible change retains protection and requires
-   `abandon-protection`.
-4. A domain is not an SMP lock. Native target admission requires its own gate.
+## 4. Stratum Protocol (`clamsara/strata-protocol`)
 
-## 4. Object-model protocol
-
-The existing engine object-model protocol is the basis. v20 names its roles
-explicitly.
+A `stratum` is an indexed spatial metadata algebra (Backing × Index × Phase × Charge):
 
 ```lisp
-(reference-address model reference)
-(rebuild-reference model reference target)
-(reference-location-address model location)
-(load-reference model location)
-(store-reference model location value)
-(map-object-references model object visitor)
-(map-root-references provider visitor)
-(retire-region model region)
-(forwarded-address model reference)
-(try-install-forwarding model reference target)
-```
-
-### Laws
-
-1. Representation queries do not allocate on a collection fast path.
-2. Forwarding publication precedes any reuse of the source storage.
-3. Mutation through a read barrier must preserve strong DLG or the declared
-   isolation invariant.
-4. A family declaration states which object-model roles it requires.
-
-## 5. Stratum protocol
-
-A stratum is an indexed algebra over addresses. It composes backing, index,
-phase and charge.
-
-### Constructor vocabulary
-
-```lisp
-(make-stratum
-  :granularity 1
-  :cell-type :bit
-  :default 0
-  :backing :contiguous        ; :contiguous | :two-level
-  :index :dense               ; :dense | :active | :tournament
-  :phase :open
-  :shared-p nil
-  :atomicity :private
-  :base 0
-  :extent extent)
-```
-
-### Consumer operations
-
-```lisp
-(stratum-ref stratum cell-index)
-(setf stratum-ref)
-(stratum-cas stratum cell-index old new)
-(stratum-map-set-cells stratum function)
+;; 1D Strata (bit, byte, word, saturating-rc, versioned-seal, pte-dirty, inline-header)
+(stratum-ref stratum index)
+(setf (stratum-ref stratum index) value)
+(stratum-cas stratum index expected new)
+(stratum-atomic-or stratum index mask)
+(stratum-atomic-add stratum index delta)
+(stratum-map-set-cells stratum fn)               ; downward closure FN(index)!
+(stratum-next-set stratum start-index)           ; O(1) word-scan protocol op
+(stratum-next-clear stratum start-index)         ; O(1) word-scan protocol op (Immix holes!)
 (stratum-clear stratum)
-(stratum-charge stratum)
+(stratum-clear-range stratum start count)
+(stratum-charge stratum)                         ; exact bytes (backing + index)
+
+;; Phase Transitions (open -> sealed -> in-use -> retired -> failed)
+(stratum-phase stratum)
 (seal-stratum stratum)
 (begin-stratum-use stratum)
 (retire-stratum stratum)
 (fail-stratum stratum)
+
+;; 2D Bitmatrix Strata (Claimore mb-points-to, blk-points-to, nursery line matrices)
+(bitmatrix-set-edge matrix src dst)
+(bitmatrix-edge-p matrix src dst)
+(bitmatrix-clear-row matrix row &key preserve-diagonal)
+(bitmatrix-row-slice matrix row)
+(bitmatrix-map-row matrix row fn)                ; downward closure FN(dst)!
+(bitmatrix-map-column matrix col fn)             ; downward closure FN(src) — transpose view!
+(bitmatrix-reach-live-set! matrix roots out-mask scratch) ; ascending LFP closure (0 alloc)
+(bitmatrix-peel-live-set! matrix init roots out-mask scratch) ; descending GFP peel (0 alloc)
 ```
 
-A consumer uses these operations. A consumer MUST NOT dispatch on backing or
-index classes. Dense, active and tournament are implementations private to the
-protocol.
+### Stratum Laws
+1. Consumers MUST NOT dispatch on backing or index classes or call backing-private bit-scan helpers (`host-bit-stratum-next-zero`) directly — use `stratum-next-clear` / `stratum-next-set` / `stratum-map-set-cells`.
+2. Shared concurrent strata MUST NOT be cleared in place while mutators can read/write them; use double-buffered strata or retire after epoch grace.
+3. Inline header metadata (`inline-header-stratum`) implements the exact same `stratum` protocol when an `object-model` offers header bits.
 
-### Phase law
+---
 
-| Phase | Allowed operations |
-|---|---|
-| open | reads, writes, CAS, private iteration |
-| sealed | reads, iteration, projection source |
-| in-use | reads, iteration |
-| retired | clearing, backing reuse |
-| failed | retention and explicit reset only |
+## 5. Composable Barrier Protocol
 
-A shared concurrent view MUST NOT be cleared in place. Publish a new
-generation and retire the old view after grace.
-
-### Index law
-
-1. `stratum-map-set-cells` visits logical set cells.
-2. It MUST NOT report a cleared cell as set.
-3. Active and tournament indexes MUST agree with the backing.
-4. A collector MAY build an active or tournament index only from a sealed view.
-5. Iteration order is not part of the consumer contract.
-
-### Backing law
-
-1. Contiguous backings reserve a dense range.
-2. Two-level backings reserve per-chunk tables and a directory.
-3. Cell values are logical; backing layout is private.
-4. `stratum-charge` includes backing and index storage.
-
-### Atomicity law
-
-1. Shared side bits use idempotent `0 -> 1` writes or CAS.
-2. Multi-bit shared cells require CAS and declared ownership.
-3. An append-only active index is collector-private.
-4. A failed phase transition leaves the view failed, not partially published.
-
-## 6. Barrier declaration protocol
-
-A barrier is a declared rule, not a method name.
+A barrier is an ordered pipeline of orthogonal **contributions** (`barrier-pipeline`):
 
 ```lisp
-(make-barrier-contribution
-  :trigger :store               ; :store :load :cas :bulk :publish
-  :semantics :satb-pre          ; :card :satb-pre :incremental-update
-                                ; :field-log :publication :lvb
-  :transfer :log                ; :log :mark :dirty :decrement :heal :seal
-  :phase :marking
-  :coverage coverage
-  :implementation implementation)
+(defclass barrier-contribution () ...)
+(barrier-trigger contribution)           ; :store | :load | :cas | :publish
+(barrier-needs-old-value-p contribution) ; boolean (OR across pipeline)
+(barrier-pre-store contribution model owner location old-value new-value)
+(barrier-post-store contribution model owner location old-value new-value)
+(barrier-transform-store-value contribution model owner location value)
+(barrier-on-load contribution model owner location raw-value)
+(barrier-post-load-validate contribution model location raw-value token)
 ```
 
+Standard orthogonal contributions (reused across all plans):
+- `card-mark-contribution` (GenImmix, G1, Iso)
+- `satb-pre-write-contribution` (G1, Iso, LXR backup trace)
+- `strong-dlg-publish-contribution` (Iso+G1)
+- `dlg-r-guard-contribution` + `dlg-r-read-barrier` (Iso+DLG-r, Claimore+DLG-r)
+- `claimore-source-barrier-contribution` (strictly source-local: Fine demotion + outgoing `blk_pt`/`mb_pt` + `blk_foreign`/`blk_forward`/`mb_foreign`; ZERO old-value load, ZERO target writes!)
+- `c4-lvb-read-barrier` (1-check bad-color fast path, mark-before-CAS heal, incremental update)
+- `lxr-coalescing-contribution` (3-state CAS coalescing RC + SATB)
+
+---
+
+## 6. Space & Collector-Plan Protocol
+
+### Space Protocol (Small Single-Responsibility Storage Owners, ≤ 16 slots each)
 ```lisp
-(make-barrier-bundle contributions)
-(bind-barrier-bundle model bundle)
-(bind-load-barrier model barrier)
+(space-contains-p space address)
+(space-reserve space bytes &optional owner)
+(space-mark-live space address)
+(space-live-p space address)
+(space-sweep space)
+(space-evacuate-object space dst-space address)
+(space-charge space)
 ```
 
-### Laws
+Standard spaces: `bump-space`, `immix-space`, `region-space`, `superblock-space` (Claimore 3-level hierarchy), `large-object-space`.
 
-1. A bundle preserves declared order for pre-store, store and post-store.
-2. A load barrier heals returned values and writable slots as declared.
-3. `barrier-needs-old-value-p` is true iff any contribution needs it.
-4. A barrier contribution is cold evidence. Its coverage is admitted before
-   mutation starts.
-5. G1 SATB and card logging are separate contributions.
-6. C4 requires an LVB contribution and incremental-update marking through it.
-
-## 7. Family declaration protocol
-
+### Unified Collector-Mutator Protocol (All Plans Implement Identically)
 ```lisp
-(deffamily name axes
-  :builder builder-name
-  :requires capabilities)
+(collector-admits-size-p plan bytes)
+(collector-reserve plan bytes &optional mutator-context)
+(collector-reserve-shared plan bytes &optional mutator-context)
+(collector-format-reference plan address)
+(collector-publish-shared plan value &optional mutator-context)
+(collector-refill plan bytes roots &key owner shared context-roots)
+(collector-collect-minor plan roots &key owner)
+(collector-collect-major plan roots)
+(collector-minor-count plan)
+(collector-major-count plan)
+(collector-make-mutator-context plan id)
+(collector-charge plan)
 ```
 
-Axes:
+---
 
-```text
-:structure       :contiguous | :free-list | :mark-region | :regions
-                 | :sliding | :superblock
-:metadata        :side | :in-header | :in-pointer | :off-heap-table
-:reclamation     :trace | :rc | :search
-:moving          :none | :stw-copy | :stw-evacuate | :sliding
-                 | :concurrent-relocate
-:barriers        list of barrier semantics
-:scope           :global | :private
-:concurrency     :stop-the-world | :concurrent-mark | :concurrent-relocate
-:metadata-storage :contiguous | :two-level | :active-set
-```
+## 7. Snowgrave, Wonderworld & Threst Boundaries
 
-### Admission law
-
-A family is admitted only if:
-
-1. every axis choice is in its declared domain;
-2. jointly constrained combinations are admitted;
-3. all required capabilities exist in the host;
-4. a builder exists;
-5. resource charges are declared and bounded;
-6. the closed unit preserves the declaration.
-
-### Builder law
-
-A builder assembles components. It MUST NOT contain a separate collector
-implementation. A collector that needs an undeclared mechanism is a composition
-failure.
-
-## 8. Wonderworld cooperation boundary
-
-Wonderworld owns persistence. Clamsara does not implement WAL, manifests or
-recovery.
-
-When a cut includes managed-heap state, Clamsara MAY act as a Wonderworld
-participant. The participant obligations are Wonderworld's:
-
-```text
-checkpoint-reserve
-checkpoint-settle
-checkpoint-fence
-release
-restore
-validate
-activate
-```
-
-Clamsara supplies root location coverage, metadata view identity, pin/move
-state, forwarding completion, and retirement frontier evidence. Wonderworld
-owns the driver, cut, manifest and recovery.
-
-## 9. Snowgrave boundary
-
-Authors write CLOS/MOP. Snowgrave closes selected units into ordinary
-functions and records.
-
-A closed unit MUST:
-
-1. preserve the authored protocol calls;
-2. reject unresolved open dispatch;
-3. allocate zero bytes on the admitted entry path;
-4. preserve barrier and phase contributions;
-5. be replayed from frozen source after every engine change.
-
-Snowgrave is a build/closing library. It is not a runtime protocol owner.
-
-## 10. Evidence protocol
-
-Every admitted family has three evidence layers:
-
-1. authored declaration and composition admission;
-2. closed unit execution and poisoned-selector replay;
-3. physical charge census, including reserve and stack scratch.
-
-Hosted semantic tests remain necessary. They do not establish native safepoint,
-refill or SMP acceptance.
+- **Snowgrave:** Build-time closing tool. Exported `snowgrave:unit-selector-names` & `snowgrave:call-with-poisoned-selectors` verify 0 residual dynamic selectors; `snowgrave/mezzano-access` handles native Mezzano cold lowering.
+- **Wonderworld:** Owns persistence, WAL, manifests, async non-blocking CoW checkpoints, and OS Time Machine. Clamsara core has zero Wonderworld dependency; optional checkpoint participant supplies root/view/Fine-seal evidence.
+- **Threst:** Owns bounded scheduling & root-safe stops. Clamsara core has zero Threst dependency; optional hosted/Mezzano adapter bridges `protection-domain` to Threst stops.

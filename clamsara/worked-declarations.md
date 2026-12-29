@@ -1,201 +1,163 @@
-# Clamsara v20 worked declarations
+# Clamsara v21 Worked Declarations
 
-Status: design examples. They show the intended composition language, not
-implemented conformance.
+Every collector below is a **real executable v21 configuration** assembled from
+shared orthogonal components (zero monolithic bespoke collector classes, zero
+`*-visitor` singletons, zero target-side block/MB RC).
 
-## 1. GenImmix
+---
 
+## 1. Cheney (Stop-the-World Semispace Copying)
 ```lisp
-(deffamily genimmix
-    (:structure :mark-region
-     :metadata :side
-     :reclamation :trace
-     :moving :stw-evacuate
-     :barriers (:card)
-     :scope :global
-     :concurrency :stop-the-world
-     :metadata-storage :contiguous)
-  :builder build-genimmix
-  :requires (:write-barrier))
+(deffamily cheney-family
+  (axis-nursery-none
+   axis-structure-contiguous
+   axis-reclaim-trace
+   axis-moving-stw-copy
+   axis-barrier-none
+   axis-scope-global
+   axis-concurrency-stw))
 ```
+Composes: two `bump-space` semispaces + `forwarding-storage` + STW trace/copy policy.
 
-Composition reads cleanly: copying nursery, Immix mature, dirty-object or card
-evidence, stop-the-world promotion and opportunistic evacuation.
+---
 
-Strata:
-
-- nursery mark bits: contiguous backing, dense index, private, STW;
-- mature line/start bits: contiguous backing, dense index;
-- dirty mature sources: contiguous backing, active index built after seal;
-- promotion candidates: collector-private active index.
-
-No family-specific metadata class is required. The family selects protocols.
-
-## 2. G1
-
+## 2. MarkSweep (Non-Moving)
 ```lisp
-(deffamily g1
-    (:structure :regions
-     :metadata :side
-     :reclamation :trace
-     :moving :stw-evacuate
-     :barriers (:satb-pre :card)
-     :scope :global
-     :concurrency :concurrent-mark
-     :metadata-storage :contiguous)
-  :builder build-g1
-  :requires (:write-barrier :atomic-side-metadata))
+(deffamily mark-sweep-family
+  (axis-nursery-none
+   axis-structure-freelist
+   axis-reclaim-trace
+   axis-moving-none
+   axis-barrier-none
+   axis-scope-global
+   axis-concurrency-stw))
 ```
+Composes: `freelist-space` + `host-bit-stratum` (or `radix-summary-stratum` / `inline-header-stratum`) marks + STW mark-sweep policy.
 
-Composition reads: region heap, SATB snapshot, concurrent mark, post-write
-card evidence, remembered sets, mixed pauses and evacuation failure.
+---
 
-Barriers MUST be two contributions:
-
-- pre-store SATB: log overwritten old value while marking;
-- post-store card: record destination card for refinement.
-
-Current code logs both in one post-store path. Closing the declaration gap
-requires splitting the contributions and wiring concurrent refinement.
-
-Strata:
-
-- mark bitmaps: contiguous backings, sealed at remark;
-- card plane: shared idempotent dense plane;
-- refinement buffers: per-mutator logs;
-- incoming RSet: collector-owned relation view built from refined cards;
-- collection set: private active index after seal.
-
-## 3. Iso
-
+## 3. GenImmix (Generational Copying Nursery + Immix Mature)
 ```lisp
-(deffamily iso-g1
-    (:structure :regions
-     :metadata :side
-     :reclamation :trace
-     :moving :stw-evacuate
-     :barriers (:satb-pre :card :publication)
-     :scope :private
-     :concurrency :concurrent-mark
-     :metadata-storage :contiguous)
-  :builder build-iso-g1
-  :requires (:write-barrier :atomic-side-metadata :scoped-stop))
+(deffamily genimmix-family
+  (axis-nursery-bump-copy
+   axis-structure-immix
+   axis-reclaim-trace
+   axis-moving-stw-evacuate
+   axis-barrier-card
+   axis-scope-global
+   axis-concurrency-stw))
 ```
+Composes: `bump-space` nursery + `immix-space` mature (100% Strata-backed: starts, lines, live-lines, candidates, optional line-counts via `stratum-next-clear`/`stratum-next-set`) + `card-mark-contribution` + STW generational evacuation & opportunistic Immix defrag.
 
-Iso is G1 plus a scope rule:
+---
 
-- private regions collect locally;
-- publication happens before exposure;
-- Strong DLG forbids unguarded public-to-private inbound edges;
-- continuing services need declared capabilities.
-
-The barrier bundle is the stress point. Publication must precede store
-visibility. SATB and card evidence still belong to the G1 part.
-
-## 4. Claimore
-
+## 4. G1 (Region-Based Concurrent SATB Mark + Mixed Evacuation)
 ```lisp
-(deffamily claimore
-    (:structure (:sliding :superblock)
-     :metadata (:side :off-heap-table)
-     :reclamation (:rc :trace)
-     :moving :sliding
-     :barriers (:publication :field-log)
-     :scope (:private :global)
-     :concurrency :concurrent-mark
-     :metadata-storage :contiguous)
-  :builder build-claimore
-  :requires (:write-barrier :atomic-side-metadata :scoped-stop))
+(deffamily g1-family
+  (axis-nursery-region-young
+   axis-structure-regions
+   axis-reclaim-trace
+   axis-moving-stw-evacuate
+   axis-barrier-satb
+   axis-barrier-card
+   axis-scope-global
+   axis-concurrency-concurrent-mark))
 ```
+Composes: `region-space` (Strata-backed double-buffered marks, two-tier RSets, starts) + `barrier-pipeline` (`satb-pre-write-contribution` + `card-mark-contribution`) + `concurrent-mark-coordinator` (work-packet pool + termination) + G1 CSet selection / evacuation policy.
 
-Claimore uses several metadata algebras:
+---
 
-- 256x256 points-to matrices: matrix strata built on bit backings;
-- external RC: off-heap table keyed by block or superblock identity;
-- Fine seal: per-block version, valid when seal equals dirty;
-- dirty/deletion bits: shared idempotent planes;
-- nursery owner: private scope;
-- mature space: global scope.
-
-The Fine rule is a phase, not a special collector state machine. A write
-increments dirtiness. A rebuild seals. OVC may skip a Fine block until another
-write demotes it.
-
-## 5. C4
-
+## 5. Iso+G1 (Actor-Isolated Regions + Strong DLG Eager Publication)
 ```lisp
-(deffamily c4
-    (:structure :mark-region
-     :metadata (:side :off-heap-table)
-     :reclamation :trace
-     :moving :concurrent-relocate
-     :barriers (:lvb :incremental-update)
-     :scope :global
-     :concurrency :concurrent-relocate
-     :metadata-storage :contiguous))
+(deffamily iso-g1-family
+  (axis-nursery-region-young
+   axis-structure-regions
+   axis-reclaim-trace
+   axis-moving-stw-evacuate
+   axis-barrier-satb
+   axis-barrier-card
+   axis-scope-strong-dlg
+   axis-concurrency-concurrent-mark))
 ```
+Composes: exact same `region-space` + G1 marking/evacuation policies + `strong-dlg-publish-contribution` + `scoped-protection-domain` actor-local GC policy.
 
-C4 has no builder. The declaration is valid. The implementation is owed.
+---
 
-Required contributions:
-
-1. LVB on mutator loads:
-   - read the word;
-   - detect stale reference;
-   - consult forwarding table;
-   - heal the writable slot;
-   - return the good reference.
-2. Incremental update through the LVB, not SATB.
-3. Concurrent relocation:
-   - choose relocation set;
-   - install off-heap forwarding;
-   - repair roots and slots;
-   - wait for epoch grace;
-   - reuse source only after retirement.
-4. Color planes:
-   - side strata in the software profile;
-   - aliased views in the VM profile.
-5. Acceptance:
-   - stale-load returned value correct;
-   - slot healed;
-   - CAS healed;
-   - no missed mark;
-   - no reuse before grace.
-
-This declaration is the frontier test. If adding C4 requires a special global
-object or a hidden write barrier hack, the family protocol is not general.
-
-## 6. Wonderworld participant, when needed
-
-Clamsara does not contain a Wonderworld adapter by default. When a cut includes
-managed state, a participant is assembled for that operation:
-
-```text
-reserve    : preallocate contribution record
-settle     : freeze collector metadata views under borrowed coverage
-fence      : publish identity, dispositions, versions and integrity
-release    : end borrowed coverage
-restore    : accept restored views
-validate   : check roots, forwarding and retirable sources
-activate   : publish restored collector state
+## 6. Iso+DLG-r (Actor-Isolated Regions + Lazy Guarded Publication)
+```lisp
+(deffamily iso-dlg-r-family
+  (axis-nursery-region-young
+   axis-structure-regions
+   axis-reclaim-trace
+   axis-moving-stw-evacuate
+   axis-barrier-satb
+   axis-barrier-card
+   axis-scope-dlg-r
+   axis-concurrency-concurrent-mark))
 ```
+Composes: exact same Iso+G1 components, swapping ONLY `strong-dlg-publish-contribution` for `dlg-r-guard-contribution` + `dlg-r-read-barrier` (with linearizable `barrier-post-load-validate` and canonical `u64` address tables).
 
-Clamsara contributes state. Wonderworld drives the cut and owns the manifest
-and WAL.
+---
 
-## 7. Threst, when needed
-
-Clamsara does not require Threst. When a client actually uses Threst for
-stopping, the bridge uses Threst's real operation names:
-
-```text
-request-stop
-await-stop
-with-root-snapshot
-release-stop
-register-stop-provider
-make-scheduler-participant
+## 7. Real Claimore (3-Level Bitmatrix + Dynamic-Worklist Mature + OVC/MGC Nursery)
+```lisp
+(deffamily claimore-family
+  (axis-nursery-claimore-ovc-mgc
+   axis-structure-superblock
+   axis-reclaim-claimore-worklist
+   axis-moving-triaged-map-move
+   axis-barrier-claimore-source
+   axis-scope-global
+   axis-concurrency-concurrent-mark))
 ```
+Composes:
+- `claimore-nursery-space` (private sliding OVC + pooled 256×256 line-bitmatrix MGC stratum),
+- `superblock-space` (3-level SB/MB/Block hierarchy with ONLY permanent Strata from `claimore-v21.md`: `mb-occupied`, `fine-metablocks`, `mb-points-to`, `mb-points-to-foreign`, `blk-occupied`, `blk-points-to`, `blk-points-to-foreign`, `blk-points-forward`, optional GC-only `sb-rc`),
+- `claimore-source-barrier-contribution` (strictly source-local; 0 target writes, 0 old-value reads),
+- `claimore-mature-engine` (fast in-DRAM `mb-points-to` + `blk-points-to` closure + dynamic `block-worklist` & `learned-cross-edges` freeing dead blocks/MBs/cross-SB cycles inside LIVE superblocks + normal sweep + triaged Map PTE compaction / rare Move compaction).
 
-A native safepoint and root-map binding is separate from the hosted model. A
-hosted stop is not target admission.
+---
+
+## 8. Claimore + DLG-r (Primary ELS27 Mezzano Target!)
+```lisp
+(deffamily claimore-dlg-r-family
+  (axis-nursery-claimore-ovc-mgc
+   axis-structure-superblock
+   axis-reclaim-claimore-worklist
+   axis-moving-triaged-map-move
+   axis-barrier-claimore-source
+   axis-scope-dlg-r
+   axis-concurrency-concurrent-mark))
+```
+Literally **Claimore + `axis-scope-dlg-r`**: adds `dlg-r-guard-contribution` + `dlg-r-read-barrier` to Claimore's barrier pipeline so thread-local nurseries publish lazily without halting unrelated actors!
+
+---
+
+## 9. C4 (Continuously Concurrent Compacting Collector)
+```lisp
+(deffamily c4-family
+  (axis-nursery-none
+   axis-structure-regions
+   axis-reclaim-trace
+   axis-moving-concurrent-relocate
+   axis-barrier-lvb
+   axis-scope-global
+   axis-concurrency-concurrent-relocate))
+```
+Composes: `region-space` + `forwarding-storage` (off-heap) + `c4-lvb-read-barrier` (3-state color flip, 1-check fast path, mark-before-CAS heal) + `concurrent-mark-coordinator` + `epoch-domain` + CLOS capability strategy (hardware page-protect / VA-alias when available, software LVB fallback otherwise).
+
+---
+
+## 10. LXR (Coalescing Deferred RC + Immix + SATB Backup Trace)
+```lisp
+(deffamily lxr-family
+  (axis-nursery-none
+   axis-structure-immix
+   axis-reclaim-rc-backup-trace
+   axis-moving-stw-evacuate
+   axis-barrier-lxr-coalescing
+   axis-barrier-satb
+   axis-scope-global
+   axis-concurrency-concurrent-mark))
+```
+Composes: `immix-space` + `host-saturating-rc-stratum` (2-bit RC) + `lxr-coalescing-contribution` + `satb-pre-write-contribution` + `concurrent-mark-coordinator` (cycle-reclaiming backup trace).

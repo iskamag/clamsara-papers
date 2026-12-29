@@ -1,122 +1,93 @@
-# AMOP family declarations
+# AMOP Family Declarations & Composable Collector Plans (v21)
 
-## The rule
+## 1. The Rule: Real Composition, Never Hollow Wrappers
 
-The plist is authoring syntax. The real family declaration is a CLOS class
-admitted by a metaclass.
+In v20, `family-class` was ripped out once because the wrappers were hollow
+shells over monolithic 40-slot collectors. In v21, we nuked the monoliths first
+(`shadow wizard money gang`) so AMOP composition is the **only** way collectors
+are constructed.
 
-This is the narrow, legitimate use of MOP in Clamsara:
+- **Authoring & cold admission:** full idiomatic CLOS/MOP (`family-class`, axis mixins, `validate-superclass`, `finalize-inheritance`, generic `family-requirements`, generic `build-collector-plan`).
+- **Runtime execution:** small, cohesive component objects (`≤ 16` slots each) lowered by Snowgrave into flat unboxed structs and direct calls — **0 open CLOS, 0 allocation on supervisor/mutator hot paths**.
 
-- CLOS/MOP at authoring and cold admission;
-- ordinary closed code at target execution;
-- no open CLOS dispatch and no allocation in supervisor or collection paths.
+---
 
-Snowgrave closes the authored world. MOP never becomes a runtime dependency of
-the collector hot path.
+## 2. Axis Mixins & Family Classes
 
-## Shape
+Each orthogonal axis choice is an ordinary CLOS mixin class:
 
-An axis choice is a class. A family is a class composed by multiple inheritance:
+- **Structure:** `axis-structure-contiguous`, `axis-structure-freelist`, `axis-structure-immix`, `axis-structure-regions`, `axis-structure-superblock`
+- **Nursery:** `axis-nursery-none`, `axis-nursery-bump-copy`, `axis-nursery-region-young`, `axis-nursery-claimore-ovc-mgc`
+- **Reclamation:** `axis-reclaim-trace`, `axis-reclaim-rc-backup-trace`, `axis-reclaim-claimore-worklist`
+- **Moving:** `axis-moving-none`, `axis-moving-stw-copy`, `axis-moving-stw-evacuate`, `axis-moving-concurrent-relocate`, `axis-moving-triaged-map-move`
+- **Barriers:** `axis-barrier-none`, `axis-barrier-card`, `axis-barrier-satb`, `axis-barrier-claimore-source`, `axis-barrier-lvb`, `axis-barrier-lxr-coalescing`
+- **Scope / Isolation:** `axis-scope-global`, `axis-scope-strong-dlg`, `axis-scope-dlg-r`
+- **Concurrency:** `axis-concurrency-stw`, `axis-concurrency-concurrent-mark`, `axis-concurrency-concurrent-relocate`
 
-```lisp
-(deffamily g1-family
-  structure-regions metadata-side reclamation-trace
-  moving-stw-evacuate barriers-satb-pre barriers-card
-  scope-global concurrency-concurrent-mark)
-```
-
-The mixins are class names. There is no keyword-to-class mapping table, no axis
-registry, no family registry, and no builder registry. Family names and axis
-choices are ordinary CLOS classes.
-
-## Metaclass responsibilities
-
-`family-class` owns cold definition facts:
-
-- canonical axis choices;
-- computed requirements;
-- joint-constraint verdict;
-- registered builder designator.
-
-It does not own a collector, a scheduler, a pager, a store or runtime state.
-
-Relevant protocol points:
+A collector family is simply a CLOS class composing its axis mixins via
+`deffamily` with metaclass `family-class`:
 
 ```lisp
-(defmethod closer-mop:validate-superclass
-    ((class family-class) (super closer-mop:standard-class))
-  t)
-
-(defmethod initialize-instance :after ((class family-class) &rest initargs)
-  ;; consume :structure, :metadata, ... class options
-  ;; canonicalize them into axis-indexed choices
-  )
-
-(defmethod closer-mop:finalize-inheritance :after ((class family-class))
-  ;; run axis-admits-p, joint constraints, and requirement computation
-  ;; reject invalid families at finalization
-  )
+(deffamily claimore-dlg-r-family
+  (axis-nursery-claimore-ovc-mgc
+   axis-structure-superblock
+   axis-reclaim-claimore-worklist
+   axis-moving-triaged-map-move
+   axis-barrier-claimore-source
+   axis-scope-dlg-r
+   axis-concurrency-concurrent-mark))
 ```
 
-A family instance, if needed, is a cold descriptor whose class carries the
-admitted declaration. Runtime collectors are not family instances.
+No global keyword-to-class hash tables, no family registry plists, no giant
+`ecase` dispatchers.
 
-## Generic validation and requirements
+---
 
-`family-declaration-valid-p` and `family-requirements` become generic protocol
-operations:
+## 3. Cold Admission at `finalize-inheritance`
+
+`family-class` validates joint invariants at class finalization time (and
+`validate-component` validates host capabilities at cold construction time):
+
+- `axis-moving-concurrent-relocate` requires `axis-barrier-lvb` and off-heap `forwarding-storage`.
+- `axis-scope-strong-dlg` or `axis-scope-dlg-r` requires a scoped `protection-domain` (and `dlg-r` requires pointer color bits + read barrier).
+- `axis-reclaim-claimore-worklist` requires `axis-structure-superblock` and `axis-barrier-claimore-source` (and forbids target-side block/MB RC).
+- `axis-reclaim-rc-backup-trace` requires `axis-barrier-lxr-coalescing` and `axis-barrier-satb`.
+- `axis-moving-triaged-map-move` degrades gracefully via CLOS strategy dispatch: uses `va-remap-capability` + `tlb-shootdown-capability` when present, or copy-based block compaction otherwise.
+
+Invalid combinations signal `clamsara-admission-error` immediately at class
+finalization — never silently constructing a broken collector!
+
+---
+
+## 4. Composable `collector-plan` & Generic Builders
 
 ```lisp
-(defgeneric family-declaration-valid-p (declaration))
-(defgeneric family-requirements (declaration))
+(defclass collector-plan ()
+  ((family       :initarg :family       :reader plan-family)
+   (model        :initarg :model        :reader collector-model)
+   (domain       :initarg :domain       :reader collector-domain)
+   (nursery      :initarg :nursery      :reader plan-nursery      :initform nil)
+   (mature       :initarg :mature       :reader plan-mature)
+   (large        :initarg :large        :reader plan-large        :initform nil)
+   (barriers     :initarg :barriers     :reader plan-barriers     :initform nil)
+   (coordination :initarg :coordination :reader plan-coordination :initform nil)
+   (forwarding   :initarg :forwarding   :reader plan-forwarding   :initform nil)
+   (conditionals :initarg :conditionals :reader plan-conditionals :initform nil)
+   (stats        :initarg :stats        :reader plan-stats)))
 ```
 
-Their default methods read the family metaclass facts. A family subclass may
-add methods for additional admitted combinations. No global hard-coded
-predicate grows another case.
+Notice that `collector-plan` has **11 slots**, and every component it holds
+(`bump-space`, `immix-space`, `region-space`, `superblock-space`,
+`barrier-pipeline`, `concurrent-mark-coordinator`, `claimore-mature-engine`,
+`c4-relocation-engine`, `lxr-rc-engine`, `dlg-r-publication-engine`, etc.) is
+itself a small, single-responsibility class (**≤ 16 slots**)!
 
-## Builders
-
-Builders are generic functions specialized on the family declaration class:
-
+### Generic Assembly (`build-collector-plan`)
 ```lisp
-(defgeneric build-family (declaration components))
-
-(defmethod build-family ((declaration genimmix-family) components)
-  ...)
+(defgeneric build-collector-plan (family-designator model domain &key &allow-other-keys))
 ```
-
-The declaration remains separate from construction logic. A builder assembles
-existing components; it does not hide a second collector implementation.
-
-C4 is a valid family class with no admitted builder. The missing builder is an
-implementation gate, not a syntax error.
-
-## Components
-
-Component roles are generic protocol roles, not fixed slots on a mega-record.
-
-A component environment provides:
-
-```lisp
-(component env role)
-(optional-component env role default)
-```
-
-Roles are names in an open protocol. The environment may be hash-backed in the
-host implementation. The family class never lists every possible role.
-
-## Migration sequence
-
-1. Keep plists as source syntax in `deffamily`.
-2. Add `family-class` and custom class options.
-3. Make `finalize-inheritance` the admission point.
-4. Move `family-declaration-valid-p` and `family-requirements` to generic
-   methods over the metaclass facts.
-5. Convert built-in families from registry plists to declared classes.
-6. Make builders generic and specialized on family classes.
-7. Keep `construct-family` as a protocol entry point.
-
-The result is true composition: axes are protocol objects, families are
-admitted class declarations, builders are implementations, and components are
-roles. Nothing is glued with a machine-sized plist at runtime.
+A builder assembles existing orthogonal spaces, strata, barrier contributions,
+and phase policies — it NEVER contains a second standalone collector
+implementation! Adding a new hybrid collector (such as `claimore-dlg-r-family`,
+or `c4-immix-family`, or `genimmix-satb-family`) is a 10-line `deffamily` +
+component wiring declaration.

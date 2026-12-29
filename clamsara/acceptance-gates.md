@@ -1,161 +1,60 @@
-# Clamsara v20 acceptance gates
+# Clamsara v21 Acceptance Gates
 
-Status: design. A gate is a testable claim. A claim without a gate is not
-acceptance.
+Every gate below is **mandatory** and verified independently by an adversarial
+critic on both **SBCL** and **CCL 1.13** (and Snowgrave closed-unit replay).
+Passing self-authored unit tests alone is NEVER acceptance.
 
-## Gate 1: Capabara is a leaf
+---
 
-Pass conditions:
+## Gate 1: Snowgrave Zero-Contortion Lowering
+1. `emit-record-struct` omits `RECORD-BOUND` entirely when all slots of a closed class are always-bound; `:write` emits zero `(logior bound ...)` for always-bound slots; >62 potentially-unbound slots use multi-word fixnum masks (0 bignums).
+2. Downward (`dynamic-extent`) lexical closures passed to owned protocol helpers (`map-object-references`, `map-root-references`, `stratum-map-set-cells`, `flush-satb-buffer`) specialize and inline in `bind-entry` with **0 bytes consed** and **0 dynamic selectors**.
+3. Snowgrave test suites pass on both SBCL and CCL 1.13, plus `Threst/test/mezzano-lowering-audit.lisp` passes against `snowgrave/mezzano-access`.
+4. **0 `snowgrave::`** and **0 `threst::`** private symbol breaches anywhere in Clamsara.
 
-1. `CAPABARA` loads with no Clamsara, Threst, Wonderworld or Snowgrave
-   dependency.
-2. Its exports are generic vocabulary only: capability level, owner, coverage,
-   phase, charge, custody, admission.
-3. No Capabara method contains a scheduler, collector, pager, WAL, manifest or
-   close job.
-4. Two unrelated protocol implementations can extend it without changing it.
+## Gate 2: Zero God Classes & Zero Visitor Singletons (Craftsmanship Gate)
+1. **ZERO preallocated `*-visitor` singleton classes** anywhere in `engine/` and **ZERO `*g1-mark-packet*`/`*c4-worker-pkt*`/`*lxr-worker-pkt*` special-variable smuggling**.
+2. **Slot-count ceiling:** Every runtime `defclass`/`defstruct` in `engine/` and `strata/` has **≤ 20 effective slots** (target ≤ 16; > 24 fails unconditionally).
+3. **Zero raw `slot-value` clutter** where clean `:reader`/`:accessor` GFs belong; clean idiomatic macros (`with-spin-lock`, `with-protection`, `do-set-bits`, `define-atomic-counters`, etc.) instead of imperative `let`/`when`/`unless`/`dotimes` pyramids.
+4. **Zero host `#+`/`#-` conditionals** in `memory/`/`strata/`/`lowering/`/`engine/` outside `memory/host-atomics.lisp` and `memory/simulator.lisp`.
 
-Failure condition: Capabara becomes a god binding or an adapter layer.
+## Gate 3: Cold-Time Capability Protocol (Zero Hot-Path Capability Checks)
+1. `validate-component` checks concrete primary method existence for every required capability at cold construction time.
+2. Zero runtime `typep`, `has-capability-p`, `case`, or cached boolean capability slots (`%has-tlb-shootdown-p`, etc.) on collector/barrier hot paths — behavior adapts purely via CLOS method dispatch lowered statically by Snowgrave.
 
-## Gate 2: Stratum protocol
+## Gate 4: Pure Strata Spatial Metadata
+1. All spatial metadata (including Claimore's 256×256 `mb-points-to`/`blk-points-to` matrices, outbound escape bits, Fine seals, Immix starts/lines/line-counts, C4 pinned regions, RSet/marks, and `inline-header-stratum`) implements the `stratum` protocol.
+2. Zero raw `u16` side arrays, zero `bm4-*` clones, zero raw `simple-bit-vector` metadata fields, and zero backing-private bit-scan bypasses in collector code.
+3. `stratum-map-set-cells`, `bitmatrix-map-row`, and `bitmatrix-map-column` accept downward lexical closures and lower at 0 bytes in Snowgrave.
 
-Pass conditions:
+## Gate 5: True AMOP Family Composition (MMTk × 10)
+1. All 10 families (`cheney`, `mark-sweep`, `genimmix`, `g1`, `iso-g1`, `iso-dlg-r`, `claimore`, `claimore-dlg-r`, `c4`, `lxr`) are declared via `deffamily` (`family-class` metaclass) and constructed via `build-collector-plan` from shared orthogonal components.
+2. Invalid axis combinations are rejected at `finalize-inheritance`.
+3. Adding a hybrid family (`claimore-dlg-r` = Claimore + DLG-r) requires only declarative composition — zero copy-pasted collector code.
 
-1. `stratum-map-set-cells` is a protocol operation.
-2. Dense, active and tournament implementations are hidden behind it.
-3. A consumer test passing through all three implementations uses the same
-   source text.
-4. No consumer `etypecase`s an index or backing.
-5. A cleared cell is never reported set.
-6. Shared active indexes are rejected.
-7. Writes are rejected outside open phase.
-8. Iteration of a shared view is rejected before seal.
-9. `stratum-charge` includes backing and index storage.
-10. Clear on a shared view is rejected outside sealed or retired phase.
+## Gate 6: Real Claimore v21 Conformance (Anti-Drift Gate)
+1. **Mutator write-barrier locality proof:** Adversarial test verifies that mature-to-mature cross-MB and cross-SB pointer stores write **ZERO** bytes/counters in the target block, target MB, target SB, or `sb-rc`, and do NOT load the old slot value.
+2. **Forbidden-metadata check:** Zero `block-rc`, zero `mb-external-sb-rc`, zero `from-other-*` pointed-by tables, zero SB↔MB RC cascade queues.
+3. **Cross-SB reclamation inside LIVE superblocks:** Hostile multi-superblock test where ALL superblocks (e.g. `S0..S3`) remain LIVE with cross-SB live chains AND dead cross-SB cycles (`S1.M2 ↔ S2.M2 ↔ S3.M2`) + stale overwritten `blk-points-to-foreign` bits verifies:
+   - Fast in-DRAM `mb-points-to` + `blk-points-to` closure reads 0 payload bytes for internal blocks;
+   - Dynamic `block-worklist` reads payload ONLY for reachable escaping blocks and self-heals stale foreign bits;
+   - Dead cross-SB cycles & dead blocks inside live MBs are reclaimed with 0 payload reads of dead blocks and 0 live objects lost;
+   - Optional forward-scoped search (`blk-points-forward`) works soundly.
+4. **Map & Move Compaction:**
+   - Map remaps sparse live MBs via `remap-pages` + `shootdown-tlb` with **0 object bytes copied**, patching ONLY exact referrers from `learned-cross-edges` + `blk-points-to` columns (verified against whole-heap oracle: 0 missed referrers);
+   - Move compacts Swiss-cheese blocks via off-heap forwarding + exact referrer healing + grace retirement;
+   - Copy fallback works transparently via CLOS dispatch on `flat-memory-space` (lacking `va-remap-capability`).
+5. **Nursery OVC + MGC + Claimore+DLG-r:** Multi-actor lazy guarded publication + local MGC/OVC + concurrent mature collection all pass with zero leaks or corruption.
 
-Failure condition: storage implementation leaks into collector code.
+## Gate 7: Real Common Lisp Workloads & Live OS-Thread Concurrency
+1. Maclina runs **all composable v21 collectors** (`:genimmix`, `:g1`, `:iso-g1`, `:iso-dlg-r`, `:claimore`, `:claimore-dlg-r`, `:c4`, `:lxr`) through:
+   - **14/14 unmodified Gabriel benchmarks** matching host SBCL;
+   - Hostile cyclic-churn probes (closures + `defstruct` + `:test #'equal` hash tables + 30k unreachable cycles + bignums) forcing real collections on every single collector;
+   - **0 B host consing** on Maclina guest allocation fast paths.
+2. Live SBCL OS-thread `test/mt-stress.lisp` hammers hardware atomics, forwarding, work packets, G1, Iso+G1, Iso+DLG-r, Claimore, Claimore+DLG-r, C4, and LXR concurrently under real OS threads with zero races.
+3. All portable suites pass cleanly on **CCL 1.13** with 0 warnings.
 
-## Gate 3: Barrier declaration
-
-Pass conditions:
-
-1. A contribution declares trigger, semantics, transfer, phase and coverage.
-2. A bundle composes contributions without changing collector algorithms.
-3. Pre-store contributions run before commit.
-4. Post-store contributions run after commit.
-5. A load barrier heals both returned value and writable slot.
-6. Old-value load occurs only when declared.
-7. G1 SATB and card logging are separate contributions.
-8. C4 LVB and incremental update are declared together.
-
-Failure condition: a barrier is only an opaque callback with no law.
-
-## Gate 4: Family declaration
-
-Pass conditions:
-
-1. Every collector family is a declaration with axis choices.
-2. Illegal axis combinations are rejected before construction.
-3. Builders assemble existing components; no builder embeds a second collector.
-4. C4 is valid as a declaration and reports missing builder.
-5. G1, Iso, Claimore and GenImmix construct from declarations.
-6. Required capabilities are derived from declarations.
-7. A missing capability rejects cold admission.
-
-Failure condition: family declarations are labels attached to bespoke classes.
-
-## Gate 5: G1 fidelity
-
-Pass conditions:
-
-1. SATB pre-write evidence is separated from post-write card evidence.
-2. Dirty cards feed concurrent refinement.
-3. RSets are built from refined evidence.
-4. CSet selection uses reclaimable-byte and effort information.
-5. Mixed pauses evacuate old regions under declared evidence.
-6. Evacuation failure pins and rebuilds state.
-7. Real concurrent marker threads use the work-packet termination protocol.
-
-Failure condition: a region collector with a fixed live-byte CSet threshold is
-called canonical G1.
-
-## Gate 6: C4 stress
-
-Pass conditions:
-
-1. C4 declare row admitted.
-2. Load barrier is on every admitted reference load site.
-3. Incremental update occurs through the LVB.
-4. Off-heap forwarding table exists.
-5. Concurrent relocation installs forwarding before source reuse.
-6. Stale loads return corrected references.
-7. Writable slots heal.
-8. CAS heals.
-9. Epoch grace retires forwarding storage.
-10. No collection or barrier path allocates unexpectedly in closed entry.
-
-Failure condition: C4 needs a special case outside the family protocol.
-
-## Gate 7: Liveness
-
-Pass conditions:
-
-1. Weak reads do not create strong liveness.
-2. Ephemeron values become live only after key liveness.
-3. Finalizer decisions use an explicit L or S ordering.
-4. Finalizer callbacks own support roots.
-5. Resurrection publishes a new ordinary root and leaves cleared weak fields
-   cleared.
-6. Registry capacity is preadmitted.
-7. Termination waits for workers, packets, registered mutators and unflushed
-   buffers.
-8. A stopped entity is not confused with a quiescent producer.
-
-Failure condition: an empty queue terminates a concurrent collection while a
-mutator may still publish work.
-
-## Gate 8: Safepoint, refill and SMP
-
-Pass conditions:
-
-1. Native safepoint publishes complete root locations.
-2. Root locations include target register, stack and language roots.
-3. Refill keeps reference arguments rooted and reloaded.
-4. Half-formatted references do not cross safepoints.
-5. Target atomics are used for shared side metadata.
-6. Cross-core TLB shootdown completes before mapping reuse.
-7. Termination coordinates all active workers and mutators.
-8. World-stop handoff follows target scheduler law.
-
-Failure condition: hosted Threst or SBCL thread evidence is presented as target
-admission.
-
-## Gate 9: Wonderworld boundary
-
-Pass conditions:
-
-1. Clamsara core has no Wonderworld dependency.
-2. Wonderworld owns checkpoint driver, manifest and WAL.
-3. A Clamsara participant is assembled only for a cut that includes managed
-   state.
-4. Collector metadata views have identity, phase and disposition.
-5. Moving state is settled before cut fence.
-6. Restored state validates roots, forwarding and retirable sources.
-
-Failure condition: Clamsara absorbs persistence protocols or Wonderworld
-absorbs collector internals.
-
-## Gate 10: Closed replay and charge
-
-Pass conditions:
-
-1. Authored CLOS is reasonably written.
-2. Snowgrave closes the selected unit.
-3. Poisoned selectors reject fallback.
-4. Frozen source and FASL replay from fresh processes.
-5. Physical charge counts backing, index, work, reserve and stack scratch.
-6. Every admitted family reports its charge against active heap.
-7. No claim is made from a header comment alone.
-
-Failure condition: hosted tests or source comments substitute for closed replay
-and physical accounting.
+## Gate 8: Honest Closed-Unit Snowgrave & Unified Runtime Trinity Proof
+1. Every supervisor/mutator hot path and collector pause across all families closes cleanly via Snowgrave `bind-entry` under `snowgrave:call-with-poisoned-selectors`: **0 selectors reached, 0.0 B host bytes consed**, non-degenerate workloads, closed heap verifiers, and fresh bare-image replay.
+2. `tools/genimmix-bench.lisp` preserves high throughput (`≤ 0.48 ms/major`, `0 B` host consed, retained-data pass).
+3. Unified 3-repo **Runtime Trinity closure** (`Clamsara v21 + Threst + Wonderworld`) closes cleanly into ONE portable Common Lisp unit with 0 dynamic selectors and 0 B host consing on bound supervisor cuts.
