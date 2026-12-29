@@ -5,6 +5,11 @@ The VM binding is the interface between the GC framework and the target
 runtime. All object access, metadata queries, root scanning, and thread
 control go through this protocol.
 
+The VM binding owns the metadata representation and implements the object
+model protocol. The object model (header layout, reference access, whether
+cons cells have headers) is a framework-level concern; the VM provides the
+implementation.
+
 \section{Instance-Local State}
 
 All heap state lives in the \code{vm-binding} instance:
@@ -22,13 +27,39 @@ All heap state lives in the \code{vm-binding} instance:
 \section{Active Context}
 
 \begin{lstlisting}[caption={Active context macros.}]
+(defvar *active-vm* nil)
+(defvar *active-plan* nil)
 (defmacro with-active-vm ((vm) &body body)
   `(let ((*active-vm* ,vm)) ,@body))
 (defmacro with-active-plan ((plan) &body body)
   `(let ((*active-plan* ,plan)) ,@body))
 \end{lstlisting}
 
+\section{Object Model Protocol}
+
+Every VM binding must implement these generics.
+
+\begin{lstlisting}[caption={Object model generics.}]
+(defgeneric vm-object-header (vm address))
+(defgeneric (setf vm-object-header) (new-val vm address))
+(defgeneric vm-object-reference (vm address slot-index))
+(defgeneric (setf vm-object-reference) (new-val vm address slot-index))
+(defgeneric vm-object-reference-count (vm address))
+(defgeneric vm-object-total-words (vm address))
+(defgeneric vm-object-type-tag (vm address))
+(defgeneric vm-object-start-p (vm address))
+(defgeneric vm-object-copy (vm src dst))
+(defgeneric vm-compute-header (vm size type-tag &rest flags))
+\end{lstlisting}
+
+\code{vm-object-copy} copies the object from \code{src} to \code{dst},
+preserving all metadata (mark, log, pin, age) at the destination. The VM
+decides what "preserving" means for its metadata representation.
+
 \section{Metadata Protocol}
+
+These generics have sensible defaults that use side metadata arrays.
+VMs with different storage (address bits, header flags) override them.
 
 \begin{lstlisting}[caption={Metadata generics.}]
 (defgeneric vm-object-is-marked-p (vm address))
@@ -55,7 +86,13 @@ space membership; for sticky plans, by log bit.
 (defgeneric vm-address-young-p (vm address))
 (defgeneric vm-address-old-p (vm address))
 (defgeneric vm-find-space-for-address (vm address))
+(defgeneric vm-address-generation (vm address))
+(defgeneric vm-address-index (vm address))
 \end{lstlisting}
+
+\code{vm-find-space-for-address} returns the space containing \code{address},
+or NIL. A flat-heap VM might use a page-indexed array (SFT). A VM with
+non-contiguous address spaces might use range checks or a hash table.
 
 \section{Scanning Protocol}
 
@@ -68,6 +105,22 @@ space membership; for sticky plans, by log bit.
 (defgeneric vm-update-roots-forwarded (vm))
 \end{lstlisting}
 
+\subsection{Root Set Management}
+
+\begin{lstlisting}[caption={Root set operations.}]
+(defun register-root (root-set addr))
+(defun unregister-root (root-set addr))
+(defun register-thread-root (root-set thread-id addr))
+(defun unregister-thread-root (root-set thread-id addr))
+(defun root-set-all-roots (root-set))
+(defun root-set-clear (root-set))
+(defun update-root-set-forwarded (vm root-set))
+\end{lstlisting}
+
+\code{root-set-all-roots} returns all registered root addresses (static +
+thread roots). \code{update-root-set-forwarded} follows forwarding chains to
+update root addresses after collection.
+
 \section{Thread Control}
 
 \begin{lstlisting}[caption={Thread control generics.}]
@@ -75,7 +128,34 @@ space membership; for sticky plans, by log bit.
 (defgeneric vm-resume-mutator (vm mutator))
 (defgeneric vm-stop-mutators (vm))
 (defgeneric vm-resume-mutators (vm))
+(defgeneric vm-block-for-gc (vm mutator))
 \end{lstlisting}
+
+\section{Safepoints}
+
+The framework signals collection through \code{plan-request-gc}. The VM
+emits safepoint polls in compiled code. Each thread checks the poll at its
+next safepoint and transitions to GC-safe state. The framework calls
+\code{vm-stop-mutators} which blocks until all threads are in GC-safe state.
+
+\subsection{Compiler Interface}
+
+The VM's compiler must emit:
+
+\begin{itemize}
+  \item \textbf{Safepoint polls:} At loop backedges and method entries. The
+    poll checks a thread-local flag and transitions to GC-safe state if set.
+  \item \textbf{Write barriers:} After every pointer store. The barrier calls
+    \code{barrier-note-write} with the source address, slot index, and new
+    value. Hardware dirty tracking can supplement software barriers.
+  \item \textbf{Read barriers:} Before every pointer load (for concurrent
+    evacuation). The barrier calls \code{barrier-note-read} which returns the
+    (possibly forwarded) address.
+  \item \textbf{TLAB fast paths:} Inline allocation that bumps the TLAB
+    cursor. Falls back to \code{tlab-refill} on exhaustion.
+\end{itemize}
+
+The framework defines the protocol; the VM's compiler emits the calls.
 
 \section{Collection Lifecycle}
 
@@ -84,6 +164,39 @@ space membership; for sticky plans, by log bit.
 (defgeneric vm-clear-all-forwarding (vm))
 (defgeneric vm-clear-all-mark-bits (vm))
 (defgeneric vm-clear-all-log-bits (vm))
+\end{lstlisting}
+
+\code{vm-post-gc-cleanup} calls \code{vm-clear-all-forwarding} and
+\code{vm-clear-all-log-bits} by default.
+
+\section{Heap Statistics}
+
+\begin{lstlisting}[caption={Statistics generics.}]
+(defgeneric vm-heap-usage (vm)
+  (:documentation "Return a plist: :total-words, :used-words,
+   :free-words, :live-objects, :fragmentation."))
+(defgeneric vm-space-usage (vm space)
+  (:documentation "Return a plist of per-space statistics."))
+(defgeneric vm-gc-stats (vm)
+  (:documentation "Return a plist: :gc-count, :gc-pause-time-us,
+   :minor-gc-count, :major-gc-count."))
+(defgeneric vm-valid-reference-p (vm address))
+\end{lstlisting}
+
+\code{vm-valid-reference-p} returns true if \code{address} looks like a valid
+object reference: non-zero, within heap bounds, pointing to an object-start
+position.
+
+\section{Atomic Operations and Memory Access}
+
+\begin{lstlisting}[caption={Atomic and memory generics.}]
+(defgeneric cas (vm place expected new-value))
+(defgeneric cas128 (vm place expected-low expected-high new-low new-high))
+(defgeneric atomic-incf (vm place delta))
+(defgeneric memory-fence (vm))
+(defgeneric atomic-swap (vm place new-value))
+(defgeneric ref-u64 (vm address))
+(defgeneric (setf ref-u64) (value vm address))
 \end{lstlisting}
 
 \section{Object Reference Store}
@@ -102,6 +215,14 @@ optionally invoking the barrier. Collector-internal writes pass
 \begin{lstlisting}[caption={Feature generics.}]
 (defgeneric vm-has-feature-p (vm feature))
 (defgeneric vm-page-size-words (vm))
-(defgeneric vm-valid-reference-p (vm address))
+(defgeneric vm-cards-per-page (vm))
+(defgeneric vm-card-object-start-offset (vm cursor))
 (defgeneric immediatep (vm value))
+(defgeneric vm-forwarding-placement (vm))
+(defgeneric vm-object-has-children-p (vm address))
 \end{lstlisting}
+
+\code{vm-cards-per-page} is derived from \code{vm-page-size-words} /
+\code{plan-card-size-words} by default. \code{vm-forwarding-placement}
+returns \code{:separate-region} by default; VMs that support in-header
+forwarding override to \code{:in-header}.

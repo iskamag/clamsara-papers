@@ -3,7 +3,7 @@
 
 \begin{description}[style=nextline, leftmargin=2.5cm]
 
-\item[Address] A fixnum. The VM defines what address bits mean.
+\item[Address] An \code{(unsigned-byte 64)}. The VM defines what address bits mean.
 
 \item[Age] A per-object counter (4 bits) incremented on nursery GC survival.
 Used for promotion decisions.

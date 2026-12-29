@@ -21,14 +21,19 @@ On VMs with \code{virtual-memory-mixin}, the write barrier can use page
 protection instead of card tables:
 
 \begin{enumerate}
-  \item The GC write-protects mature pages (\code{:read}).
-  \item A mutator write to a protected page faults.
-  \item The fault handler records the page as dirty, unprotects it
-    (\code{:read-write}).
-  \item During minor GC, dirty pages are scanned for inter-generation pointers.
+  \item The GC write-protects mature pages using \code{vm-mprotect} with
+    \code{:read} protection.
+  \item When a mutator writes to a protected page, a page fault occurs.
+  \item The fault handler records the page as dirty using
+    \code{vm-clear-page-dirty} and unprotects it (\code{:read-write}).
+  \item During minor GC, dirty pages are scanned for inter-generation
+    pointers.
 \end{enumerate}
 
-Zero per-write overhead for mutators that do not write to mature objects.
+This approach has zero per-write overhead for mutators that do not write to
+mature objects. The cost is the page fault overhead when a write does occur to
+a protected page. For workloads with infrequent old-to-young writes, this
+outperforms card tables.
 
 \section{Per-Page Read Barriers}
 
@@ -44,8 +49,10 @@ The same mechanism supports read barriers for concurrent evacuation:
 \section{Hardware Dirty Tracking}
 
 When \code{vm-page-dirty-p} is backed by hardware page table dirty bits, the
-write barrier \code{barrier-note-write} becomes a no-op. The plan's compiled
-barrier code checks VM features at compile time and emits the appropriate path.
+framework can combine hardware and software barriers: hardware tracks dirty
+pages (coarse granularity), software tracks dirty cards within dirty pages
+(fine granularity). The plan's compiled barrier code checks VM features at
+compile time and emits the appropriate path.
 
 \section{Mezzano Integration}
 
@@ -53,9 +60,20 @@ barrier code checks VM features at compile time and emits the appropriate path.
 (defclass mezzano-vm (vm-binding ring0-mixin has-cas-mixin)
   ((raw-heap-base :initarg :raw-heap-base
     :reader mezzano-raw-heap-base)))
+\end{lstlisting}
+
+Mezzano's constraints: CLOS unavailable in supervisor threads; the GC
+receives an immortal allocator; fixnum CAS and 128-bit CAS via
+\code{\%sys.int}; raw memory access via \code{\%sys.int}; virtual memory
+operations available; semi-fixed heap size.
+
+\begin{lstlisting}[caption={Mezzano memory access.}]
 (defmethod ref-u64 ((vm mezzano-vm) address)
   (mezzano.internals::memref-unsigned-byte-64
     (+ (mezzano-raw-heap-base vm) (* address 8))))
+\end{lstlisting}
+
+\begin{lstlisting}[caption={Mezzano root scanning.}]
 (defmethod vm-scan-roots ((vm mezzano-vm) plan visitor-fn)
   (funcall visitor-fn (object-address nil))
   (funcall visitor-fn
@@ -65,9 +83,3 @@ barrier code checks VM features at compile time and emits the appropriate path.
         while thread
         do (mezzano.internals::scan-thread-stack thread visitor-fn)))
 \end{lstlisting}
-
-Mezzano's constraints: CLOS unavailable in supervisor threads; the GC
-receives an immortal allocator (no access to the Lisp heap allocator);
-fixnum CAS and 128-bit CAS via \code{\%sys.int}; raw memory access via
-\code{\%sys.int}; virtual memory operations available; semi-fixed heap
-size.

@@ -34,26 +34,64 @@ constraints.
 
 \section{VM Feature-Driven Specialization}
 
-VM capabilities (CAS, virtual memory control, headerless cons cells) are
-modeled as feature mixins. Plans and spaces dispatch on VM features at boot
-time to select specialized implementations. The \code{defvm-feature} macro
-generates both a mixin class and a method combination qualifier.
+VM capabilities (CAS, virtual memory control) are modeled as feature mixins.
+Plans and spaces dispatch on VM features at boot time to select specialized
+implementations. The \code{defvm-feature} macro generates both a mixin class
+and a method combination qualifier.
 
 \section{Phase-Aware Bootstrapping}
 
 SICL's bootstrap model~\cite{sicl} runs the same source code in multiple
-phases: host development, bridge, and target execution. In each phase the MOP
-is present for plan composition, but the hot path is progressively replaced by
-generated code.
+phases: host development, bridge (target class creation), and target
+execution. In each phase the MOP layer is present for plan composition, but
+the hot path is progressively replaced by generated code.
+
+This means the same plan definition works during development (with full CLOS
+dispatch) and in production (with compiled direct calls). The transition is
+transparent to the plan author.
 
 \section{Plan Constraints vs.\ Space Constraints}
 
-Plan constraints describe properties spanning the entire collection strategy
-(is it generational? what barrier?). Space constraints describe properties of
-an individual memory region (does it move objects? can it hold mixed
-generations?). This separation follows MMTk's architecture~\cite{mmtk}.
+Plan constraints describe properties spanning the entire collection strategy:
+generational behavior, barrier type, number of generations, forwarding
+requirements.
+
+Space constraints describe properties of an individual memory region: whether
+it moves objects, whether it receives copies, whether it holds mixed
+generations.
+
+This separation follows MMTk's architecture~\cite{mmtk}. It enables plans to
+compose spaces with independently specified behaviors: a plan can use a
+copying nursery (moves-objects = t, mixed-age = nil) alongside a mark-sweep
+mature space (moves-objects = nil, mixed-age = t) without the framework
+requiring special handling for the combination.
+
+\section{Metaclass Infrastructure}
+
+\clamsara{} defines six metaclasses:
+
+\begin{lstlisting}[caption={Metaclass hierarchy.}]
+(defclass clamsara-metaclass (standard-class) ())
+(defclass plan-metaclass (clamsara-metaclass) ())
+(defclass space-metaclass (clamsara-metaclass) ())
+(defclass allocator-metaclass (clamsara-metaclass) ())
+(defclass barrier-metaclass (clamsara-metaclass) ())
+(defclass vm-metaclass (clamsara-metaclass) ())
+\end{lstlisting}
+
+VM capabilities are modeled as feature mixins. Some features imply others:
+
+\begin{lstlisting}[caption={VM feature mixins.}]
+(defclass vm-feature-mixin () ())
+(defclass virtual-memory-mixin (vm-feature-mixin) ())
+(defclass ring0-mixin (virtual-memory-mixin) ())
+(defclass has-cas-mixin (vm-feature-mixin) ())
+(defclass has-cas128-mixin (vm-feature-mixin) ())
+\end{lstlisting}
 
 \section{Address Space Ownership}
 
-The VM binding provides object access through protocol generics. The framework
-calls these generics; the VM implements them against its own memory model.
+The framework never accesses the heap directly. All object access goes through
+the VM binding protocol: \code{vm-object-header}, \code{vm-object-reference},
+\code{vm-scan-roots}, \code{vm-scan-object-references}. The VM decides how
+objects are represented, how metadata is stored, and how roots are scanned.

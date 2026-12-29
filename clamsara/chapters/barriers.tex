@@ -49,7 +49,8 @@ marking~\cite{Dijkstra:1976:ODP}.
 \end{lstlisting}
 
 \code{barrier-note-write} is called after every mutator reference write.
-Collector-internal writes bypass the barrier.
+Collector-internal writes bypass the barrier by calling \code{(setf
+vm-object-reference)} directly.
 
 \code{barrier-note-read} returns the address unchanged by default. Overridden
 by VM bindings for read barriers.
@@ -58,29 +59,64 @@ by VM bindings for read barriers.
 
 When a mutator writes a reference, the barrier marks the card containing the
 source object as dirty. The barrier discriminates old-to-young writes: for
-sticky plans, by log-bit; for separate-space plans, by address range.
+sticky plans, by log-bit (source is old if not logged, target is young if
+logged); for separate-space plans, by address range (source outside nursery,
+target inside nursery).
 
 \begin{lstlisting}[caption={Object barrier: mark card dirty.}]
 (when (and source-old-p target-young-p)
   (let ((idx (card-index source-addr)))
+    (when (zerop (aref (barrier-card-table-cards b) idx))
+      (vector-push-extend idx (barrier-dirty-cards b)))
     (setf (aref (barrier-card-table-cards b) idx) 1)))
 \end{lstlisting}
 
+\subsection{Card Scanning}
+
 Card scanning iterates dirty cards, finds object boundaries using object-start
 bits, and scans reference slots for nursery-bound pointers.
+
+For each dirty card: compute the card's address range
+(\code{card-idx * card-size} to \code{(card-idx + 1) * card-size}). Walk the
+range looking for object starts. For each object start: if the object has
+reference slots, scan each slot. If a slot value falls within the nursery
+range, call the visitor function with the reference and the source object
+address. After scanning, clear the card.
+
+\begin{lstlisting}[caption={Card scanning: per-object logic.}]
+(when (vm-object-has-children-p vm addr)
+  (dotimes (slot (vm-object-reference-count vm addr))
+    (let ((val (vm-object-reference vm addr slot)))
+      (when (and (>= val nursery-start) (< val nursery-end))
+        (funcall scan-fn val addr)))))
+\end{lstlisting}
+
+\subsection{Clear}
+
+\begin{lstlisting}[caption={Barrier clear.}]
+(fill (barrier-card-table-cards b) 0)
+(setf (fill-pointer (barrier-dirty-cards b)) 0)
+\end{lstlisting}
 
 \section{Read Barrier}
 
 A read barrier intercepts pointer reads to detect forwarded objects during
 concurrent evacuation. The \code{barrier-note-read} protocol generic provides
-the hook; VM bindings override it as needed. Mechanisms: software (compiler
-emits a call before each dereference) or hardware (page-protect from-space
-pages; a read faults, the handler forwards the reference).
+the hook; VM bindings override it as needed.
+
+Mechanisms: software (the compiler emits a call before each pointer
+dereference) or hardware (the GC write-protects from-space pages; a mutator
+read to a protected page faults, and the handler forwards the reference).
 
 \section{SATB Barrier}
 
-The SATB barrier captures the pre-write value, preserving the object graph as
-it existed at the start of marking.
+The SATB barrier~\cite{Dijkstra:1976:ODP} captures the pre-write value,
+preserving the object graph as it existed at the start of marking.
+
+\begin{lstlisting}[caption={SATB generics.}]
+(defgeneric satb-enqueue (barrier ref))
+(defgeneric satb-drain (barrier trace-fn))
+\end{lstlisting}
 
 \begin{lstlisting}[caption={SATB: capture pre-write value.}]
 (let ((prev (vm-object-reference vm source-addr slot)))
@@ -89,22 +125,31 @@ it existed at the start of marking.
   (setf (vm-object-is-logged-p vm source-addr) t))
 \end{lstlisting}
 
-Enqueue adds the pre-write value to a pre-allocated ring buffer.
-
 \begin{lstlisting}[caption={SATB enqueue.}]
 (let ((tail (satb-queue-tail b)))
   (setf (aref (satb-queue b) tail) ref
         (satb-queue-tail b) (mod (1+ tail) (satb-queue-capacity b))))
 \end{lstlisting}
 
+\code{satb-drain} processes all enqueued references at the end of the marking
+phase.
+
 \section{Barrier Compilation}
 
 At boot time, the barrier's \code{compile-to-functions} method generates
-barrier functions. On VMs with \code{virtual-memory-mixin}, the write barrier
-is a no-op (hardware dirty tracking).
+barrier functions. Hardware dirty tracking (via \code{virtual-memory-mixin})
+and software card tables can coexist: hardware tracks dirty pages (coarse
+granularity), software tracks dirty cards within dirty pages (fine
+granularity). The framework supports both simultaneously.
 
 \section{Per-Mutator Barrier State}
 
 Each \code{mutator-context} holds a reference to the plan's barrier.
 Collector-internal writes bypass the barrier by calling \code{(setf
 vm-object-reference)} directly.
+
+\section{Barrier Metaclass}
+
+\code{barrier-metaclass} validates: \code{object-barrier} subclasses implement
+\code{barrier-card-scan}; \code{satb-barrier} subclasses implement
+\code{satb-enqueue} and \code{satb-drain}.

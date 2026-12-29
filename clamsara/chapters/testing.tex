@@ -34,6 +34,10 @@ The sanity checker verifies invariants after every GC cycle:
     allocated before the last nursery GC.
 \end{enumerate}
 
+The sanity checker computes the live set via BFS from roots, then verifies
+each invariant against the live set. Errors are collected and reported with
+the object address and the failed check.
+
 \section{Required Test Coverage}
 
 Every collector must test: allocation, dead object reclamation, transitive
@@ -43,8 +47,9 @@ full heap.
 
 Generational collectors must additionally test: minor GC preserves mature
 objects, promotion of aged nursery objects, card table dirtying and scanning,
-mature-to-nursery pointer tracking, major GC after multiple minor GCs.
+mature-to-nursery pointer tracking, major GC after multiple minor GCs,
+survivor threshold behavior.
 
 Sticky generational collectors must additionally test: log bit promotion,
 mixed-age space identification, dead young objects reclaimed while mature
-objects survive, nursery GC followed by major GC.
+objects survive, nursery GC followed by major GC, mature-dead-ratio tracking.

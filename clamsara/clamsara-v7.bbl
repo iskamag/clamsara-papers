@@ -43,6 +43,11 @@ Richard Jones, Antony Hosking, and Eliot Moss.
   Management}.
 \newblock Chapman and Hall/CRC, 2011.
 
+\bibitem[KdRB91]{Kiczales:1991:AMP:574212}
+Gregor Kiczales, Jim des Rivi\`{e}res, and Daniel~G. Bobrow.
+\newblock {\em The Art of the Metaobject Protocol}.
+\newblock MIT Press, 1991.
+
 \bibitem[Str]{sicl}
 Robert Strandh.
 \newblock Sicl: A self-hosted common lisp implementation.
@@ -59,6 +64,11 @@ David Ungar.
 \newblock Generation scavenging: A non-disruptive high performance storage
   reclamation algorithm.
 \newblock Technical report, University of California, Berkeley, 1984.
+
+\bibitem[Ver18]{verna2018}
+Didier Verna.
+\newblock Reifiable method combinations.
+\newblock In {\em Proceedings of the European Lisp Symposium (ELS)}, 2018.
 
 \bibitem[Ver23]{verna2023}
 Didier Verna.

@@ -6,8 +6,15 @@ protocol that \clamsara{} exposes for snapshot integration.
 
 \section{Motivation}
 
-The GC already tracks dirty pages (via card table or hardware dirty bits). The
-snapshot system can reuse this knowledge instead of walking the heap.
+When both the memory manager and the snapshot system track dirty pages, they
+duplicate work. \clamsara{} exposes the GC's dirty-page knowledge (from the
+card table or hardware dirty tracking) so the snapshot layer can produce a
+page-modification list without walking the heap.
+
+For Mezzano, this means the snapshot system can persist only the pages that
+were modified since the last snapshot, instead of dumping the entire heap.
+Combined with copy-on-write page mapping, this enables incremental snapshots
+that run concurrently with the application.
 
 \section{GC Event Protocol}
 
@@ -39,7 +46,8 @@ iterate pages, query \code{vm-page-dirty-p}, clear after reading.
 
 \section{Forwarding Notification}
 
-For copying collectors, the snapshot system must be notified of forwarding:
+For copying collectors, the snapshot system must be notified of forwarding so
+that persisted references remain valid:
 
 \begin{lstlisting}[caption={Forwarding notification.}]
 (defmethod space-trace-object :after

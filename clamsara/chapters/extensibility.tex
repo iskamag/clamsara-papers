@@ -3,7 +3,8 @@
 
 \section{Custom Spaces}
 
-A new space type inherits from \code{space} and contributes code fragments:
+A new space type inherits from \code{space} and contributes code fragments.
+The space metaclass validates the new class at finalization time.
 
 \begin{lstlisting}[caption={A sliding space.}]
 (defclass sliding-space (collectable-space)
@@ -18,7 +19,14 @@ A new space type inherits from \code{space} and contributes code fragments:
     (setf (vm-object-forwarding-pointer vm ref) dst)
     (tracer-enqueue tracer dst)
     dst))
+(defmethod space-sweep ((space sliding-space) vm)
+  (slide-reset space))
 \end{lstlisting}
+
+The sliding space composes with existing plans via inheritance. A plan that
+uses a sliding space as its nursery and a mark-sweep space as its mature
+region gets a sliding generational collector without modifying any existing
+code.
 
 \section{Custom Barriers}
 

@@ -49,13 +49,41 @@ A plan composes spaces, barriers, and allocators into a complete collector.
 (defgeneric plan-allocate (plan size space-designator))
 (defgeneric plan-get-space (plan designator))
 (defgeneric plan-handle-allocation-failure (plan size space-designator))
+(defgeneric plan-collect-phase (plan cycle-kind))
+(defgeneric plan-prepare (plan &key cycle-kind))
+(defgeneric plan-release (plan &key cycle-kind))
+(defgeneric plan-copy-semantics (plan &key source-type-tag))
+\end{lstlisting}
+
+\section{Plan Components}
+
+\begin{lstlisting}[caption={Collector state and stats.}]
+(defclass collector-state ()
+  ((plan :initarg :plan :reader collector-state-plan)
+   (phase :initarg :phase :reader collector-state-phase)
+   (forwarding :initform nil :accessor collector-state-forwarding)))
+(defclass plan-stats ()
+  ((gc-count :initform 0 :accessor plan-stats-gc-count)
+   (gc-time :initform 0.0 :accessor plan-stats-gc-time)))
+(defclass sticky-space-metrics ()
+  ((live-young-bytes :initform 0 :accessor space-live-young-bytes)
+   (dead-mature-bytes :initform 0 :accessor space-dead-mature-bytes)))
+\end{lstlisting}
+
+\begin{lstlisting}[caption={Plan initialization and function table.}]
+(defgeneric plan-initialize-spaces (plan vm heap-size))
+(defgeneric plan-function-table (plan))
+(defgeneric plan-minor-gc-count (plan))
 \end{lstlisting}
 
 \section{GC Phase Method Combination}
 
 Collection proceeds through phases in order: prologue, mark, sweep, compact,
 release, epilogue. The \code{gc-phase} method combination expresses this. A
-plan defines its collection using phase-qualified methods:
+plan defines its collection using phase-qualified methods. The method
+combination assembles these into a single function at boot time: the
+most-specific method for each phase qualifier is called in order, wrapped by
+any \code{:around} method.
 
 \begin{lstlisting}[caption={SemiSpace phases.}]
 (defmethod plan-collect-phase :prologue ((plan semispace-plan) cycle-kind)
@@ -71,8 +99,16 @@ plan defines its collection using phase-qualified methods:
   (vm-resume-mutators (plan-vm plan)))
 \end{lstlisting}
 
-The method combination assembles these into a single function at boot time.
-An \code{:around} method wraps the phase sequence for timing and statistics.
+An \code{:around} method wraps the phase sequence for timing and statistics:
+
+\begin{lstlisting}[caption={Around method for timing.}]
+(defmethod plan-collect-phase :around ((plan plan) cycle-kind)
+  (let ((start (get-internal-run-time)))
+    (call-next-method)
+    (incf (plan-stats-gc-time (plan-stats plan))
+          (/ (- (get-internal-run-time) start)
+             internal-time-units-per-second))))
+\end{lstlisting}
 
 \section{Generational Plan Trait}
 
@@ -86,6 +122,28 @@ An \code{:around} method wraps the phase sequence for timing and statistics.
     :accessor plan-last-major-gc-minor-count)))
 \end{lstlisting}
 
+\subsection{Sticky Plan Trait}
+
+Sticky generational plans share a single space between nursery and mature
+objects. The log bit discriminates young from mature. Promotion is in-place
+(clear log bit). Nursery sweep reclaims only dead young objects.
+
+\begin{lstlisting}[caption={Sticky trait.}]
+(defclass sticky-plan-trait (generational-plan-trait)
+  ()
+  (:documentation "Sticky generational: single mixed-age space,
+   log-bit discrimination, in-place promotion."))
+\end{lstlisting}
+
+\subsection{Decision Policy}
+
+\begin{lstlisting}[caption={Decision generics.}]
+(defgeneric should-minor-gc-p (plan))
+(defgeneric nursery-exhausted-p (plan))
+(defgeneric mature-dead-ratio-exceeded-p (plan))
+(defgeneric plan-max-minor-gcs-before-major (plan))
+\end{lstlisting}
+
 The \code{:around} method on \code{plan-collect} decides minor vs.\ major:
 
 \begin{lstlisting}[caption={Generational decision.}]
@@ -96,6 +154,20 @@ The \code{:around} method on \code{plan-collect} decides minor vs.\ major:
       (if (should-minor-gc-p plan)
           (gen-minor-collect plan)
           (call-next-method))))
+\end{lstlisting}
+
+Three conditions gate minor vs.\ major:
+
+\begin{enumerate}
+  \item \textbf{Minor count cap.} After $N$ minor collections since the last
+    major (default 32), force major.
+  \item \textbf{Nursery exhaustion.} If nursery occupancy exceeds 75\%,
+    trigger major.
+  \item \textbf{Mature dead ratio (sticky only).} When dead mature bytes
+    exceed $2 \times$ live nursery bytes, trigger major.
+\end{enumerate}
+
+\begin{lstlisting}[caption={should-minor-gc-p.}]
 (defmethod should-minor-gc-p ((plan generational-plan-trait))
   (and (not (plan-gc-requested plan))
        (< (plan-minor-gc-count plan)
@@ -121,3 +193,15 @@ The \code{:around} method on \code{plan-collect} decides minor vs.\ major:
 the plan must have \code{needs-log-bit = t}. If \code{nursery-kind = :copying},
 the nursery must have \code{moves-objects = t} and a mature space must have
 \code{accepts-copies = t}.
+
+\section{Allocation Failure Escalation}
+
+For non-generational plans: try alloc, full collection, try alloc, signal
+\code{heap-exhausted}.
+
+For generational plans: try alloc, minor GC, try alloc, major GC, try alloc,
+signal \code{heap-exhausted}.
+
+For sticky plans: try alloc, \code{sticky-nursery-collect}, try alloc,
+\code{sticky-major-collect} (direct call, bypasses \code{plan-collect} to
+avoid infinite nursery loop), try alloc, signal \code{heap-exhausted}.

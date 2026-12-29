@@ -23,20 +23,26 @@ developer composes collection strategies from spaces, allocators, and barriers.
 
 \section{SICL}
 
-SICL~\cite{sicl} influences the bootstrap model~\cite{Strandh:2014:RMI:2635648.2635656} and
-the headerless cons cell design.
+SICL~\cite{sicl} influences the bootstrap model~\cite{Strandh:2014:RMI:2635648.2635656}
+and the headerless cons cell design.
 
 \section{Method Combinations}
 
 Verna's work on making method combinations properly specified and
-portable~\cite{verna2023} provides the foundation for the \code{gc-phase}
-method combination.
+portable~\cite{verna2018,verna2023} provides the foundation for the
+\code{gc-phase} method combination.
 
 \section{Shader Compilation}
 
 Shinmera's CLOS-based shader composition~\cite{shinmera-shaders} demonstrates
 compiling class hierarchies into target code. \clamsara{}'s
 \code{compile-to-functions} follows the same pattern.
+
+\section{The Art of the Metaobject Protocol}
+
+Kiczales, des Rivi\`{e}res, and Bobrow~\cite{Kiczales:1991:AMP:574212}
+provide the foundational concepts of metaclasses, method combinations, and
+reflective computation that \clamsara{} builds upon.
 
 \section{The Garbage Collection Handbook}
 

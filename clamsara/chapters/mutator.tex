@@ -3,8 +3,8 @@
 
 \section{Mutator Context}
 
-Each thread has a \code{mutator-context} holding per-thread allocation state
-and a reference to the plan's barrier.
+Each thread has a mutator context holding per-thread allocation state, a
+reference to the plan's barrier, and the TLAB.
 
 \begin{lstlisting}[caption={Mutator context.}]
 (defclass mutator-context ()
@@ -16,7 +16,20 @@ and a reference to the plan's barrier.
    (allocators :accessor mutator-allocators)))
 \end{lstlisting}
 
-\section{TLAB Fast Path}
+Thread-local lookup: on Mezzano, a TLS slot identifies the active
+\code{mutator-context}. On the simulator, a host thread-local special variable.
+
+\section{TLAB}
+
+A TLAB (Thread-Local Allocation Buffer) is a contiguous region of the heap
+reserved for a single thread. The thread allocates by bumping the cursor; no
+synchronization is needed. When the TLAB is exhausted, the thread refills it
+from the shared space allocator.
+
+The framework defines the TLAB protocol: cursor, limit, and refill logic.
+The VM's compiler emits inline allocation fast-paths that read the TLAB.
+Neither system fully owns the TLAB; it is an interface point between the
+framework and the VM.
 
 \begin{lstlisting}[caption={TLAB allocation.}]
 (declaim (inline tlab-alloc))
@@ -30,13 +43,69 @@ and a reference to the plan's barrier.
         nil)))
 \end{lstlisting}
 
-Slow path: refill from the shared space allocator. On VMs with
-\code{has-cas-mixin}, the shared bump pointer is acquired via atomic CAS.
+\subsection{TLAB Refill}
+
+Slow path: refill the TLAB from the shared space allocator. On VMs with
+\code{has-cas-mixin}, the shared bump pointer is acquired via atomic CAS. On
+VMs without, a per-allocator lock is used. TLAB size is
+$\max(8 \times \text{requested}, 2 \times \text{page size})$.
+
+\begin{lstlisting}[caption={TLAB refill.}]
+(defun tlab-refill (mutator size)
+  (let* ((plan (mutator-plan mutator))
+         (space (plan-get-space plan :default))
+         (alloc (space-allocator space))
+         (tlab-size (max (* size 8) (* (vm-page-size-words (plan-vm plan)) 2))))
+    (let ((block (alloc alloc tlab-size)))
+      (when block
+        (setf (mutator-tlab-cursor mutator) (address-index block)
+              (mutator-tlab-limit mutator) (+ (address-index block) tlab-size)
+              (mutator-tlab-space mutator) space)
+        t))))
+\end{lstlisting}
+
+\section{Allocation Failure}
+
+\begin{lstlisting}[caption={Allocation failure.}]
+(defgeneric plan-handle-allocation-failure (plan size space-designator))
+\end{lstlisting}
+
+For generational plans, this tries minor GC first, then major GC if the minor
+GC did not free enough memory.
+
+\section{Allocator Selector}
+
+The allocator selector maps object properties to allocators. The plan defines
+the mapping at initialization time. The VM's compiler uses it to emit the
+correct allocation path for each object type.
+
+\begin{lstlisting}[caption={Allocator selector.}]
+(defclass allocator-selector ()
+  ((default :initarg :default :accessor selector-default)
+   (mappings :initform (make-hash-table :test 'eq)
+    :accessor selector-mappings)))
+(defun selector-allocate (selector size type-keyword)
+  (let ((alloc (or (gethash type-keyword (selector-mappings selector))
+                   (selector-default selector))))
+    (alloc alloc size)))
+\end{lstlisting}
+
+The selector maps type keywords to allocators. The plan registers mappings at
+initialization:
+
+\begin{lstlisting}[caption={Registering allocator mappings.}]
+(setf (gethash :los (selector-mappings selector)) los-allocator)
+(setf (gethash :cons (selector-mappings selector)) cons-allocator)
+(setf (gethash :pinned (selector-mappings selector)) pinned-allocator)
+\end{lstlisting}
+
+\code{plan-allocate} consults the selector. The plan decides which types map
+to which allocators.
 
 \section{Tracer}
 
-The tracer manages a pre-allocated ring buffer work queue for transitive
-closure.
+The tracer manages a pre-allocated work queue for transitive closure. The
+queue is a ring buffer backed by a \code{simple-vector}.
 
 \begin{lstlisting}[caption={Tracer class.}]
 (defclass tracer ()
@@ -48,47 +117,88 @@ closure.
    (trace-fn-enqueues-p :accessor tracer-trace-fn-enqueues-p)))
 \end{lstlisting}
 
-\subsection{Enqueue and Dequeue}
+\subsection{Protocol}
 
-\begin{lstlisting}[caption={Queue operations.}]
-(declaim (inline tracer-enqueue tracer-dequeue tracer-empty-p))
-(defun tracer-enqueue (tracer ref)
-  (let ((tail (tracer-tail tracer)))
-    (setf (svref (tracer-queue tracer) tail) ref)
-    (setf (tracer-tail tracer)
-          (logand (1+ tail) (1- (tracer-capacity tracer))))))
-(defun tracer-dequeue (tracer)
-  (let ((head (tracer-head tracer)))
-    (prog1 (svref (tracer-queue tracer) head)
-      (setf (tracer-head tracer)
-            (logand (1+ head) (1- (tracer-capacity tracer)))))))
-(defun tracer-empty-p (tracer)
-  (= (tracer-head tracer) (tracer-tail tracer)))
-\end{lstlisting}
+The tracer protocol has three operations:
+
+\begin{itemize}
+  \item \code{tracer-enqueue}: add a reference to the queue.
+  \item \code{tracer-dequeue}: remove and return a reference.
+  \item \code{tracer-empty-p}: true if the queue is empty.
+\end{itemize}
 
 \subsection{Queue Processing}
 
+\code{tracer-process-queue} drains the queue. For each reference, it calls
+\code{tracer-visit-object} which scans the object's reference slots. For each
+child reference, the trace function is called. If the trace function does not
+enqueue (non-copying collectors), the caller enqueues the result.
+
 \begin{lstlisting}[caption={Queue processing.}]
 (defun tracer-process-queue (tracer)
-  (flet ((scan-ref (child slot-idx)
-           (declare (ignore slot-idx) (dynamic-extent #'scan-ref))
-           (funcall (tracer-trace-fn tracer) child)))
-    (declare (dynamic-extent #'scan-ref))
-    (loop until (tracer-empty-p tracer)
-          for ref = (tracer-dequeue tracer)
-          do (vm-scan-object-references (tracer-vm tracer) ref #'scan-ref))))
+  (loop until (tracer-empty-p tracer)
+        for ref = (tracer-dequeue tracer)
+        do (tracer-visit-object tracer ref)))
 \end{lstlisting}
 
-The \code{scan-ref} closure is declared \code{dynamic-extent}. At boot time,
-\code{compile-to-functions} replaces it with a pre-compiled function.
-
 \section{Work-Packet Scheduler}
+
+The scheduler organizes GC work into packets and distributes them across
+workers.
 
 \begin{lstlisting}[caption={Scheduler.}]
 (defclass gc-work-scheduler ()
   ((plan :initarg :plan :reader scheduler-plan)
-   (buckets :accessor scheduler-buckets)))
+   (buckets :accessor scheduler-buckets
+    :documentation "Simple-vector of work buckets, one per phase.")
+   (worker-count :initarg :worker-count :initform 1
+    :accessor scheduler-worker-count)))
 \end{lstlisting}
 
-Single-threaded initially. The structure is present for future multi-threaded
-execution.
+\begin{lstlisting}[caption={Scheduler generics.}]
+(defgeneric scheduler-add-work (scheduler work))
+(defgeneric scheduler-run-all (scheduler))
+(defgeneric scheduler-schedule-collection (scheduler plan))
+(defgeneric scheduler-steal-work (scheduler))
+\end{lstlisting}
+
+Work packets are \code{lambda} forms stored in pre-allocated
+\code{simple-vector}s. Each bucket corresponds to a GC phase (mark, sweep,
+etc.). Workers execute packets from their assigned bucket; if a bucket is
+empty, a worker steals from another worker's bucket.
+
+\begin{lstlisting}[caption={Work execution.}]
+(defmethod scheduler-run-all ((scheduler gc-work-scheduler))
+  (let ((queue (scheduler-work-queue scheduler)))
+    (when queue
+      (loop until (= (scheduler-queue-head scheduler)
+                     (scheduler-queue-tail scheduler))
+            for head = (scheduler-queue-head scheduler)
+            for cap = (scheduler-queue-capacity scheduler)
+            for work = (aref queue head)
+            do (setf (scheduler-queue-head scheduler) (mod (1+ head) cap))
+            when (functionp work)
+              do (funcall work)))))
+\end{lstlisting}
+
+\section{Concurrent Marking}
+
+\begin{lstlisting}[caption={Concurrent traits.}]
+(defclass concurrent-marking-trait ()
+  ((marking-thread :accessor cm-marking-thread)
+   (mark-phase :accessor cm-mark-phase :initform :idle)))
+(defclass concurrent-collector-trait ()
+  ((concurrent-mode :accessor cc-concurrent-mode
+    :initform :stop-the-world)))
+\end{lstlisting}
+
+\begin{lstlisting}[caption={Concurrent generics.}]
+(defgeneric cm-start-concurrent-mark (plan))
+(defgeneric cm-drain-mark-buffers (plan))
+(defgeneric cm-is-marking-active-p (plan))
+(defgeneric cc-enter-concurrent-mode (plan))
+(defgeneric cc-enter-stw-mode (plan))
+\end{lstlisting}
+
+These are scaffolding for future concurrent collection. The initial nine
+plans do not use them.

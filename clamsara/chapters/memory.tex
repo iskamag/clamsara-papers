@@ -3,22 +3,19 @@
 
 \section{Address Representation}
 
-An address is a fixnum. The VM defines what address bits mean.
+An address is an \code{(unsigned-byte 64)}. The VM defines what address bits
+mean: a word index into a flat array (simulator), a tagged pointer (Mezzano),
+a CFFI pointer (native VM), or any other representation.
 
-\begin{lstlisting}[caption={Address type and operations.}]
-(deftype address () 'fixnum)
-(declaim (inline make-address address-index address-equal address+ address-))
-(defun make-address (index) index)
-(defun address-index (addr) addr)
-(defun address-equal (a b) (= a b))
-(defun address+ (addr offset) (+ addr offset))
-(defun address- (addr offset) (- addr offset))
+\begin{lstlisting}[caption={Address type.}]
+(deftype address () '(unsigned-byte 64))
 \end{lstlisting}
 
 \section{Object Layout}
 
 Objects are contiguous ranges of words. Word~0 is the header; words~1 through
-$N$ are reference slots.
+$N$ are reference slots. The total words occupied by an object is $1 +
+\text{slot count}$.
 
 \section{Header Layout}
 
@@ -28,25 +25,48 @@ $$\underbrace{\texttt{size}}_{24} \,|\, \underbrace{\texttt{type-tag}}_{8}
 \,|\, \underbrace{\texttt{gc-flags}}_{16} \,|\,
 \underbrace{\texttt{spare}}_{16}$$
 
-\begin{lstlisting}[caption={Header construction.}]
+\begin{lstlisting}[caption={Header constants.}]
 (defconstant +header-size-shift+ 0)
 (defconstant +header-size-bits+ 24)
 (defconstant +header-type-shift+ 24)
 (defconstant +header-type-bits+ 8)
 (defconstant +header-flags-shift+ 32)
+\end{lstlisting}
+
+\begin{lstlisting}[caption={Header construction.}]
 (defun make-object-header (size &key (type-tag 0) (flags 0))
   (logior (ash size +header-size-shift+)
           (ash type-tag +header-type-shift+)
           (ash flags +header-flags-shift+)))
-(defun header-size (header)
-  (ldb (byte +header-size-bits+ +header-size-shift+) header))
-(defun header-type-tag (header)
-  (ldb (byte +header-type-bits+ +header-type-shift+) header))
 \end{lstlisting}
 
 Type tags: 0 = object, 1 = cons, 2 = array, 3 = function, 4 = hash-table,
 5 = struct. GC flags (bits 32--47) are convenience mirrors of metadata, not
 authoritative.
+
+\subsection{Headerless Cons Cells}
+
+When the plan uses a cons space, cons cells occupy exactly two words: CAR at
+word 0 and CDR at word 1, with no header. The cons space allocator hands out
+2-word blocks. The tracer reads CAR and CDR directly and enqueues them for
+transitive closure.
+
+\begin{lstlisting}[caption={Headerless cons tracing.}]
+(defmethod space-trace-object ((space cons-space-trait) vm ref tracer
+                                &key cycle-kind trace-kind copy-semantics)
+  (declare (ignore cycle-kind trace-kind copy-semantics))
+  (when tracer
+    (let ((car-ref (vm-object-reference vm ref 0))
+          (cdr-ref (vm-object-reference vm ref 1)))
+      (when (and car-ref (not (zerop car-ref)) (vm-valid-reference-p vm car-ref))
+        (tracer-enqueue tracer car-ref))
+      (when (and cdr-ref (not (zerop cdr-ref)) (vm-valid-reference-p vm cdr-ref))
+        (tracer-enqueue tracer cdr-ref))))
+  ref)
+\end{lstlisting}
+
+Sweep is a no-op: cons cells have no mark bits and are reachable if
+referenced.
 
 \section{VM-Defined Constants}
 
@@ -80,6 +100,11 @@ is the VM's responsibility.
 GC flags are stored in side metadata, separate from the object payload. The
 specific layout is VM-defined. The framework accesses metadata through the VM
 binding protocol.
+
+Side metadata is the sole authoritative source for mark, log, pin, age, and
+object-start. The object header GC-flags field contains convenience mirrors
+(correctness must not depend on header flags). There is no header mark flag;
+the mark bit lives exclusively in side metadata.
 
 \subsection{Metadata Kinds}
 
@@ -119,24 +144,40 @@ Each kind of metadata chooses its storage independently:
   \item After sweep: bulk clear sets all mark bits to zero.
 \end{enumerate}
 
+\textbf{Invariant:} After the sweep phase returns, the mark bit is zero for
+every heap word.
+
 \subsection{Forwarding}
 
 For stop-the-world collectors, forwarding pointers are stored in-object: the
-dead object's first word is overwritten with a tagged forwarding address.
-
-\begin{lstlisting}[caption={Forwarding operations.}]
-(defun object-forwarded-p (addr)
-  (logbitp 0 (heap-ref addr)))
-(defun object-forwarding-address (addr)
-  (ash (heap-ref addr) -1))
-(defun set-object-forwarding (src dst)
-  (setf (heap-ref src) (logior (ash dst 1) 1)))
-\end{lstlisting}
+dead object's first word is overwritten with a tagged forwarding address. The
+VM binding provides \code{vm-object-is-forwarded-p} and
+\code{vm-object-forwarding-pointer} to access forwarding state.
 
 For concurrent collectors, a separate forwarding table is allocated. The
 placement is controlled by the \code{metadata-spec} for the forwarding kind.
 
-\subsection{Generation Metadata}
+\textbf{Invariant:} After the release phase returns, no forwarding pointers
+remain; root slots have been updated to point to forwarded destinations.
+
+\subsection{Log Bit}
+
+The log bit tracks whether an object has been logged in the remembered set.
+For sticky generational plans, the log bit serves as the young/mature
+discriminator: newly allocated objects start with the log bit set (young);
+surviving objects have their log bit cleared (promoted to mature).
+
+\textbf{Invariant:} In sticky generational plans, exactly young objects have
+the log bit set between nursery GCs.
+
+\subsection{Age}
+
+Age is a 4-bit field (0--15) that counts how many nursery collections an
+object has survived. Age is incremented during nursery GC for surviving young
+objects, saturating at 15. Age is reset to 0 on promotion (copying
+generational) or on major GC (sticky generational).
+
+\subsection{Generation}
 
 Generation is a plan-level concern. For copying generational plans, generation
 is derived from space membership: nursery objects are generation~0, mature
@@ -148,6 +189,8 @@ field in side metadata.
 \begin{lstlisting}[caption={Memory access generics.}]
 (defgeneric ref-u64 (vm address))
 (defgeneric (setf ref-u64) (value vm address))
+(defgeneric ref-word (vm address))
+(defgeneric (setf ref-word) (value vm address))
 \end{lstlisting}
 
 \section{Atomic Operations}
