@@ -82,6 +82,16 @@ opaque schema. Known/description queries dispatch on the owner.
 registered unavailable count.
 \par}
 
+When a profile composes publication owners around collection, its complete
+response follows their acknowledged successor publication, not merely the
+collector's last payload write or stop release. The caller record is filled
+once at that outer boundary. A normally returning callback that revoked
+admission cannot make the response complete. An unknown publication exit keeps
+the actual owner claims and fences further entry; it does not undo an already
+committed reclamation. Expected no-effect admission or stop refusal travels as
+an owned refusal receipt through the composed owners before public rejection.
+The class of a signaled condition is not such a receipt.
+
 Public scope/algorithm/cause/owner/capacity rejection signals before heap or
 record mutation; the automatic entry instead returns \code{:rejected}. An
 existing collector/image owner yields \code{:collection-busy} without waiting.
@@ -151,6 +161,11 @@ retry after \code{:complete}. Retained stops escalation; rejected \may{} wait fo
 foreign owner or report outside no-allocation code. Each stage runs once. The
 construction route fixes domain-to-scope, kinds, size/alignment and destination;
 large/pinned objects need compatible admitted spaces.
+Routes are proper \code{(domain space scope)} declarations with unique
+\code{eql} domains, a space belonging to this plan, and an admitted scope.
+Construction rejects malformed, foreign, ambiguous or unsupported declarations
+before publication and retains a private copy. Later mutation of the caller's
+declaration cannot change the bound allocation destination or escalation scope.
 
 \section{Composed reference stores}
 
@@ -174,6 +189,7 @@ large/pinned objects need compatible admitted spaces.
 (defgeneric barrier-contribution-transform
     (contribution reservation context operation location old candidate))
   ; => effective-candidate, :complete/:retry
+  ; or nil, :rejected, preallocated-error-condition
 (defgeneric barrier-contribution-before-exposure
     (contribution reservation context operation location old final))
 (defgeneric barrier-contribution-after-exposure
@@ -203,6 +219,29 @@ inputs, and derives the location again before reentry. A stored
 \code{barrier-compare-exchange} returns the read-path-processed observed value,
 a success boolean and \code{:complete}. The runtime exposes ordinary language loads,
 stores and CAS through these configured entries.
+
+A transform \may{} report a known contract refusal by normally returning nil,
+\code{:rejected}, and an owner-preallocated error condition. This explicit result
+certifies failure atomicity before exposure: the slot is unchanged, no value has
+been exposed, and every completed reservation remains cancelable. It \mustnot{}
+retain a borrowed location or an unrooted raw candidate in the condition. The
+driver cancels every owned reservation in reverse order, including the full CAS
+read/write union, releases its guard and invocation pin, and only then signals
+that exact condition. Rejection does not itself close the collection owner. A
+condition handler therefore observes settled driver ownership. Enclosing client-owned location/provider
+borrows still belong to their own scopes and unwind normally; recovery or waiting
+\must{} first leave those protected scopes and derive locations again. No returned
+raw value accompanies rejection. Aggregate \code{:bulk} rejection likewise cancels
+each aggregate reservation once and leaves every slot unchanged.
+
+This result is distinct from a callback that signals or throws: the driver cannot
+infer failure atomicity from a condition's class or identity. Such unknown exits,
+malformed rejection results, failed cancellation, and faults after exposure retain
+the closed fatal path and unresolved obligations. Only the normal explicit
+transform result admits this refusal; reserve/admit retry and non-failing exposure
+callbacks retain their existing contracts. Conditions and their bounded delivery
+path \must{} be admitted before execution; constructing a condition in supervisor
+code is forbidden.
 
 \code{barrier-bulk-store} applies one aggregate insertion event to several
 reference locations in a single protected interval. It exists so a rule
@@ -243,8 +282,19 @@ returns the transformed observed value, false, \code{:complete}. Thus failed
 CAS cannot bypass forwarding, marking or exposure and commits no write delta.
 
 On store or matched CAS, write transforms receive the same raw old encoding and
-the preceding candidate, producing one final new value; observing rules leave it
-unchanged. After all fallible transforms, applicable read and write
+the preceding candidate, producing one final new value. A \code{:observe} rule
+does not run a transform. A \code{:observe-final} rule runs its
+\code{barrier-contribution-transform} method after every transformer, receiving
+that final candidate and the same raw old encoding. It returns the exact same
+encoding and \code{:complete}, nil and \code{:retry}, or the explicit pre-exposure
+\code{:rejected} result above; it cannot replace the candidate. This is the
+fallible point for target-epoch or directory admission.
+For reads it checks the processed observed value; on CAS mismatch only read
+rules perform this check. For bulk it checks the whole equal-length final
+sequence once, preserving each position's exact encoding. Sequences supplied
+to contribution methods are borrowed read-only, and a returned sequence of a
+different length or encoding rejects before exposure. Construction requires
+the final-check method and orders it after transformers. After all fallible transforms and checks, applicable read and write
 before-exposure methods run in the global contribution order and cannot fail.
 The core performs its one release store, then after-exposure methods consume
 reservations without failure. A read performs no store and exposes only its
@@ -318,6 +368,15 @@ This changes scratch reuse, not the sequential driver's
 quiescence contract. The dense trace reservation and linear space lookup remain
 scaling limits; this mechanism alone establishes neither concurrent tracing nor
 Evha domain progress.
+
+When the cold metadata owner proves resolved natural fixnum address bounds and
+each participating Space extent fits an unsigned 32-bit offset, the source and
+work address planes use ordinary \code{(simple-array (unsigned-byte 32) (*))}
+resource declarations. They store one plus the byte offset in the recorded
+Space; zero is unused. Decoding checks the exact geometry before arithmetic.
+The other five object planes, logical capacities, and ownership receipts remain
+unchanged. Unproved or bignum geometry keeps the original absolute-value planes.
+This storage reduction alone does not meet the aggregate storage budget.
 
 A cycle records scope, root coverage, liveness epoch, phase, work and reclaim
 permission. During the conditional phases \code{object-live-p} reports the
@@ -512,6 +571,15 @@ exact original encoding; a retained in-scope reference is corrected through
 \code{trace-reference}; a dead in-scope weak reference uses the descriptor's
 cleared immediate. A dead ephemeron clears its value and,
 when specified, its key; otherwise the inactive key bits remain unobservable.
+The owner query \code{conditional-descriptor-count} reserves a complete dense
+span before mapping each source; each borrowed
+\code{conditional-location-ordinal} reply must agree with that count.
+Staging, validation and commit each enumerate that source once;
+each ordinal must occur exactly once, with the expected tagged identity and
+exact encodings. Duplicate, missing, substituted or inconsistent descriptors
+reject. Callback order need not remain stable. Batch bookkeeping and callback
+work are linear in the staged descriptor count; this bound does not include
+the collector's independent ephemeron fixed-point computation.
 \item Sequential judgment excludes foreign conditional writers through commit.
 A concurrent profile closes their composed-barrier epochs, revalidates the whole
 vector and commits under each source/pair guard. It re-enumerates fresh locations

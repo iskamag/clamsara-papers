@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parent
-main = (root / "clamsara-v15.tex").read_text()
+main = (root / "clamsara-v16.tex").read_text()
 chapters = [root / (name + ".tex") for name in re.findall(r"\\input\{([^}]+)\}", main)]
 texts = [p.read_text() for p in chapters]
 body = "\n".join(texts)
@@ -28,8 +28,8 @@ for path, text in zip(chapters, texts):
         blocks.append((path.name, number, match.group(1)))
 
 driver = r'''
-(defpackage #:v15-listing-check (:use #:common-lisp))
-(in-package #:v15-listing-check)
+(defpackage #:v16-listing-check (:use #:common-lisp))
+(in-package #:v16-listing-check)
 (let ((*read-eval* nil) (count 0) (declarations 0))
   (dolist (path (cdr sb-ext:*posix-argv*))
     (with-open-file (stream path)

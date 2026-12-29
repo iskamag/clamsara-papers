@@ -26,6 +26,8 @@ integrations are optional bindings owned by those integrations.
 (defgeneric initialize-component (component context))
 (defgeneric validate-component (component configuration))
 (defgeneric activate-component (component context))
+(defgeneric drain-component (component configuration))
+  ; => :complete, nil or :retained, stable-reason
 (defgeneric deactivate-component (component context))
 (defgeneric construct-plan (plan clients)) ; => configuration
 (defgeneric shutdown-configuration (configuration))
@@ -80,6 +82,10 @@ integrations are optional bindings owned by those integrations.
   ; => base, exclusive-limit, present-p
 (defgeneric release-construction-resource (construction identity handle))
   ; => no values; bounded/idempotent after unpublished unwind or shutdown
+(defgeneric register-construction-acquisition-abort
+  (construction provider kind identity capability)) ; => capability, :recorded
+(defgeneric construction-cleanup-failure (construction))
+  ; => nil, retained cleanup ERROR condition, or :non-local-exit
 \end{lstlisting}
 
 \code{clients} supplies the object model, roots, coordination, atomics,
@@ -102,8 +108,9 @@ is required. Numeric resource minima default to zero, placement alignment and
 granularity to one, and other omitted keys to nil.
 
 The builder visits dependencies once by \code{eq}. It calls each description
-once, copies every returned proper list (including finite constraint-parameter
-trees), captures other values, and records path/position. Description methods
+once, copies every returned proper list (including finite constraint-parameter,
+resource-representation and reservation-representation trees), captures other
+values, and records path/position. Description methods
 are construction-only, deterministic for that call, effect-free and cannot
 retain the builder. Missing/signaling methods, wrong values or malformed data
 reject with that path. Later mutation has no effect. Parents do not repeat a
@@ -125,6 +132,19 @@ alignment, mobility and reclaimability are compatible. Distinct
 resources require distinct placements; physical aliasing uses separately owned,
 explicitly compatible alias requests. Alias storage is charged physically once
 and logically per participant; unused bytes stay visible.
+
+An array resource can use an ordinary type specifier as its representation,
+for example \code{(simple-array (unsigned-byte 32) (*))}. The entry bound supplies
+the length. Its provider \must{} acquire genuinely specialized backing of that
+element type and report physical bytes including actual headers, alignment and
+padding. A boxed \code{t} vector containing small integers does not satisfy
+this declaration. The hosted provider supports packed \code{bit} and signed or
+unsigned 8, 16, 32 and 64-bit arrays where the host has the exact specialization;
+unsupported types reject during private construction. Width is a physical
+representation commitment, not an accounting discount. Ordinary authored
+\code{:type} slot declarations likewise preserve logical ranges for Snowgrave's
+target layout and checked access; the target must demonstrate actual field
+widths, offsets, alignment, bounds and allocation behavior before admission.
 
 A constraint names a finite proper list of tagged designators. Standard kinds
 are \code{:adjacent}, \code{:separate}, \code{:alias}, \code{:equal-extent} and
@@ -150,7 +170,9 @@ construction rather than composing inertly. Each opaque claim names
 a tagged resource designator, exact entry representation and checked
 nonnegative maximum simultaneous entries. Before/after identities form one acyclic order;
 replacement policy is \code{:observe}, \code{:transform} or
-\code{:observe-final}, which follows every transformer. Multiple transformers
+\code{:observe-final}, which follows every transformer and supplies a fallible
+final check through \code{barrier-contribution-transform}; it returns the same
+reference encoding or retries, rather than replacing the candidate. Multiple transformers
 need explicit order and compatible domains. Only retry-before-exposure/fatal-
 after failure is admitted. Construction checks the execution methods, groups and
 sums claims by resource with checked arithmetic, validates capacity and binds
@@ -165,15 +187,35 @@ and storage methods compose on the shared component
 construction inputs, not a second behavioral registry.
 
 The builder solves object placement, derives checked metadata sizes, and
-provisions the complete storage and auxiliary capacity. Immediately after each
-resource acquisition it records identity, handle and its non-failing release
-operation in a builder-owned transaction log. Likewise it records the
-\code{release-capability} returned by \code{install-managed-layout}. An
-acquisition or layout install that signals before returning retains no
-reservation, mapping or other state; a provider needing fallible multi-step work
-\must{} give the builder and log a non-failing abort capability before its first
-such effect. No component owns these acquisitions merely because it has not
-initialized yet.
+provisions the complete storage and auxiliary capacity. Before invoking a
+resource provider, layout installer or object-model binder, it allocates and logs that invocation's
+receipt, result receiver, and resource lookup bookkeeping. Pending bookkeeping
+is not an acquired resource. The complete generic invocation, including all
+method qualifiers, returns exactly five resource values or two layout/binding values;
+the receiver retains release authority before capacity or layout validation,
+without allocating result lists, records, log links or hash entries after the
+handoff. A malformed tuple does not authorize guessed cleanup: its reported
+prefix and count remain evidence, and an unowned invocation remains unresolved.
+
+A provider whose unknown exit can leave externally retained state \must{} call
+\code{register-construction-acquisition-abort} before its first such effect.
+This operation accepts only the currently calling invocation, its exact selected
+provider, kind \code{:resource}, \code{:layout} or \code{:object-model}, and exact opaque EQL identity.
+A layout invocation's identity is \code{:managed-layout}; a binding invocation's
+identity is \code{:bound-object-model}. Registration occurs
+once; NIL is a valid opaque capability and does not mean absent authority.
+Abort authority stays usable through the entire generic invocation and result
+capture. A successful exact tuple transfers authority to the returned release
+capability, which may differ from the abort capability; recording that authority
+and retiring the pending abort is non-failing. Cleanup calls only the currently
+authoritative capability. The provider's ordinary resource/layout/binding release method
+also aborts its partial acquisition, non-failingly and idempotently. This protocol
+must cover atomic external effects too unless their whole handoff boundary is
+separately proved non-fallible. An unchanged legacy provider may instead promise
+that an unknown exit throughout the whole handoff, including receiver
+entry/capture, retains no external state, as the private hosted array provider
+does. A failure-atomic provider body alone does not establish this. A method qualifier or an exception class is not that proof.
+No component owns these acquisitions merely because it has not initialized yet.
 The builder binds handles and the ordered barrier event path exposed by
 \code{configuration-barrier}. It then initializes components in dependency order, binding every cohort member's resources before any member initializes.
 Initialization is recorded as begun before entering its hook.
@@ -181,8 +223,12 @@ Initialization is recorded as begun before entering its hook.
 Every space names its exact \code{space-object-start-map} dependency. After all
 of those maps initialize, the builder calls the offered model's
 \code{make-object-start-binding} for every \code{(space,map)} pair, forms the
-finite vector of opaque results, calls \code{bind-object-model} with the
-installed layout, and records the returned configuration-private model.
+finite vector of opaque results, calls \code{bind-object-model-for-construction}
+with the installed layout and exact construction receiver, and retains the
+returned model/capability prefix and count before checking the exact two-value
+tuple. Final authority is committed before checking model presence and its
+public exact-layout interpretation, separately from configuration readiness.
+Only then does it record the returned configuration-private model.
 \code{configuration-object-model} returns that bound model. Only then \may{} a
 consumer that normalizes, allocates or scans initialize. A cohort cannot bypass
 this ordering. A component requiring the returned model declares true through
@@ -191,9 +237,18 @@ the post-binding phase. The default is false. In particular, offered physical
 metadata requiring that model initializes in this phase before its consuming
 space. Object-start maps and their dependencies remain before binding; a
 dependency cycle across that boundary rejects construction.
-The binding is immutable and has no externally installed state;
-a failed build discards it during ordinary unwind. There is no additional
-metadata initialization or name lookup.
+The binding interpretation is immutable. The legacy private adapter has no
+externally installed state; stateful bindings supply explicit before-effect
+abort and final authority. After successful handoff, failed construction retires
+the exact received private model through its owner operation, after begun
+consumer deactivation and before older layout/resource release. Unknown or
+uncaptured partial owners remain unacknowledged. The private Host/Word producer
+can acknowledge its authored preparation's abnormal exit before constructor
+entry as owner absence; entering the constructor ends that evidence even if
+capture has not occurred. This preserves known private rule rejection without
+guessing away unknown allocator, initializer or outer qualifier effects. An unknown binding call with no
+registered authority is unresolved, never evidence of owner absence. There is no
+additional metadata initialization or name lookup.
 
 Validation follows initialization. Each \code{validate-component} checks the
 initialized state and the capabilities its component consumes; it can reject
@@ -222,8 +277,17 @@ deactivation, the builder walks its acquisition log in strict reverse order,
 calling \code{release-construction-resource} or
 \code{release-managed-layout}; this covers failures before the first initializer
 as well as later failures. Cleanup tolerates absent resources and repeated local
-release; a cleanup contract fault accompanies the original failure and prevents
-publication. There is no separate service release pass, deferred application
+release. A cleanup ERROR is retained by \code{construction-cleanup-failure}
+without replacing the original framework diagnostic (and its exact cause) or
+THROW values. Cleanup stops at the first unacknowledged owner; the construction
+remains failed/unwinding and retains all earlier dependencies. A primary release
+alone does not acknowledge a failed complete generic invocation. A cleanup
+nonlocal exit also retains this failed ownership, but follows ordinary CL
+cleanup transfer semantics and can supersede the original transfer; this violates
+the required non-failing cleanup contract. The builder does not claim cancellation
+or manufacture a cleanup target from an arbitrary THROW. Providers or callers
+needing recovery retain the actual construction authority; this is not a global
+failed-construction registry. There is no separate service release pass, deferred application
 cleanup, or fallible registration after publication.
 
 Core publication is a private return, not image reachability. An optional
@@ -252,6 +316,9 @@ resident-storage, no-allocation and no-open-CLOS restrictions.
 (defgeneric validate-managed-layout (address-space-client layout))
 (defgeneric install-managed-layout (address-space-client layout))
   ; => installed-layout, release-capability
+(defgeneric install-managed-layout-for-construction
+  (address-space-client layout construction))
+  ; => installed-layout, release-capability; default delegates to legacy install
 (defgeneric release-managed-layout (address-space-client release-capability))
   ; => no values; bounded/idempotent
 (defgeneric space-of-reference (layout bound-model start-reference))
@@ -265,12 +332,14 @@ resident-storage, no-allocation and no-open-CLOS restrictions.
   ; => no values; consumes capability in non-failing role commit
 \end{lstlisting}
 
-\code{space-of-reference} obtains the canonical byte address through the
-supplied bound model. \code{map-managed-layout-ranges} enumerates every installed
-object range once during binding, including empty ranges, with its current
-owner and exact authoritative map. Callback tokens are borrowed; the model
-validates complete binding coverage and may snapshot immutable geometry while
-current owner and map facts remain authoritative.
+\code{space-of-reference} obtains the canonical byte address through the supplied
+bound model's \code{reference-address}; the layout never decodes a client-private
+reference representation. \code{map-managed-layout-ranges} enumerates every
+installed object range once during binding, including empty ranges, with its
+current owner and exact authoritative map. Its tokens are borrowed by the
+construction callback. The bound model validates complete binding coverage and
+may snapshot immutable address geometry; current ownership and map facts remain
+authoritative in the installed layout.
 
 \code{space-of-address} queries the same authoritative installed address
 route as \code{space-of-reference}, without decoding a reference. Its input is
@@ -322,6 +391,15 @@ violates a hard constraint. Every sum, rounding and index conversion is checked
 against target widths. The final solution exposes assigned ranges, free
 intervals and derived sizes through the construction lookup operations.
 
+Initialization and closing the auxiliary inventories can increase actual
+resource capacities. The builder therefore evaluates the same frozen complete
+constraint set again against the closed capacity receipts, before component
+validation, activation or publication. An earlier acquisition receipt cannot
+certify a resource limit after its auxiliary backing has grown. False or unknown
+final constraints unwind the private construction under the existing exact
+owner protocol; ERROR retains its cause and THROW retains its values. This
+final check complements the required declared-bound check before effects.
+
 Installation prepares private reservations and lookup structures; it returns
 the installed layout and opaque release capability, or signals before activation. It cannot replace another
 live configuration's map. Lookup returns the unique active space or
@@ -355,6 +433,20 @@ target. Their contents and invariants are portable library concerns.
 The implementation supplies access to memory and any required residency
 mechanism. There is no requirement that every resource occupy simulated heap
 addresses, and no automatic exclusion from the saved image for external arrays.
+
+Scalar bank declarations include their complete admitted value domains.
+Construction selects a specialized integer element type for those bounds;
+annotating a pointer to a boxed vector does not size its elements. The fixed
+Word client derives its size-bank bound from the frozen kind catalogue and its
+signed installation-index bound from the provisioned stage pool. Its kind
+bank stores zero for absence and a one-based ordinal in the complete frozen
+catalogue; its future bank stores zero or a one-based ordinal in the actual
+issued stage pool. A matching ordinal without exact pool ownership does not
+create authority. Both specialized banks cover their full future domains,
+not merely currently carried values. Incarnation
+and stage-generation banks preserve the complete existing fixnum domain in
+unsigned 64-bit elements. These representation reductions do not certify the
+collector's total metadata, scratch or retained-copy budget.
 
 A no-allocation entry has storage for every operation it can perform, including
 first use, overflow bookkeeping and diagnostics. A fixed entry limit on a
@@ -425,3 +517,95 @@ continues the same shutdown state rather than reopening or duplicating cleanup. 
 that would strand reachable objects fails before revoking their usable manager.
 The public API \mustnot{} require applications to implement this drain sequence.
 Exact live collector replacement remains a separate protocol requirement.
+
+After runtime entry closure, the builder invokes \code{drain-component} on
+the frozen graph in the same reverse dependency order as deactivation, then
+\code{bound-object-model-retirement-readiness} on the exact bound model.
+Every invocation returns exactly \code{:complete}, nil or
+\code{:retained}, a stable reason. No component is deactivated and no aggregate
+drain acknowledgement is recorded until all these complete generic invocations
+acknowledge readiness. An owner may fence new admission and settle operations
+it actually owns; it \mustnot{} detach dependency backing at this stage.
+The base component method declares no outstanding shutdown obligations.
+Extensions retaining operations or consumers \must{} implement their own drain
+method; unsupported model readiness is retained conservatively.
+
+A retained nursery cut or admitted publication reader is a normal retained
+obligation. The framework \mustnot{} substitute a deactivation exception for
+its retained result, retire somebody else's permit, forge successor adoption
+or discard a cut to manufacture completion. Administrative lease retirement
+remains usable while closed. Readiness is idempotent under the closed owner
+lifetime; an unknown \code{:after} or \code{:around} exit does not acknowledge
+the primary result and preserves the original exit and actual owners.
+Deactivation keeps defensive invariant checks for direct or misordered calls;
+unknown exceptions are never classified as clean refusal by condition class.
+
+\code{:complete} acknowledges retirement of the framework's bulk backing,
+not merely closure of public entries. The builder records each whole-operation
+acknowledgement: runtime drain, reverse component deactivation, exact bound
+object-model release, then strict reverse acquisition release. A retry resumes
+these existing owner stages and indices; a primary detachment followed by an
+\code{:after} or \code{:around} exit does not acknowledge the generic invocation.
+The construction auxiliary manifest \must{} retain the model's actual backing
+through that entire release call, and cannot be released before its acknowledgement.
+Public auxiliary-resource release also requires acknowledgement of any existing
+binding acquisition's whole release, during both private unwind and completed
+shutdown; physical primary completion alone does not permit a qualifier to
+release that independent owner. Early unwind before a binding entry exists
+remains valid.
+Only after all release transactions acknowledge does the builder sever its
+resource-state and capacity-account handle aliases. Immutable identities and
+small numeric diagnostics remain available.
+The same boundary applies to a retained failed configuration: acknowledged
+prepublication unwind severs these builder aliases, while an unknown release
+exit preserves them for the exact transaction retry.
+The exact configuration reserves its current cold owner handoff through the
+whole shutdown invocation. A recursive same-configuration shutdown \must{}
+refuse before advancing acknowledgement; unrelated configurations remain
+independent. This sequential reentry guard is not a concurrent shutdown lock.
+Preserved cycle counters reuse their construction-provisioned diagnostic
+storage rather than allocate a new persistent vector during retirement.
+
+Each owner explicitly retires its own fixed planes and pool backing after
+proving that all admitted consumers, borrows, handles and staging claims have
+drained. A retained canonical reference may keep its immutable owner/geometry,
+but \mustnot{} keep the retired canonical pool's bulk encoding vector through
+that owner. Immutable encoding queries grant no current heap or payload access.
+Backing-dependent entries reject a retired binding; administrative releases
+remain usable while a live claim prevents terminal retirement. Unknown exits
+preserve the original exit and unacknowledged owner, including a still-owning
+manifest when the model primary already detached. Unsupported model retirement
+returns \code{:retained}, rather than claiming \code{:complete}.
+
+This guarantee severs framework-owned retention. An arbitrary caller-held raw
+Lisp array alias remains the caller's physical owner and is not invalidated or
+made weak by shutdown. An issued opaque release capability is distinct from
+such a data alias: after its acknowledged retirement it grants no backing loan
+and must not retain the retired bulk merely because the caller keeps the
+capability. Independent owner manifests protect original backing through
+unknown qualified release exits and retries before their own acknowledgement.
+The hosted workload's completed administrative runtime and root-provider
+identities follow the same distinction: after execution, installation and
+root-unregistration acknowledgements, their VM, native namespace and provisioned
+provider backing retire through the provider owner. Expired opaque root-location
+tokens retain identity and numeric diagnostics, but no source/value aliases into
+that backing. After ordinary live-root admission, a small owner-local cold receipt
+retains originals through every destructive close stage and the whole qualified
+provider-retirement invocation; same-runtime close reentry and service rebinding
+refuse while close is active. Rebinding also refuses
+between retries while the existing receipt retains unacknowledged originals.
+A caller's actual raw VM or array alias is unaffected. Earlier unknown
+installation and root-unregistration exits retain their own custody. An exact
+issued retired root token permits a no-effect retry of the whole unregister
+operation; only its new normal zero-value return acknowledges that retry.
+After all preceding close acknowledgements, an ordinary runtime-owner retirement
+detaches that runtime's roots, client bundle, plan, coordinator, address-space
+and from/to-space links. Their runtime getters return \code{nil} after successful
+close; runtime/provider identity and the original unbound model offer remain
+diagnostic. The existing exact configuration retains the original service graph
+through the whole retirement invocation, including qualified errors and malformed
+returns, and clears only after normal \code{:complete, nil} acknowledgement.
+This neither mutates a caller's raw service nor retires an independently retained
+closed configuration, plan or historical coverage identity.
+Completion neither promises immediate host collection
+nor supplies abort authority for a bound model that construction never received.

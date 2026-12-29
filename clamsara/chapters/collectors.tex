@@ -30,7 +30,8 @@ inspect a concrete subclass to decide whether it can copy or mark.
 
 \begin{lstlisting}
 (defclass runtime-space (component) ())
-(defclass copying-space (runtime-space) ())
+(defclass promotion-space (runtime-space) ())
+(defclass copying-space (promotion-space) ())
 (defgeneric copying-partner (space)) ; => the other copying space
 (defgeneric copying-role (space)) ; => :allocation or :reserve
 (defclass marking-space (runtime-space) ())
@@ -116,6 +117,11 @@ then publishes pending finalizers. Role/cursor publication and from-space
 retirement occur under the stop and any image-retention obligation. The stop is
 released last. A two-object cycle is copied once per object because the second
 edge observes forwarding; all references rebuild to the same two destinations.
+Each participating source owns a bounded span of the shared preprovided
+retirement buffer. Its finish clears only its authoritative starts and retires
+only that span. Multiple pairs must not retire each other's source encodings or
+destinations. An allocation route follows its declared pair's allocation role;
+it cannot select an unrelated pair merely because that pair is also active.
 
 If all source objects survive, copying still fits, but the allocation that
 triggered collection need not. The bounded allocation retry sequence then reports
@@ -185,6 +191,75 @@ This prevents a spanning predecessor from hiding later starts. The reference
 minor profile also enumerates weak/ephemeron descriptors of every allocated
 mature source that can target the nursery. A complete typed conditional index
 \may{} replace that full mature conditional scan; dirty strong-card coverage \must{}not{} do so.
+
+\subsection{Mature reservation and reclamation}
+
+Mature providers implement a behavioral role. The plan does not read a free
+list, line bitmap or allocation cursor belonging to a concrete provider.
+
+\begin{lstlisting}
+(defgeneric prepare-promotion-space (space cycle)) ; => :complete/:failed, reason
+(defgeneric reserve-promotion (space cycle bytes alignment kind))
+  ; => address, success-p
+(defgeneric promotion-reclamation-admitted-p (space cycle population-bound))
+  ; => boolean; called before forwarding, also for a major
+(defgeneric reclaim-promotion-space (space cycle)) ; => :ready/:retained, reason
+(defgeneric cancel-promotion-space (space cycle)) ; => no values
+(defgeneric finish-promotion-space (space cycle)) ; => no values
+(defgeneric reserve-copy-destination (plan source-space cycle start model))
+  ; => destination-space, address, logical-bytes, owned-allocator, reason
+\end{lstlisting}
+
+Preparation reserves a bounded allocation view under the covering stop. Every
+successful reservation supplies a distinct charged extent without mutating the
+mutator allocator or publishing an object. The caller reserves the complete
+young population and the provider's worst-case post-promotion reclamation bound
+before forwarding. Exhaustion at this point is a clean pre-effect failure.
+All entries use construction-provided storage and execute without allocation.
+Construction checks actual applicable operations; a role class alone is not
+evidence of support.
+
+After conditional closure, \code{reclaim-promotion-space} constructs a candidate
+allocation state preserving every authoritative mature start, including old
+out-of-scope objects and published promoted objects. It does not make a mature
+liveness judgment during a minor. Cancellation discards only private reservation
+and candidate state and is bounded and cycle-idempotent. Before any forwarding
+or closed publication, a failed cycle cancels that state before releasing its
+stop. After publication, failure retains the stop and both object representations;
+it cannot cancel its way back to an open heap. Ready finish publishes allocation
+state with bounded non-failing updates. A major instead uses the provider's
+ordinary complete tracing and reclamation lifecycle.
+
+\subsection{Copying mature composition}
+
+\code{make-generational-plan} accepts \code{mature-reserve} when
+\code{mature} is a copying space. The mature pair has equal charged extents,
+matching packing geometry, reciprocal partners, and initial allocation/reserve
+roles. Its members are distinct from the nursery pair. A missing, mismatched or
+cross-paired reserve rejects construction. Noncopying mature providers do not
+accept an unused reserve.
+
+During a minor, both mature members are outside the tracing scope and keep their
+roles. The active mature provider copies its bump frontier into a preprovided
+shadow allocator for promotion reservation. Ready finish publishes that frontier
+without moving or reclaiming mature objects. Unoccupied reserved extents remain
+charged until the next full copy; they do not acquire object-start facts.
+
+A major prepares, traces and reclaims both pairs through the common full-cycle
+driver. Each surviving mature object copies to its mature partner; nursery
+survivors copy within the nursery pair. Closed finish swaps both pairs and the
+plan's active mature identity. Remembered cards then cover the new active mature
+range conservatively, including corrected edges into the surviving nursery.
+Weak/ephemeron and finalizer correction use the same selected destinations and
+complete closure before any source span retires. Failure after forwarding retains
+the stop, all affected representations and reservation ownership.
+
+The shared copying action asks \code{reserve-copy-destination} for destination
+geometry and reservation ownership. The generational minor selects promotion
+for its active nursery regardless of the nursery's concrete class. A returned
+\code{nil} allocator means the address belongs to the preflight batch: the copy
+action \mustnot{} commit or cancel a native allocator reservation it did not
+acquire. Ordinary copying returns the allocator whose reservation it owns.
 
 The cycle reserves nursery to-space, promotion and work capacity, then traces
 roots and mature sources. Mature targets remain unchanged. Nursery targets copy

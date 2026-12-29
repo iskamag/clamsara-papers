@@ -54,6 +54,26 @@ offers of Chapter~\ref{chap:clients} supply that evidence. Missing methods or
 coverage reject construction with provider and consumer dependency paths.
 Validation methods compose through ordinary method combination; no registry or
 capability-record merger participates.
+The portable role layer is loaded as \code{clamsara/metadata/protocol}; it does
+not load the supplied stores. Its protocol classes are empty. Geometry,
+initialization, traversal guards and resource handles belong to concrete
+providers. The supplied dense algorithms specialize on
+\code{dense-metadata-storage}, not on the general \code{range-metadata} role.
+An independent range provider supplies its own traversal and mapping semantics.
+The supplied stores initialize each cell through its logical default and
+validity methods; packed or scalar representation does not prescribe a zero
+default for an unrelated role. Initialization remains unpublished until the
+complete provider has initialized and validated successfully.
+Cold validation checks concrete primary-method applicability and requires a
+concrete provider validation method. Neither check executes a sample operation
+as a substitute for whole-domain coverage. The supplied finite dense stores
+check their logical defaults and stored values at every canonical cell; this is
+construction work proportional to their already provisioned cell count.
+For binary projection and transfer, the consumer's validator checks the actual
+source/destination pair. The role validator does not demand a self-pair method:
+directed implementations can admit movement or projection to a different
+provider class. Unsupported runtime pairs invoke the abstract fallback before
+any primary-method update.
 
 For a bounded address domain, \code{metadata-bounds} returns integer base,
 exclusive limit and positive byte granularity, with \code{base <= limit}.
@@ -67,12 +87,87 @@ that provider. Sparse or other key domains \must{} define canonical keys and
 coverage through their concrete implementation, not invent an address
 interval.
 
+\subsection{Dense ordinal storage}
+
+\begin{lstlisting}
+(defclass ordinal-bit-storage (packed-bit-storage) ())
+(defclass ordinal-side-marks (mark-map ordinal-bit-storage) ())
+(defun make-ordinal-side-marks (&key base limit)
+  (make-instance 'ordinal-side-marks
+    :domain (make-metadata-domain :base base :limit limit
+              :granularity 1 :addressed-p nil)))
+\end{lstlisting}
+
+This provider stores one packed mark bit for every integer ordinal in
+\code{[base,limit)}. Those keys name owner-defined cells; they are not object
+addresses. Its finite domain has unit granularity, no placement-derived extent,
+and no custom key function. Admission checks nonnegative bounds against the
+target's ordinal and array-index limits. An empty domain is admitted.
+\code{metadata-bounds} rejects because it asks for address geometry; an address
+consumer cannot use this provider as an object-start map or mark an object by
+passing its address. A concrete owner retains the declared ordinal extent.
+
+Scalar operations require exact admitted integer keys and preserve neighboring
+bits. Range operations accept half-open ordinal intervals with endpoints inside
+the declared extent, including an empty interval at its exclusive limit. Fold
+visits all ordinal cells in ascending order; map-present returns their canonical
+ordinal keys. Projection between these stores requires the same ordinal extent.
+Equal numerical coordinates do not admit mixed address/ordinal projection.
+An explicit \code{metadata-transfer} supplies both actual keys and can transfer
+compatible logical marks between the two domains without inferring a mapping.
+
+The bit plane and retained geometry use ordinary construction resources and
+ownership accounting. These are exclusive operations, not a promise of atomic
+packed updates. Address stores reject a non-address domain or a custom key
+function they do not implement. A storage override cannot change an already
+declared domain's bounds or granularity.
+
 Side arrays, packing, directories, active sets and atomic-access auxiliaries
 are ordinary charged resources. Storage is fully provisioned and defaults
 established before use. Packing does not imply atomicity: separate bits in one
 word need updates that preserve their neighbors even under admitted writers.
+Binding records the actual resource handle as its storage alias identity.
+Deactivation invalidates scalar/traversal/transfer access and drops that handle
+before release; failed private construction follows the same rule. Reuse needs
+ordinary initialization of a newly admitted resource with established defaults.
 An offered scalar field has no enumeration by implication and cannot claim
 \code{range-metadata} without a bounded enumerator implementing its semantics.
+The supplied stores retain representation state in its owning composition:
+side stores own the acquired vector/handle and alias token; offered stores own
+the model/field binding; enumerated offered stores additionally own their
+retained key backing. Their enumeration behavior is supplied by ordinary
+owner methods. A side store does not carry an unused model, field or
+enumerator closure, and an offered store does not carry an unused side vector/handle.
+Provisioning, auxiliary-storage inventory and representation validation dispatch
+on those owners during construction.
+
+The cold \code{offered-storage-keys(storage)} generic operation returns the
+complete ascending list of canonical keys after geometry resolution and before
+field writes. An owner may compose ordinary primary and qualified methods;
+\code{inline-marks} supplies dense enumeration. The provider checks the complete
+bounded proper key list before copying its charged backing or establishing
+defaults. Cyclic, duplicate, incomplete or noncanonical results reject before
+every physical write. Carried validation uses the retained keys rather than
+rerunning the producer. Initialization checks every physical write receipt;
+a refusal or unknown exit preserves the actual effect prefix and leaves the
+owner uninitialized. No rollback is inferred from a failed endpoint.
+
+The supplied exclusive stores use a nonnegative fixnum mutation stamp to detect
+changes during traversal. It does not wrap and is not a checkpoint or
+reader-retirement certificate. Set and CAS attempts require room for one stamp
+advance before calling the physical update; a failed comparison does not consume
+that room. Exhausted update attempts signal \code{metadata-capacity-error} with
+\code{:generation-exhausted} before a store or client CAS. Read-only operations
+remain available. Range reset checks room for every cell before its first store;
+projection checks room for every source visit before invoking its reducer,
+including repeated updates of a coarser destination cell. Empty range reset
+requires no advances. Ordinary admitted updates advance only within this bound;
+reuse follows the deactivation and newly admitted resource initialization rule
+above, with outstanding readers protected by the owner.
+Epoch-backed mark retirement obeys the same live-owner and callback guard. A
+successful retirement consumes one mutation stamp as well as one epoch; it
+preserves stored stale bits while changing their logical liveness. Exhaustion
+of either counter rejects before changing either one.
 
 The serialized hosted model supplies physical fields in a private header
 representation plane, separate from payload bytes and the authoritative start
@@ -140,7 +235,12 @@ The inline implementation binds the offered bit and its bounded enumerator
 visits these four starts in order. No live allocation or arbitrary unoccupied
 cell is silently added to this domain.
 
-\code{mark-map} means zero-default bits with reset-to-zero and copy-on-move.
+\code{mark-map} means zero-default logical marks with reset-to-zero and copy-on-move.
+Transfer copies \code{marks-active-p}, then uses the destination's own set-bit
+or reset operation. An epoch-backed source can retain an inactive physical
+stamp; copying that stamp would resurrect it in another provider. An active
+mark is encoded with the destination's current epoch or bit, leaving the
+source value and epoch unchanged.
 These methods belong to the role, not constructor policy fields:
 
 \begin{lstlisting}
@@ -159,7 +259,9 @@ These methods belong to the role, not constructor policy fields:
 (defmethod metadata-transfer
     ((source mark-map) source-key (destination mark-map) destination-key)
   ;; The transfer protocol's preflight checks run before this primary method.
-  (metadata-set destination destination-key (metadata-ref source source-key))
+  (if (marks-active-p source source-key)
+      (metadata-set-bit destination destination-key)
+      (metadata-reset destination destination-key))
   destination)
 
 (defclass side-marks (mark-map packed-bit-storage) ())
@@ -258,6 +360,23 @@ the invariant. \code{metadata-reset-range} applies the same method over its
 range and returns the metadata object. Runtime reset, destination movement and
 checkpoint reconstruction are separate methods, not interchangeable callbacks.
 
+Object-start owners additionally expose two non-enumerating range operations:
+\begin{lstlisting}
+(count-object-starts start-map start end)   ; => exact original population
+(revoke-object-starts start-map start end)  ; => original population, bits clear
+\end{lstlisting}
+The two integer endpoints obey the same canonical half-open domain bounds,
+including the exact partial final cell. A packed owner counts bits and clears
+only that physical interval; no object, reference, or per-start visitor is
+invoked. The independent scalar owner validates each stored logical bit before
+any mutation. Complete range capacity is checked before clearing, and its
+nonwrapping mutation stamp advances by the same number of admitted cells as
+scalar reset, including cells already empty. Read-only count consumes no stamp.
+Neither operation supplies representation retirement, allocator reuse, saved
+interpretation, or concurrent-reader authority. The collector must own those
+boundaries separately and retain the real map/backing through every qualified
+unknown exit; only a complete generic invocation acknowledges this call.
+
 \section{Range traversal and projection}
 
 \begin{lstlisting}
@@ -323,6 +442,8 @@ create a false absence used for reclamation.
     (source source-key destination destination-key)
   (:argument-precedence-order destination destination-key source source-key))
   ; => destination
+(defgeneric metadata-cell-identity (metadata key))
+  ; => backing-identity, plane-identity, cell-identity
 \end{lstlisting}
 
 The mover holds source and destination protection from
@@ -348,6 +469,19 @@ by the transfer protocol; there is no separate public preflight operation. It
 runs before the primary method and checks both keys and lifetimes, the admitted
 pair, capabilities and storage aliasing. A caller therefore always receives
 these checks by calling \code{metadata-transfer}.
+Every transferable provider implements \code{metadata-cell-identity}. The
+query checks the actual key, live backing and permission to borrow the cell for
+movement; it signals before the transfer primary method on failure. It returns
+three already existing values without mutation or allocation. Backing identity
+is non-nil and compared with \code{eq}; plane and cell identities are compared
+with \code{eql}. Providers must use the same triple for the same physical cell
+through every admitted alias, including views with different canonical keys.
+Unknown or interfering alias arrangements that cannot meet this contract
+reject admission. The transfer protocol rejects equal triples. Its concrete
+primary method admits the logical source/destination pair through ordinary
+dispatch; no list of known logical-role classes determines compatibility.
+Offered storage obtains the triple through the object model's
+\code{field-cell-identity}, which owns the physical field mapping.
 Cells \must{} be logically distinct even through aliases. Distinct packed bits in
 one word qualify only if updates preserve neighbors. One object can transfer
 between its distinct cells; a remapping that preserves storage identity needs

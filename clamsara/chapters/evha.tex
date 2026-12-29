@@ -11,23 +11,34 @@ evaluates thread-private heaps for single-threaded requests.  \evha{} retains
 MMTk's spaces, mutator allocators, work and VM locations
 \cite{mmtk-plan,mmtk-scanning} within one cross-heap manager.
 
-\section{A baseline and its scoped refinement}
+\section{Domain collection and its global oracle}
 
 Two costs \mustnot{} be confused: deciding liveness inside a chosen heap set and
-finding every reference that enters it. The implementable baseline here uses a
+finding every reference that enters it. The reference oracle here uses a
 \emph{global stop and boundary rebuild}. It can collect only heaps A and B, but
 it stops every managed mutator and scans all allocated sources to find incoming
 locations. It needs no persistent raw-slot resolver and no read barrier for
 scoped exclusion. It is conservative about dead sources outside A and B.
 
-The \emph{indexed scoped profile} replaces that whole-manager scan and stop with
+The intended \emph{domain-scoped profile} replaces that whole-manager scan and stop with
 the exact directory, exposure barrier and selective admission below. Those are
 additional mechanisms, not consequences of associating an environment with a
 heap. A configuration names its profile at construction. Missing insertion or
 read coverage rejects the indexed profile; it never silently runs the same
-algorithm without its boundary evidence. The baseline still requires exact
+algorithm without its boundary evidence. The oracle still requires exact
 object/root scanning and writer exclusion. Both profiles use the same heap
-identities, nonmoving liveness rule and full-manager cycle collection.
+identities and nonmoving liveness rule. A global-stop implementation alone does
+not satisfy domain-scoped Evha, even if it reclaims only selected heaps.
+
+The production conformance gate \must{} collect a selected ownership domain
+while unrelated admitted mutators and required fault, storage and interrupt
+completion services make progress. Exact cross-domain exposure, writer and
+root coverage determine the selected actors; an environment name or scheduler
+resource-group selector alone does not prove that coverage. A whole-manager or
+whole-VM stop \may{} be an explicitly selected oracle or conservative fallback,
+never an implicit substitute for this gate. Boundary cycles can expand the
+selected heap union, but that does not automatically require stopping unrelated
+physical services or all VM execution.
 
 \section{Identity and authoritative state}
 Every object has one owning heap.  \code{heap-of} \may{} use an address index, but
@@ -184,9 +195,11 @@ and $F$ bound allocated reference slots, roots and finalizers, reserve at most
 $S+R+2F$ boundary entries plus trace/conditional work; a same-stop count/fill
 pair \mustnot{} allocate there. Full-manager collection needs no outside vector.
 
-Indexed Evha \may{} narrow the stop only by closing target exposure/writer epochs,
+Domain-scoped Evha narrows the stop only by closing target exposure/writer epochs,
 joining earlier exposures and proving every remaining provider safe/irrelevant.
-Otherwise it selects and reports the baseline before admission, never midway.
+Otherwise it rejects the domain profile. A separately admitted fallback selects
+and reports the global oracle before admission, never midway; such a pass is
+recorded as oracle/fallback evidence, not domain-profile conformance.
 
 \section{Weakness and resurrection finalization}
 Weak sites do not seed strong trace. An outside weak referent into $C$ is pinned

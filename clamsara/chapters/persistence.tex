@@ -42,8 +42,10 @@ not a durable state descriptor; it is never serialized or used after restart.
   ; => valid-p, reason; does not activate
 \end{lstlisting}
 
-The repository's checkpoint fixture executes this protocol's admission, range,
-abort and restore cases. \code{begin-collector-checkpoint} is cold admission. \code{actors} is the
+An implementation's checkpoint fixture \must{} exercise this protocol's
+admission, range, abort and restore cases; a logical-heap reconstruction example
+does not establish resumable collector-state conformance.
+\code{begin-collector-checkpoint} is cold admission. \code{actors} is the
 fixed vector of host-bound mutator and worker identities; the host freezes
 complete membership before Begin; missing required actors yield \code{:incomplete-actors}, and other
 image actors use their own participants. The lease owns a bounded actor copy,
@@ -54,6 +56,34 @@ Rejection acquires nothing and returns nil with \code{:unsupported-mode},
 \code{:foreign-actor} (also duplicates), \code{:collector-busy},
 \code{:incomplete-actors}, or \code{:insufficient-reserve}; success returns a
 lease and nil.
+
+Host bindings expose the following ownership checks. Admission checks the same
+frozen host vector; it does not discover a replacement actor set. The coverage
+pin certifies both the actor's writable root view and its dispatch gate for the
+current generation. It is opaque to the collector. A successful retention
+returns a pin and nil; rejection returns nil and its reason without acquiring
+anything. Release returns true and nil only after dropping that pin. An unsafe
+or uncertain release enters closed failure and retains the remaining owners.
+
+\begin{lstlisting}[caption={Host-owned checkpoint coverage.}]
+(defgeneric checkpoint-actors-admitted-p (coordinator plan actors))
+  ; => admitted-p, reason; cold, under the membership guard
+(defgeneric checkpoint-actor-gated-p (plan actor))
+  ; => gated-p; collector entry interlock observation
+(defgeneric collector-execution-admitted-p (coordinator plan))
+  ; => admitted-p; ordinary entries also obey the host stop
+(defgeneric retain-checkpoint-actor-coverage
+    (coordinator plan actor coverage))
+  ; => opaque-pin, reason
+(defgeneric release-checkpoint-actor-coverage (coordinator pin))
+  ; => released-p, reason
+\end{lstlisting}
+
+The serialized hosted binding has no independent collector workers. It checks
+that every bound execution claim occurs in the supplied vector, then retains
+the established full root-service stop together with the plan entry gate.
+This proves that hosted binding only; native stacks, dispatch, fault services
+and cross-CPU publication require their own host admission.
 
 \code{prepare-checkpoint-actor} borrows coverage of the dispatch-gated actor's
 writable roots, completes its collector unit, repairs that saved view, and
@@ -70,6 +100,18 @@ returns \code{:rejected}, \code{:invalid-checkpoint} before effects. Checks and
 rejections leave coverage held; transition rejection also retains the lease for
 safe cleanup. A transition unable to reach a valid boundary enters closed
 failure instead of returning.
+Repeating Prepare before consumption returns its saved disposition for the
+same coverage capability. Substituting another saved view rejects before
+effects. Read-only root validation uses the retained root snapshot; a malformed
+or foreign movable root rejects without releasing its acquired coverage pin.
+
+The settled binding provisions one lease-owned \code{traversal-visitor} during
+cold Begin. Its ordinary root snapshot/location methods carry the selected
+model, root client and validation receipt inside the existing saved-root borrow.
+Nested Prepare or End rejects before changing that receipt or its pins. Normal
+method combination runs within the borrow; an unknown method exit closes the
+collector while retaining the acquired coverage. This validation owner does
+not define a checkpoint mark or admit historical views after actor resume.
 
 After \code{:private}, \code{map-checkpoint-ranges} visits the prepared
 collector-owned private pages while the actor is still covered:
@@ -119,6 +161,65 @@ external installation is fatal. Restore neither starts collection nor enables
 execution. Ordinary \code{validate-component} still covers every participant
 before one host activation barrier; rerunning \code{initialize-component} can
 erase carried marks and is not a substitute.
+
+The object model validates its own carried representations, reference values,
+handle history, staging state and epochs through the following owner entries.
+The runtime does not infer these facts from a model class or inspect its slots.
+An unsupported model rejects admission; missing validators never mean success.
+
+\begin{lstlisting}[caption={Representation ownership and activation.}]
+(defgeneric object-model-checkpoint-supported-p (model mode))
+  ; => supported-p; cold admission
+(defgeneric object-model-checkpoint-valid-p (model configuration mode))
+  ; => valid-p, reason; no reset or activation
+(defgeneric object-model-checkpoint-root-valid-p (model value))
+  ; => safe-p; owned live reference or admitted immediate value
+(defgeneric activate-collector-checkpoint (plan))
+  ; => published-p, reason
+\end{lstlisting}
+
+The loader rebinds live non-image interlock machinery to nil before Restore;
+it never imports a source lease. Successful Restore leaves the plan inactive.
+Collector and model table validation does not certify the restored provider's
+selected root values. Each restored root/context owner validates those values
+through \code{object-model-checkpoint-root-valid-p}, using its freshly rebound
+provider and retained root/dispatch coverage. A source lease cannot supply that
+proof. A malformed or foreign movable root rejects the candidate while the
+external gate remains held.
+After every participant passes ordinary validation, the one host activation
+barrier calls \code{activate-collector-checkpoint} to publish that validated
+owner. This entry alone does not start scheduler dispatch or page-fault service.
+Construction activation cannot reopen a checkpoint or replace this publication.
+
+\subsection{Irreversible owner admission closure}
+
+An uncertain activation or publication \must{} fence the actual collector
+owner, including public contexts and allocator handles retained outside an
+application wrapper. A new safepoint request is insufficient: its finite
+identity reserve can be exhausted before it closes dispatch or roots.
+
+\begin{lstlisting}[caption={Collector owner admission fence.}]
+(defgeneric close-collector-admission (plan reason))
+  ; => :closed, first-reason; repeated closure preserves first-reason
+  ; => nil, :unsupported-profile for an unsupported owner, without effects
+\end{lstlisting}
+
+Closure uses construction-owned fixed state and performs no allocation,
+callback, lease acquisition or phase reset. Under the host's admission guard,
+it irreversibly rejects new ordinary allocation, raw allocation, binding,
+barrier, collection and finalizer entry. Context retirement returns
+\code{:retry}; it cannot discard an unresolved owner. Checkpoint Begin and
+Prepare, Restore, activation and construction initialization/publication
+cannot reopen this owner. The hosted binding exposes \code{runtime-rejection}
+and \code{runtime-rejection-reason}; ordinary closed entry reports
+\code{:collection-busy}, while an existing fatal invariant remains fatal.
+
+Closure itself certifies neither quiescence nor complete roots. It preserves
+in-flight ownership, contexts, leases, pins and coverage. The host retains or
+establishes physical dispatch/root exclusion separately. Separately proven
+administrative End and stop release remain possible; neither can undo the
+admission fence. Native publication requires the target's real admission guard
+and prebound closed entries, not live supervisor CLOS dispatch.
 
 \par\addvspace{\medskipamount}
 \noindent\begin{minipage}{\linewidth}
