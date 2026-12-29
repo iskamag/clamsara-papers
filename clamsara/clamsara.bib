@@ -1,59 +1,128 @@
-@book{gc-handbook,
-  author = {Richard Jones and Antony Hosking and Eliot Moss},
-  title = {The Garbage Collection Handbook},
-  publisher = {Chapman and Hall/CRC}, year = {2011}}
-@book{amop,
-  author = {Gregor Kiczales and Jim des Rivi\`eres and Daniel G. Bobrow},
-  title = {The Art of the Metaobject Protocol},
-  publisher = {MIT Press}, year = {1991}}
-@article{mmtk,
-  author = {Linzhe Yi and Stephen M. Blackburn and Kathryn S. McKinley},
-  title = {{MMTk}: A Memory Management Toolkit},
-  journal = {Proceedings of the ACM on Programming Languages},
-  volume = {6}, number = {OOPSLA2}, year = {2022}}
-@article{wilson,
-  author = {Paul R. Wilson}, title = {Uniprocessor Garbage Collection Techniques},
-  journal = {Lecture Notes in Computer Science}, year = {1992}}
-@article{cheney,
-  author = {C. J. Cheney}, title = {A Nonrecursive List Compacting Algorithm},
-  journal = {Communications of the ACM}, volume = {13}, year = {1970}, pages = {677--678}}
-@techreport{ungar,
-  author = {David Ungar}, title = {Generation Scavenging: A Non-disruptive High Performance Storage Reclamation Algorithm},
-  institution = {University of California, Berkeley}, year = {1984}}
+@misc{claimore-design-note,
+  key = {Claimore},
+  title = {{Claimore}: The Persistent Collector and Persistor for {Mezzano/LispOS}},
+  note = {Exploratory design note, revision 1.9-1},
+  howpublished = {\url{https://iskamag.com/random-stuff/newgc.txt}}}
+@misc{wonderworld-checkpoint,
+  key = {Wonderworld},
+  title = {{Wonderworld} specification: Checkpoint, Commit, and Recovery},
+  note = {Local supplied specification, \path{../paper-wonderworld/chapters/checkpoint.tex}}}
+@misc{snowgrave-interface,
+  key = {Snowgrave},
+  title = {{Snowgrave} specification: Authored Interface},
+  note = {Local supplied specification, \path{../paper-snowgrave/chapters/interface.tex}}}
+@misc{snowgrave-build,
+  key = {Snowgrave},
+  title = {{Snowgrave} specification: Compiler and {Mezzano} Boundary},
+  note = {Local supplied specification, \path{../paper-snowgrave/chapters/build.tex}}}
+@misc{mezzano-threads,
+  key = {Mezzano},
+  author = {{Mezzano contributors}},
+  title = {{Mezzano} source: supervisor/thread.lisp},
+  howpublished = {\url{https://github.com/froggey/Mezzano/blob/master/supervisor/thread.lisp}}}
+@misc{mezzano-continuations,
+  author = {{Mezzano contributors}},
+  title = {{Mezzano} source: system/delimited-continuations.lisp},
+  howpublished = {\url{https://github.com/froggey/Mezzano/blob/master/system/delimited-continuations.lisp}}}
+@misc{bordeaux-threads,
+  author = {{Bordeaux Threads contributors}},
+  title = {{Bordeaux Threads}},
+  howpublished = {\url{https://github.com/sionescu/bordeaux-threads}}}
+@misc{chanl,
+  author = {{ChanL contributors}},
+  title = {{ChanL}},
+  howpublished = {\url{https://github.com/sykopomp/chanl}}}
+@misc{lparallel,
+  author = {{lparallel contributors}},
+  title = {lparallel},
+  howpublished = {\url{https://github.com/lmj/lparallel}}}
+@misc{linux-rt-mutex,
+  author = {{Linux kernel contributors}},
+  title = {{RT-mutex} implementation design},
+  howpublished = {\url{https://docs.kernel.org/locking/rt-mutex-design.html}}}
+@misc{linux-sched-ext,
+  author = {{Linux kernel contributors}},
+  title = {Extensible scheduler class},
+  howpublished = {\url{https://docs.kernel.org/scheduler/sched-ext.html}}}
+@misc{scheduler-activations,
+  title = {Scheduler Activations},
+  howpublished = {\url{https://homes.cs.washington.edu/~tom/pubs/sched_act.html}}}
+@misc{linux-hibernation,
+  author = {{Linux kernel contributors}},
+  title = {Userland software suspend interface},
+  howpublished = {\url{https://docs.kernel.org/power/userland-swsusp.html}}}
+@misc{linux-device-pm,
+  author = {{Linux kernel contributors}},
+  title = {Device power management},
+  howpublished = {\url{https://docs.kernel.org/driver-api/pm/devices.html}}}
+@misc{sbcl-core-image,
+  author = {{SBCL contributors}},
+  title = {{SBCL} manual: Saving a Core Image},
+  howpublished = {\url{https://www.sbcl.org/manual/index.html#Saving-a-Core-Image}}}
+@misc{mmtk-code,
+  author = {{MMTk contributors}},
+  title = {{MMTk}: Code organization and runtime bindings},
+  howpublished = {\url{https://www.mmtk.io/code}},
+  note = {Accessed 9 September 2026}}
+@misc{mmtk-plan,
+  author = {{MMTk contributors}},
+  title = {{mmtk::plan::Plan} API},
+  howpublished = {\url{https://docs.mmtk.io/api/mmtk/plan/trait.Plan.html}},
+  note = {0.33.0 development documentation, accessed 9 September 2026}}
+@misc{mmtk-binding,
+  author = {{MMTk contributors}},
+  title = {{mmtk::vm::VMBinding} API},
+  howpublished = {\url{https://docs.mmtk.io/api/mmtk/vm/trait.VMBinding.html}},
+  note = {Accessed 9 September 2026; generated pages may describe different revisions}}
+@misc{mmtk-scanning,
+  author = {{MMTk contributors}},
+  title = {{mmtk::vm::Scanning} API},
+  howpublished = {\url{https://docs.mmtk.io/api/mmtk/vm/trait.Scanning.html}},
+  note = {0.33.0 development documentation, accessed 9 September 2026}}
+@misc{mmtk-memory,
+  author = {{MMTk contributors}},
+  title = {{mmtk::memory\_manager} API},
+  howpublished = {\url{https://docs.mmtk.io/api/mmtk/memory_manager/index.html}},
+  note = {Accessed 9 September 2026}}
+@misc{mmtk-collection,
+  author = {{MMTk contributors}},
+  title = {{mmtk::vm::Collection} API},
+  howpublished = {\url{https://docs.mmtk.io/api/mmtk/vm/trait.Collection.html}},
+  note = {0.33.0 development documentation, accessed 9 September 2026}}
 @inproceedings{immix,
   author = {Stephen M. Blackburn and Kathryn S. McKinley},
-  title = {Immix: A Mark-Region Garbage Collector with Space Efficiency, Fast Collection, and Mutator Performance},
-  booktitle = {PLDI}, year = {2008}}
-@inproceedings{iso,
-  author = {Tianle Qiu and Stephen M. Blackburn}, title = {Iso: Request-Private Garbage Collection},
-  booktitle = {Proceedings of the ACM on Programming Languages}, volume = {9}, year = {2025}, pages = {874--896}}
-@inproceedings{c4,
-  author = {Gil Tene and Balaji Iyengar and Michael Wolf},
-  title = {C4: The Continuously Concurrent Compacting Collector}, booktitle = {ISMM}, year = {2011}}
-@misc{zgc,
-  author = {{OpenJDK}}, title = {The Z Garbage Collector}, howpublished = {OpenJDK documentation}}
+  title = {Immix: A Mark-Region Garbage Collector with Space Efficiency,
+           Fast Collection, and Mutator Performance},
+  booktitle = {PLDI}, year = {2008},
+  note = {\url{https://openresearch-repository.anu.edu.au/items/32c6080b-51ee-433e-981d-e5960787a3fb}}}
 @inproceedings{lxr,
   author = {Wenyu Zhao and Stephen M. Blackburn and Kathryn S. McKinley},
-  title = {Low-Latency, High-Throughput Garbage Collection}, booktitle = {PLDI}, year = {2022}}
+  title = {Low-Latency, High-Throughput Garbage Collection},
+  booktitle = {PLDI}, year = {2022},
+  note = {\url{https://www.steveblackburn.org/pubs/papers/lxr-pldi-2022.pdf}}}
 @inproceedings{mapping-collector,
-  author = {Michal Wegiel and Chandra Krintz}, title = {The Mapping Collector},
-  booktitle = {ASPLOS}, year = {2008}, pages = {91--102}}
-@inproceedings{treesls,
-  author = {Fangnuo Wu and Mingkai Dong and Gequan Mo and Haibo Chen},
-  title = {{TreeSLS}: A Whole-system Persistent Microkernel with Tree-structured State Checkpoint on {NVM}},
-  booktitle = {SOSP}, year = {2023}}
-@inproceedings{domani,
-  author = {Tamar Domani and Gal Goldshtein and Elliot K. Kolodner and Ethan Lewis and Erez Petrank and Dafna Sheinwald},
-  title = {Thread-Local Heaps for Java}, booktitle = {ISMM}, year = {2002}}
-@inproceedings{marlow,
-  author = {Simon Marlow and Simon Peyton Jones}, title = {Multicore Garbage Collection with Local Heaps},
-  booktitle = {ISMM}, year = {2011}}
-@misc{sicl,
-  author = {Robert Strandh and contributors}, title = {SICL: A Common Lisp Implementation},
-  howpublished = {\url{https://github.com/robert-strandh/SICL}}}
-@misc{mezzano,
-  author = {Henry Harrigan and contributors}, title = {Mezzano: An Operating System Written in Common Lisp},
-  howpublished = {\url{https://github.com/froggey/Mezzano}}}
-@inproceedings{squeak,
-  author = {Dan Ingalls and Ted Kaehler and John Maloney and Scott Wallace and Alan Kay},
-  title = {Back to the Future: The Story of Squeak}, booktitle = {OOPSLA}, year = {1997}}
+  author = {Michal Wegiel and Chandra Krintz},
+  title = {The Mapping Collector: Virtual Memory Support for Generational,
+           Parallel, and Concurrent Compaction},
+  booktitle = {ASPLOS}, year = {2008},
+  note = {\url{https://racelab.cs.ucsb.edu/abstracts/mappinggc.html}}}
+@article{iso,
+  author = {Tianle Qiu and Stephen M. Blackburn},
+  title = {Iso: Request-Private Garbage Collection},
+  journal = {Proceedings of the ACM on Programming Languages},
+  volume = {9}, number = {PLDI}, year = {2025},
+  pages = {874--896},
+  note = {Article 182. DOI: 10.1145/3729285.
+    \url{https://www.steveblackburn.org/pubs/papers/iso-pldi-2025.pdf}}}
+
+@misc{threst-paper,
+  author = {Iska Mag},
+  title = {{Threst}: A Portable Thread and Scheduling Library},
+  note = {Companion specification in \path{../paper-threst/}; design, not target implementation}}
+
+@misc{mezzano-wired-emfun-evidence,
+  author = {Iska Mag},
+  title = {Prior {Mezzano} wired effective-method execution tests},
+  note = {Project-author report supplied during this revision: effective-method
+    functions placed in wired memory were safely called inside IRQs before the
+    first Snowgrave paper. This revision does not rerun those tests}}

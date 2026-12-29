@@ -1,0 +1,84 @@
+\documentclass[11pt,a4paper,oneside]{report}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,microtype,amsmath,amssymb}
+\usepackage{listings,xcolor,booktabs,longtable,array,enumitem}
+\usepackage[margin=25mm]{geometry}
+\usepackage{titlesec}
+\usepackage[colorlinks=true,linkcolor=blue,urlcolor=blue,citecolor=blue]{hyperref}
+\usepackage{cleveref}
+\hypersetup{pdftitle={Clamsara v13: Collector specification and runtime protocols},
+ pdfauthor={Iska Mag},pdfsubject={Collector implementation specification and companion-library contracts},
+ pdflang={en}}
+\titleformat{\chapter}[hang]{\Large\bfseries}{\thechapter.}{0.6em}{}
+\titlespacing*{\chapter}{0pt}{0pt}{16pt}
+\setlist{nosep,leftmargin=*}
+\setlist[description]{style=nextline,leftmargin=1.5em,labelindent=0pt,labelwidth=0pt}
+\setlength{\parskip}{4pt}
+\setlength{\parindent}{0pt}
+\setlength{\emergencystretch}{2em}
+\newcolumntype{P}[1]{>{\raggedright\arraybackslash}p{#1}}
+\lstdefinelanguage{CommonLisp}{morekeywords={defclass,defgeneric,defmethod,
+ defun,defmacro,let,let*,lambda,if,when,unless,loop,dolist,dotimes,setf,
+ values,multiple-value-bind,unwind-protect,make-instance,declare,return},
+ sensitive=true,morecomment=[l]{;},morestring=[b]",alsoletter={-,:,*,+}}
+\lstset{language=CommonLisp,basicstyle=\small\ttfamily,
+ keywordstyle=\bfseries,commentstyle=\color{gray},breaklines=true,
+ columns=fullflexible,keepspaces=true,showstringspaces=false,
+ frame=single,framesep=5pt,aboveskip=9pt,belowskip=9pt}
+% Break identifiers only at existing hyphens.
+\newcommand{\code}[1]{{\ttfamily\hyphenchar\font=45\relax
+  \hyphenpenalty=10000\relax\exhyphenpenalty=50\relax #1}}
+\pdfstringdefDisableCommands{\def\code#1{#1}}
+\newcommand{\clamsara}{\textnormal{\scshape Clamsara}}
+\newcommand{\claimore}{\textnormal{\scshape Claimore}}
+\newcommand{\wonderworld}{\textnormal{\scshape Wonderworld}}
+\newcommand{\snowgrave}{\textnormal{\scshape Snowgrave}}
+\newcommand{\percival}{\textnormal{\scshape Percival}}
+\newcommand{\threst}{\textnormal{\scshape Threst}}
+\newcommand{\evha}{\textnormal{\scshape Evha}}
+\newcommand{\must}{\textbf{must}}
+\newcommand{\mustnot}{\textbf{must not}}
+\newcommand{\may}{\textbf{may}}
+\newcommand{\should}{\textbf{should}}
+\title{\textbf{\clamsara{} v13}\\
+ Collector specification and runtime protocols\\[8pt]
+ \large Collector construction, reference algorithms and host integration}
+\author{Iska Mag}
+\date{}
+\begin{document}
+\hypersetup{pageanchor=false}
+\maketitle
+\begin{abstract}
+Clamsara is a Common Lisp garbage-collection framework. This specification
+defines the domain model, client protocols, component construction, bounded
+allocation and mutation paths, and sequential reference collectors. It gives
+complete worked executions for copying, mark--sweep and generational plans,
+and defines optional protocols for environment heaps, coarse region collection,
+movement and concurrent execution. The collector owns liveness and storage
+state; a host supplies object representation, roots, atomic operations,
+coordination and address-space services. Optional image and scheduler
+integrations bind to their own protocols without changing the core collector.
+Each operation states its caller, result, ownership, ordering and failure
+behavior, including the no-allocation rules for supervisor entries.
+\end{abstract}
+\tableofcontents
+\clearpage
+\hypersetup{pageanchor=true}
+\input{chapters/overview}
+\input{chapters/construction}
+\input{chapters/metadata}
+\input{chapters/clients}
+\input{chapters/execution}
+\input{chapters/collectors}
+\input{chapters/evha}
+\input{chapters/threst}
+\input{chapters/persistence}
+\input{chapters/claimore}
+\input{chapters/validation}
+\input{chapters/glossary}
+\bibliographystyle{alpha}
+{\raggedright
+\bibliography{clamsara}
+}
+\end{document}

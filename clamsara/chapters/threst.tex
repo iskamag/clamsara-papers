@@ -1,0 +1,164 @@
+\chapter{Coordination}
+\label{chap:threst}
+
+A collector needs a point at which it can scan and correct roots without
+racing the operations it excludes. The coordinator supplies that point. It
+also keeps the services needed to finish collection available during the stop.
+The collector neither schedules those services nor describes their internal
+code, stacks, queues or device state.
+
+\section{The stop protocol}
+
+A coordinator is a component in the configuration graph. The host implements
+these three operations; the collector calls them:
+
+\begin{lstlisting}[caption={Coordinator protocol.}]
+(defclass coordinator (component) ())
+(defgeneric request-safepoint (coordinator scope reason))
+  ; => token, nil; or nil, rejection-reason before admission
+(defgeneric await-safepoint (coordinator token))
+  ; => same token, protected coverage, nil
+  ; or same token, nil, :coverage-failed
+(defgeneric release-safepoint (coordinator token))
+  ; => :released, :cancelled, :already-released, or :invalid
+\end{lstlisting}
+
+The reference scope is \code{:all}: every execution context that can access
+this configuration's managed objects participates. This can conservatively
+include other contexts. A plan offering a smaller scope must define its
+membership and excluded operations and supply a coordinator that admits that
+scope. A current allocator, priority or environment name alone does not
+establish membership. An unsupported scope rejects with
+\code{:unsupported-scope} before changing admission.
+
+\code{request-safepoint} takes a stable reason symbol for diagnostics. Before
+returning, it reserves the stop state and closes admission for the excluded
+operations. Its opaque token belongs to this coordinator and this request;
+its identity is never reused for another stop. The reference coordinator
+accepts one outstanding stop and otherwise rejects with \code{:busy}.
+Insufficient reserved state rejects with \code{:insufficient-reserve}.
+Rejection returns nil and that stable reason, leaves no restriction or
+reservation behind, and never signals through an allocating condition path.
+The successful reservation includes the bounded state needed to undo every
+partial join if Await later returns \code{:coverage-failed}. Construction also
+admits a finite Await completion bound: within it, Await returns complete
+coverage or recoverable \code{:coverage-failed}; an unrecoverable host fault
+retains closed admission and enters the nonreturning fatal path. Waiting forever
+is not an implementation of either result.
+
+\code{await-safepoint} returns the same token and a coverage value only after
+all affected contexts have completed their in-flight mutations and exposed
+writable roots. Being descheduled is insufficient. Context creation, mounting
+and reference handoff either join this stop before completion or remain barred
+from the excluded operations until release. Coverage identifies the protected
+root providers registered through Chapter~\ref{chap:clients}; it contains no
+second copy of the collector's heap or root map.
+
+The root client accepts coverage in \code{with-root-snapshot}. Registers,
+stacks, dynamic bindings and native handles contribute the locations that
+execution will actually use. A blocked native thread contributes its saved
+stack. A detached continuation contributes through its reachable owner;
+registration must not keep every detached continuation alive. A mounted
+context contributes its live state, not a stale saved copy as well.
+
+On covered success, \code{release-safepoint} is valid only after
+reference correction and all borrowed root callbacks return. It invalidates
+coverage, publishes corrected roots before resuming contexts, and returns
+\code{:released}. After \code{token,nil,:coverage-failed}, the same call returns
+\code{:cancelled} and, before resumption, restores all partial joins,
+invalidates partial root records, reopens excluded admission, and makes each live stopped
+context runnable exactly once. This is safe because failed Await exposed no
+coverage.
+
+Release neither affects another stop nor waits. A recognizable exact repeat
+returns \code{:already-released} without effects. Foreign or stale tokens,
+active tokens from retired configurations, and release during pending Await
+return \code{:invalid} before effects. Pending Await reaches its finite boundary
+before shutdown and cannot race Release.
+
+Post-request failure differs from rejection. Recoverable Await failure retains admission until that cancellation;
+unrecoverable failure retains the stop and enters the host's closed-failure
+path. Failure after coverage and reference changes also retains the stop unless
+the collector establishes a safe resume boundary, and never uses failed-Await
+cancellation. Failure reporting obeys the entry's no-allocation restrictions.
+
+\section{Construction is the existing component protocol}
+
+The coordinator and stopped services use Chapter~\ref{chap:construction}'s sole
+component graph and lifecycle. \code{component-dependencies} names the actual
+pager, storage, completion, or other service objects; ordinary method
+combination can add preconstructed dependencies, and shared objects are visited
+once by \code{eq}. Dependency-list allocation occurs during construction.
+Reachability alone does not certify stopped-mode use. No service registry,
+binding record, or cleanup lifecycle is added.
+
+Services use ordinary resources and \code{initialize-component}. The
+coordinator's \code{validate-component} checks the whole stopped path: its
+endpoints execute, reservations cover the configured bound, and no required
+lock or allocation depends on an excluded mutator. The reference closure is
+acyclic and ends in resident completion services; cycles require a specified
+progress protocol, not just an initialization cohort. Each service admits its
+entry code, roots, storage, and calling context. Supervisor paths use
+preallocated resident state without allocation or open CLOS dispatch.
+Unsupported stopped execution rejects construction rather than hanging in
+Await.
+
+Chapter~\ref{chap:construction}'s reverse transactional unwind, including
+partially initialized components, applies unchanged; publication retains the
+graph. Shutdown closes new calls, lets pending Await reach its finite boundary
+and its owner release or cancel, then drains every call and stop before service
+deactivation. Service sharing and cleanup need no special release object.
+
+\section{One root pass}
+
+This helper uses the actual stop and root operations. The caller supplies a
+prebound diagnostics client and a function of one snapshot that performs a
+complete root pass and returns only
+when its reference updates are safe to resume:
+
+\begin{lstlisting}[caption={Await failure is cancelled; release follows correction.}]
+(defun stopped-root-pass (coordinator root-client diagnostics function)
+  (multiple-value-bind (token request-failure)
+      (request-safepoint coordinator :all :collection)
+    (if request-failure
+        (values nil request-failure)
+        (multiple-value-bind (same-token coverage await-failure)
+            (await-safepoint coordinator token)
+          (declare (ignore same-token))
+          (if await-failure
+              (progn
+                (unless (eq :cancelled
+                            (release-safepoint coordinator token))
+                  (fatal-diagnostic diagnostics :safepoint-cancel-invariant))
+                (values nil await-failure))
+              (progn
+                (with-root-snapshot root-client coverage function)
+                (unless (eq :released
+                            (release-safepoint coordinator token))
+                  (fatal-diagnostic diagnostics :safepoint-release-invariant))
+                (values t nil)))))))
+\end{lstlisting}
+
+There is no unconditional unwind release: failed Await has no coverage and takes explicit
+cancellation, while callback failure after partial correction retains the stop
+and enters closed failure. Supervisor bindings pre-admit the callback and its
+storage. It uses Chapter~\ref{chap:clients}'s \code{map-root-locations},
+\code{load-root}, and \code{store-root}, not a private root copy.
+
+Pageable passes obey the same protocol. A pre-object-store-guard read may fault; using a
+preallocated request, the pager exposes the selected generation's bytes and
+mapping before wakeup, after which the worker rederives transient locations.
+Continuing services use stable page identities or protected handles and neither
+mutate the stopped heap nor call application code. Page-in supplies bytes, not
+reclamation permission.
+
+\section{Host bindings}
+
+A native runtime can implement the three operations directly. An optional
+Threst adapter maps them to \code{request-stop}, \code{await-stop} and
+\code{release-stop} \cite{threst-paper}, retaining the same request identity
+and root coverage. Normal completion and failed-Await cancellation both map to
+\code{release-stop}; the adapter adds no fourth stop operation. Threst owns scheduling and wait arbitration; no scheduler
+record crosses the collector interface. Checkpoint participation uses the
+collector transition in Chapter~\ref{chap:persistence} under coverage already
+established by its host. It does not request a nested stop.

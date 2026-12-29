@@ -1,0 +1,430 @@
+\chapter{Allocation, mutation and collection}
+\label{chap:execution}
+
+\section{Allocation protocol and publication}
+
+The execution context holds allocator cursors, barrier buffers, participation
+state and the current allocation domain. A collector worker holds phase state
+and a work cursor. These records may be ordinary Lisp objects or lowered target
+records, but all storage bounds and transitions below are unchanged.
+
+\begin{lstlisting}
+(defgeneric bind-mutator (configuration execution allocation-domain))
+  ; => context
+(defgeneric unbind-mutator (configuration context))
+  ; => :unbound, :already-unbound, or :retry
+(defgeneric allocate-object (context kind bytes alignment descriptor))
+  ; => reference, :allocated, nil; or nil, :failed, stable-reason
+(defgeneric allocate-raw (allocator bytes alignment kind))
+  ; => address, success-p
+(defgeneric refill-mutator (allocator context request))
+  ; => success-p
+
+(defgeneric make-cycle-result-record (collection-owner))
+  ; ordinary construction only; => caller-owned record
+(defgeneric cycle-result-owner (result-record))
+  ; => collection-entry owner identity
+(defgeneric collect (configuration scope cause result-record &key algorithm))
+  ; => result-record, or signals before mutation
+(defgeneric automatic-collect (configuration scope cause))
+  ; => status, outcome; uses configuration-private storage
+(defgeneric cycle-result-status (result-record))
+  ; => :uninitialized, :complete or :retained
+(defgeneric cycle-result-phase (result-record)) ; => phase symbol
+(defgeneric cycle-result-scope (result-record)) ; => admitted scope identity
+(defgeneric cycle-result-algorithm (result-record)) ; => algorithm identity
+(defgeneric cycle-result-cause (result-record)) ; => stable caller cause
+(defgeneric cycle-result-reason (result-record)) ; => stable outcome symbol
+(defgeneric cycle-result-count (result-record counter))
+  ; => value, known-p; counter is a named count
+(defgeneric cycle-counter-known-p (collection-owner counter)) ; => boolean
+(defgeneric cycle-counter-description (collection-owner counter)) ; => text/nil
+(defgeneric cycle-cause-known-p (collection-owner cause)) ; => boolean
+(defgeneric cycle-cause-description (collection-owner cause)) ; => text/nil
+(defgeneric cycle-reason-known-p (collection-owner reason)) ; => boolean
+(defgeneric cycle-reason-description (collection-owner reason))
+  ; => stable text or nil
+\end{lstlisting}
+
+A caller creates an opaque record for one collection-entry owner and supplies it
+to \code{collect}. The entry checks owner identity by \code{eq} before effects;
+foreign records signal \code{:foreign-result-record}. A call fills and returns
+the same preallocated record. It cannot overlap reuse or readers and needs no
+release/generation protocol. New records have status \code{:uninitialized}; phase, scope, algorithm, cause
+and reason readers return nil, and every counter returns nil,false until filled.
+
+A nil algorithm selects the default; \code{:mgc}/\code{:ovc} are valid only
+when bound. Cause is a registered stable request label, distinct from outcome
+reason. Unsupported public algorithm/cause signals before admission. Automatic
+causes are fixed and validated at construction; an unregistered internal cause
+is a configuration invariant fault, not a caller rejection. Automatic
+collection uses one configuration-private record and the default algorithm. It
+returns status/outcome, never allocates a report or changes a caller record;
+pre-entry busy, capacity or scope failure returns \code{:rejected} with the
+stable reason.
+
+{\hbadness=4000
+Completed reports contain status, final phase, scope, algorithm, cause, reason
+and owner-schema counters with explicit known bits. \code{:complete} establishes
+the plan boundary; \code{:retained} permits mutators to resume but makes no
+retained storage reusable. Core reasons are \code{:complete},
+\code{:preflight-failed}, \code{:unsupported-scope},
+\code{:capacity-exhausted}, \code{:cancelled},
+\code{:weak-storage-exhausted}, \code{:post-publication-failure},
+\code{:heap-exhausted}, \code{:collection-busy},
+\code{:unsupported-algorithm}, \code{:unsupported-cause},
+\code{:foreign-result-record} and \code{:fatal-invariant}; profiles extend the
+opaque schema. Known/description queries dispatch on the owner.
+\code{cycle-result-count} signals \code{:unknown-counter} for an unknown key and returns nil,false for a
+registered unavailable count.
+\par}
+
+Public scope/algorithm/cause/owner/capacity rejection signals before heap or
+record mutation; the automatic entry instead returns \code{:rejected}. An
+existing collector/image owner yields \code{:collection-busy} without waiting.
+After admission, cancellation/exhaustion returns \code{:retained} only at a safe
+resume boundary. After forwarding or reclamation publication, correction and
+reader retirement must complete; otherwise the stop remains held for the fatal
+path.
+
+Binding provisions bounded buffers/cursors and participation before publishing
+the context. At a host safepoint after roots are destroyed or transferred,
+\code{unbind-mutator} returns \code{:retry} while owned by a stop; otherwise it
+closes entry, flushes state, removes participation, advances its checked
+generation and returns \code{:unbound}. Exact repeat before reuse is
+\code{:already-unbound}.
+
+Allocation validates kind/descriptor, positive checked size, alignment and route
+before state change. It reserves raw unexposed storage, initializes ABI,
+reference fields, authoritative object-start and plan metadata, then exposes the
+reference; an in-progress object is invisible or scanner-safe. Success returns
+\code{reference,:allocated,nil}. Validation returns nil,\code{:failed} with
+\code{:invalid-kind}, \code{:invalid-size}, \code{:invalid-alignment} or
+\code{:arithmetic-overflow}; exhaustion returns \code{:heap-exhausted} or the
+retained cycle reason. No failure exposes an object or unbinds the context.
+Arguments/results remain rooted across slow paths.
+
+Raw failure is \code{nil,nil} without allocator change; successful private
+reservations initialize or cancel. Refill changes only the context cursor. On
+exhaustion: try local, refill, automatic route scope, one retry after
+\code{:complete}, then (if distinct/admitted) full collection and one final
+retry after \code{:complete}. Retained stops escalation; rejected may wait for a
+foreign owner or report outside no-allocation code. Each stage runs once. The
+construction route fixes domain-to-scope, kinds, size/alignment and destination;
+large/pinned objects need compatible admitted spaces.
+
+\section{Composed reference stores}
+
+\begin{lstlisting}
+(defgeneric configuration-barrier (configuration))
+  ; => construction-derived composed barrier
+(defgeneric barrier-store (barrier context location new))
+  ; => effective-new, :stored or :retry
+(defgeneric barrier-compare-exchange
+    (barrier context location expected new))
+  ; => observed, success-p, :complete or :retry
+(defgeneric barrier-read (barrier context location))
+  ; => usable-value, :complete or :retry; owns the raw load
+
+(defgeneric barrier-contribution-reserve
+    (contribution context operation location)) ; => reservation, :ready/:retry
+(defgeneric barrier-contribution-admit
+    (contribution reservation context operation location)) ; => :complete/:retry
+(defgeneric barrier-contribution-transform
+    (contribution reservation context operation location old candidate))
+  ; => effective-candidate, :complete/:retry
+(defgeneric barrier-contribution-before-exposure
+    (contribution reservation context operation location old final))
+(defgeneric barrier-contribution-after-exposure
+    (contribution reservation context operation location old final))
+(defgeneric barrier-contribution-cancel (contribution reservation))
+  ; => no values; bounded/non-failing before exposure
+\end{lstlisting}
+
+\code{configuration-barrier} returns the immutable composed barrier selected
+and bound by construction. It signals a configuration error before execution
+if composition was not bound; callers do not retrieve a raw client barrier.
+These entries execute in a protected mutation interval with valid locations
+and rooted inputs. They cannot run a safepoint while retaining an untracked
+location. \code{barrier-read} enters every composed pre-load admission rule
+before it invokes \code{load-reference}; its caller must not preload the slot.
+On success it returns the usable reference or immediate and \code{:complete}. On retry it
+discards the raw value and returns nil and \code{:retry}; neither value nor
+location may survive to the slow path.
+
+A write retry returns nil as \code{effective-new} for \code{barrier-store}, or
+nil, nil and \code{:retry} for compare-exchange, before mutation or returned
+exposure and with the slot unchanged. A transform-time retry may have made one
+guarded raw load; it discards that encoding before leaving. Before waiting, the runtime slow path releases transient
+locations and raw inputs, establishes capacity or coordination, reloads rooted
+inputs, and derives the location again before reentry. A stored
+\code{barrier-store} returns the effective replacement and \code{:stored};
+\code{barrier-compare-exchange} returns the read-path-processed observed value,
+a success boolean and \code{:complete}. The runtime exposes ordinary language loads,
+stores and CAS through these configured entries.
+
+A barrier contribution is the opaque value described at construction. Before
+the core location guard, the composed barrier reserves every applicable rule in
+frozen order; CAS reserves the union of its write path and the read path needed
+for its returned observed value. Each reserve call is failure-atomic: on
+\code{:retry} it retains no claim/resource state. The driver cancels completed
+reservations in reverse order. Reservations contain no location or managed
+reference, and their keyed construction claims cover this simultaneous union.
+
+Inside the guard, admit methods run before the sole raw load. Retry leaves the
+slot unchanged. For CAS, exact comparison with \code{expected} uses that raw
+encoding. The read-rule transform path turns the raw old value into one usable
+observed value; its retry discards the raw value. On mismatch the driver cancels
+write-only reservations, runs only read-rule before/after-exposure methods, and
+returns the transformed observed value, false, \code{:complete}. Thus failed
+CAS cannot bypass forwarding, marking or exposure and commits no write delta.
+
+On store or matched CAS, write transforms receive the same raw old encoding and
+the preceding candidate, producing one final new value; observing rules leave it
+unchanged. After all fallible transforms, applicable read and write
+before-exposure methods run in the global contribution order and cannot fail.
+The core performs its one release store, then after-exposure methods consume
+reservations without failure. A read performs no store and exposes only its
+processed value on return. From the first before-exposure effect onward, a fault
+uses the closed fatal path. No contribution performs a second raw store or
+returns an unprocessed raw reference.
+
+The guard is a portable synchronization mechanism built on the target atomic
+and park/unpark facilities. It is not held across an ordinary allocation or
+unbounded callback. An optimized lock-free realization may use CAS attempts;
+every failed attempt must cancel exact deltas or leave a documented conservative
+over-approximation. Logging a decrement for a failed CAS can reclaim live
+storage and is forbidden. A record can be physically reserved before a store
+while its event remains pending; consumers distinguish those states.
+
+A card or relation bit can be left set after a canceled attempt. Clearing
+that bit requires a source rescan or another complete deletion protocol.
+Root writes, compiler spills that publish roots, mailbox enqueue, bulk copying,
+hash-table rehashing, foreign handle updates and collector-internal stores
+must have equivalent insertion coverage. A bulk rule either processes the
+exact reference layout with a proven aggregate reservation or performs these
+scalar events. Storage capture also covers non-reference bytes through the
+image provider's write/protection mechanism.
+
+\section{Tracing and phase state}
+
+\begin{lstlisting}
+(defgeneric prepare-space (space cycle))
+(defgeneric trace-reference (trace-context reference)) ; => corrected reference
+(defgeneric trace-object (space trace-context start)) ; => canonical result start
+(defgeneric object-live-p (space cycle reference)) ; => boolean
+(defgeneric reclaim-space (space cycle)) ; => :ready, nil or :retained, reason
+(defgeneric cancel-reclaim-space (space cycle)) ; => no values; precommit only
+(defgeneric finish-space (space cycle)) ; => no values; bounded, non-failing
+
+(defclass movement-participant (component) ())
+(defgeneric map-cycle-movements (cycle function)) ; FUNCTION receives old, new
+(defgeneric map-cycle-deaths (cycle function)) ; FUNCTION receives space, start
+(defgeneric prepare-movement-participant (participant cycle))
+  ; => :ready, nil or :retained, reason
+(defgeneric cancel-movement-participant (participant cycle)) ; => no values
+(defgeneric finish-movement-participant (participant cycle)) ; => no values
+\end{lstlisting}
+
+A cycle records scope, root coverage, liveness epoch, phase, work and reclaim
+permission. Sequential phases are preparing, roots, strong closure, weak
+closure, finalizer retention, reclaim/correct and release. Before reclamation,
+failure retains prior storage. Published forwarding must complete correction or
+retain a resumable state.
+
+\code{reclaim-space} privately builds and validates a complete candidate,
+returning \code{:ready},nil or \code{:retained},reason without changing published
+allocator/map/representation state. All spaces and plan invariants must be ready
+before bounded non-failing \code{finish-space}. Precommit failure invokes
+bounded, non-failing, cycle-idempotent \code{cancel-reclaim-space} on every ready
+space, preserving the prior generation.
+
+Every installed component with source-indexed facts is a movement participant.
+It prepares staged repairs/tombstones from the cycle's move/death enumerators.
+All must be ready. Precommit cancellation of every ready participant is bounded,
+non-failing and cycle-idempotent; after ready, participant finish is bounded and
+non-failing. Closed commit finishes participants before source retirement. From its first
+publication/destructive write, retained exit is forbidden: complete recovery or
+keep the stop for the fatal path.
+
+\subsection{Portable shared trace context}
+\label{sec:trace-context}
+
+Spaces are independently authored, but a collection uses one trace context
+and one reference-level dispatcher.  The context is an opaque, preallocated
+object owned by the cycle; its queue cursors, discovery claims, reservations
+and termination counters are private.  The component boundary is:
+
+\begin{lstlisting}[caption={Shared reference dispatch, work and scope contract.}]
+(defgeneric begin-trace-context (cycle scope work-capacity))
+  ; => trace-context, or signals before heap mutation
+(defgeneric trace-context-cycle (trace-context)) ; => cycle identity
+(defgeneric trace-context-scope (trace-context)) ; => scope identity
+(defgeneric trace-scope-contains-p (trace-context space start))
+  ; => true or false; no address-map guessing
+(defgeneric trace-discovery-count (trace-context))
+  ; => monotone count of committed first discoveries
+(defgeneric map-trace-discoveries (trace-context function))
+  ; FUNCTION receives work-space, canonical work-start in commit order
+(defgeneric trace-claim-object (trace-context space start))
+  ; => status, claim, reservation
+  ; status is :first, :seen, or :failed; tokens are non-nil only for :first
+(defgeneric trace-await-claim (trace-context space start))
+  ; => :complete or :failed; concurrent profiles only
+(defgeneric trace-commit-object
+    (trace-context claim reservation work-space work-start))
+  ; => :complete, :not-owner, or :failed; consumes both capabilities
+(defgeneric trace-abandon-object
+    (trace-context claim reservation reason))
+  ; => no values; only before mark/forwarding publication; fails the context
+(defgeneric trace-take-work (trace-context worker))
+  ; => space, start, status (:work, :wait, :quiescent, or :failed)
+(defgeneric trace-finish-work (trace-context worker space start))
+  ; => no values; commits completion of one taken item
+(defgeneric trace-fail (trace-context reason))
+  ; => no values; release-publishes the first failure and wakes waiters
+(defgeneric finish-trace-context (trace-context))
+  ; => :complete, nil or :failed, reason; after :quiescent or :failed
+\end{lstlisting}
+
+\code{begin-trace-context} freezes scope and checked construction-proven
+capacity; zero capacity rejects whenever any object can be discovered. \code{trace-reference} is the sole router: immediates pass unchanged;
+otherwise it normalizes once, finds the layout owner and rejects an allocated
+reference without one. If explicit scope excludes the canonical start, it
+returns the exact original encoding without calling the space or rebuilding.
+Otherwise it calls that space's \code{trace-object} and rebuilds the saved
+tagged/interior interpretation. Spaces implement only mark/move/pin policy.
+
+\code{trace-claim-object} atomically returns an existing
+\code{:seen,nil,nil}, or reserves queue capacity and returns \code{:first} with
+opaque claim/reservation capabilities. Reservation exhaustion records
+\code{:capacity-exhausted}; any failure publishes its first stable reason and
+returns \code{:failed,nil,nil} without a visible claim. Only the first claimant
+owns generation-checked capabilities for that context/source; no thread identity
+or worker lookup substitutes for them.
+
+Before mark/forwarding visibility, the owner may abandon both capabilities,
+failing the context and waking waiters. Otherwise it initializes the result and
+commits them with one destination space/start. Commit consumes both, publishes
+one work item and discovery entry, increments the bounded count, then
+release-publishes source-claim completion. A bad/stale/non-owner capability returns
+\code{:not-owner} and fails the context. Visible mark/forwarding cannot be
+abandoned, and a failed context cannot reclaim.
+
+Sequential \code{:seen} is already complete. A concurrent caller awaits that
+stable \code{(space,start)} and acquires completion/failure without receiving an
+owner token. Discovery replay retains each committed destination once, in commit
+order, through context finish. A pass uses its initial count; later appends enter
+the next pass. Replay is evidence, not another queue.
+
+Taking work returns \code{:wait} while any claim, reservation, worker or
+publication can produce work; only their collective absence yields
+\code{:quiescent}. Failure retains active obligations and prevents quiescence.
+Workers may park on wait. Finish returns complete only after quiescence, else the
+first failure reason.
+
+A sequential marker claims before setting a new mark, then commits the same
+space/start; seen returns it and failed propagates. Concurrent marking claims
+before trusting a visible current-epoch mark and awaits seen claims. Copying uses
+the same protocol with its destination work item. Thus scan capacity always
+precedes discovery visibility.
+
+The driver traces protected roots through \code{load-root},
+\code{trace-reference}, \code{store-root}. For each taken work item and strong
+\code{(identity,location)} callback, it calls \code{load-reference}, then
+\code{trace-reference}, then \code{store-reference-raw}. After the whole item
+scans successfully it calls \code{trace-finish-work}; scan/space failure instead calls
+\code{trace-fail} and retains that active item before propagation. It then
+performs the shared conditional/finalizer procedure. New retention reuses the
+same claims and work.
+Writer exclusion covers correction, and collector stores preserve configured
+remembered edges. Concurrent termination counts all queues, claims, active work
+and pending publication; scheduling remains an optional execution service.
+
+\section{Movement and retirement}
+
+Movement records include source, destination, preparation state, forwarding
+publication, correction coverage and retention obligations. The required order
+is: reserve destination; copy representation; establish destination metadata;
+release-store forwarding; correct references; establish and await reader
+quiescence; release source when all remaining retention permits it.
+
+Forwarding has one winning destination. A losing mover discards its unpublished
+candidate without altering the winner. A read barrier acquire-loads forwarding,
+returns the resolved value even if healing the slot loses a CAS, and preserves
+interior displacement. Ordinary reference equality is evaluated after this
+resolution. Metadata transfer leaves source facts intact until retirement.
+
+A covering stop supplies reader quiescence for the reference copying design.
+A concurrent mover additionally needs a protocol for registers, detached
+continuations, external roots and compiler temporaries that can retain old
+references. Epoch grace alone never updates a dormant slot. Source reuse
+requires both correction coverage and completion of operations that could
+still dereference its old contents. A failed post-publication move retains
+source and destination until completion or takes the fatal path.
+
+Pinning constrains movement at a named object or unit. Physical residency
+constrains faulting/eviction. Checkpoint retention constrains overwriting saved
+versions. Each is independently recorded and checked by its owning mechanism.
+
+\section{Weak references, ephemerons and finalizers}
+\label{sec:weak-ephemeron-finalizer-cycle}
+
+Conditional fields use the object model's stable descriptor keys, fresh borrowed
+locations and common raw operations; the collector never guesses offsets or
+roots descriptor tables. The reference procedure is:
+\begin{enumerate}
+\item After strong closure, replay all discoveries and inspect ephemerons. Load
+the value first; one exact-equal to its cleared value is inactive. Otherwise an immediate key
+is live unless it equals an active cleared key; out-of-scope keys are
+conservatively live; in-scope references use \code{object-live-p}. Trace values
+only for live keys. Drain work and repeat full replay until the discovery count
+is unchanged.
+\item A concurrent finalization profile closes strong-slot, root and registry
+writer epochs, completes their handshake/work, repeats ephemeron closure and
+keeps them closed through final token/queue revalidation, reclamation
+preflight and the closed commit. Against that sealed closure,
+enumerate registrations. Stage corrections for already-live in-scope referents;
+put every not-live in-scope token/referent into the bounded candidate vector
+before tracing any candidate. Out-of-scope referents remain live.
+\item Trace every candidate and its support closure, repeat ephemeron closure,
+then revalidate all tokens and pending-queue capacity. Retain original and
+corrected encodings. Any failure precedes registry/conditional changes and
+returns \code{:weak-storage-exhausted} without a partial batch.
+\item Replay final discoveries and stage ephemeron and weak corrections by source
+start, tagged descriptor key and exact expected encoding, never by borrowed
+location. An immediate stays unchanged; an out-of-scope reference keeps its
+exact original encoding; a retained in-scope reference is corrected through
+\code{trace-reference}; a dead in-scope weak reference uses the descriptor's
+cleared immediate. A dead ephemeron clears its value and,
+when specified, its key; otherwise the inactive key bits remain unobservable.
+\item Sequential judgment excludes foreign conditional writers through commit.
+A concurrent profile closes their composed-barrier epochs, revalidates the whole
+vector and commits under each source/pair guard. It re-enumerates fresh locations
+and uses exact raw CAS; after revalidation compare cannot lose. Changed input
+returns to fallible closure before reclamation preflight.
+\item Only then prepare reclamation. The common closed commit applies live
+registry corrections, freezes all candidates, installs conditional corrections,
+finishes movement participants, finishes spaces, and finally publishes the
+pending batch. Every step is prevalidated, bounded and non-failing. From its
+first write, failure retains the stop for the fatal path, never returns retained.
+\end{enumerate}
+
+For a concurrent conditional profile, the typed source/pair guard or epoch covers
+every load/compare/update. Its insertion barrier records each foreign replacement
+before publication; reconciliation reloads the actual slot and repeats the
+liveness decision. ``Revalidate'' above includes that reload and rejudgment.
+
+Weak fields never create liveness; an ephemeron value becomes strong only after
+its key is live. Selected finalizer bodies/support are retained before source
+reuse, and pending records remain roots until mutator drain. The collector never
+drains or invokes callbacks. Drain runs each callback at most once in admitted
+mutator context; failure is recorded without unwinding the collection or later
+callbacks. Missing/duplicate/stale/nonwritable descriptor coverage rejects the
+configuration or fails before reclamation; scanning conditionals as strong is
+not a fallback.
+
+Partial collections conservatively treat out-of-scope objects as live. All
+conditional/finalizer capacity is reserved before judgment. A settled image
+retains the published lifecycle; an in-progress image profile must preserve its
+exact continuation.

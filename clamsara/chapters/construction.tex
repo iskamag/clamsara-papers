@@ -1,0 +1,397 @@
+\chapter{Constructing a collector}
+\label{chap:construction}
+
+Construction turns an ordinary component graph into a configuration with
+resolved resources, executable entries, and an audited capacity account.
+It runs in ordinary Lisp execution before the configuration can receive
+mutator or collector calls. Clamsara owns object identity, allocation, liveness,
+metadata, barriers and collector state. Its host supplies object
+representation and location access, root providers, stop coordination, atomic
+operations, virtual-address reservations and diagnostics. These services are
+required only when a selected component uses them; image and scheduler
+integrations are optional bindings owned by those integrations.
+
+\section{Component and construction protocol}
+
+\begin{lstlisting}
+(defclass component () ())
+(defgeneric component-dependencies (component))
+(defgeneric component-resources (component))
+(defgeneric component-constraints (component))
+(defgeneric component-placement-requests (component))
+(defgeneric component-barrier-contributions (component))
+(defgeneric component-result-contributions (component))
+(defgeneric component-cohort (component))
+(defgeneric initialize-component (component context))
+(defgeneric validate-component (component configuration))
+(defgeneric activate-component (component context))
+(defgeneric deactivate-component (component context))
+(defgeneric construct-plan (plan clients)) ; => configuration
+(defgeneric shutdown-configuration (configuration))
+  ; => :complete, nil or :retained, stable-reason
+(defgeneric configuration-object-model (configuration)) ; => bound model
+\end{lstlisting}
+
+\begin{lstlisting}[caption={Opaque construction contribution protocols.}]
+(defgeneric make-resource-contribution
+    (component identity representation
+     &key placement-identity minimum-physical-bytes logical-entry-bound
+          auxiliary-bytes allocation-context exhaustion-action))
+(defgeneric describe-resource-contribution (contribution))
+  ; => identity, representation, placement-identity, minimum-physical-bytes,
+  ;    logical-entry-bound, auxiliary-bytes, allocation-context,
+  ;    exhaustion-action
+
+(defgeneric make-placement-request
+    (component identity minimum-extent preferred-extent maximum-extent
+     &key alignment granularity access lifetime mobility reclaimability
+          aliasable-p inputs size-function))
+(defgeneric describe-placement-request (request))
+  ; => identity, minimum-extent, preferred-extent, maximum-extent, alignment,
+  ;    granularity, access, lifetime, mobility, reclaimability, aliasable-p,
+  ;    inputs, size-function
+
+(defgeneric make-construction-constraint
+    (component kind identities &key parameters predicate description))
+(defgeneric describe-construction-constraint (constraint))
+  ; => kind, identities, parameters, predicate, description
+
+(defgeneric make-barrier-reservation-claim
+    (component resource-designator entry-representation maximum-live-entries))
+(defgeneric describe-barrier-reservation-claim (claim))
+  ; => resource-designator, entry-representation, maximum-live-entries
+(defgeneric make-barrier-contribution
+    (component identity events
+     &key reservation-claims needs-old-p needs-new-p before after
+          replacement-policy failure-policy))
+(defgeneric describe-barrier-contribution (contribution))
+  ; => identity, events, reservation-claims, needs-old-p, needs-new-p,
+  ;    before, after, replacement-policy, failure-policy
+
+(defgeneric make-result-contribution
+    (component kind identity &key description))
+(defgeneric describe-result-contribution (contribution))
+  ; => kind (:counter/:cause/:reason), identity, stable-description
+
+(defgeneric construction-resource (construction identity))
+  ; => handle, present-p, physical-bytes, entry-capacity, auxiliary-bytes
+(defgeneric construction-placement (construction identity))
+  ; => base, exclusive-limit, present-p
+(defgeneric release-construction-resource (construction identity handle))
+  ; => no values; bounded/idempotent after unpublished unwind or shutdown
+\end{lstlisting}
+
+\code{clients} supplies the object model, roots, coordination, atomics,
+address-space and diagnostics used by the graph. Discovery starts from the
+plan and the selected stop coordinator in \code{clients}, itself a component;
+other plain clients do not become graph components by implication. The
+coordinator's ordinary dependencies name the services that must progress during
+a stop: for example, pager, storage and completion service. Those components
+use the same construction
+lifecycle as spaces and metadata. No separate service description or binder
+participates. Chapter~\ref{chap:threst} defines the coordinator's stop operations
+and stopped-mode progress contract.
+
+Declaration methods return fresh proper lists; defaults are empty. Dependencies
+contain component objects; other lists contain opaque values accepted by the
+matching \code{describe-*} generic. Core \code{make-*} methods apply to
+\code{component}, but extensions may refine them or supply any opaque value with
+an applicable description method. No record class, layout, accessor or subclass
+is required. Numeric resource minima default to zero, placement alignment and
+granularity to one, and other omitted keys to nil.
+
+The builder visits dependencies once by \code{eq}. It calls each description
+once, copies every returned proper list (including finite constraint-parameter
+trees), captures other values, and records path/position. Description methods
+are construction-only, deterministic for that call, effect-free and cannot
+retain the builder. Missing/signaling methods, wrong values or malformed data
+reject with that path. Later mutation has no effect. Parents do not repeat a
+dependency's declarations; components share one mark object by depending on it,
+not by merging contributions. \code{component-cohort} alone returns a non-nil
+\code{eql} identity or nil.
+
+Resource and placement keys are non-nil \code{eql} identities in separate
+build-wide namespaces with one owner; duplicates reject with both paths and
+sharing uses that owner as a dependency. Constraint designators tag the
+namespace as \code{(:placement key)} or \code{(:resource key)}. All references
+resolve. Physical-byte and auxiliary-byte bounds are checked nonnegative minima;
+logical-entry bounds are checked nonnegative proven maxima. The handle must satisfy physical,
+logical and auxiliary capacity plus representation, context and exhaustion
+policy. Nil placement means non-addressed storage. Otherwise actual bytes
+(including padding/header) fit the named range; resource access is a subset of
+placement rights, its lifetime does not exceed the placement lifetime, and
+alignment, mobility and reclaimability are compatible. Distinct
+resources require distinct placements; physical aliasing uses separately owned,
+explicitly compatible alias requests. Alias storage is charged physically once
+and logically per participant; unused bytes stay visible.
+
+A constraint names a finite proper list of tagged designators. Standard kinds
+are \code{:adjacent}, \code{:separate}, \code{:alias}, \code{:equal-extent} and
+\code{:numeric-reach}. The first, second, third and fifth take two ordered
+placement designators; equal-extent takes at least two. Parameters are
+respectively exact nonnegative gap, minimum gap, nil, nil and maximum absolute
+base difference. Alias requires identical ranges, both requests to opt in and
+compatible access/lifetime; equal-extent requires identical extents. Unknown/domain-specific kinds require a
+registered checked solver. An optional deterministic effect-free predicate may
+only strengthen the rule; it queries named values through the construction
+lookup operations. False, signal or dangling identity rejects with all paths.
+
+Result contributions use kind \code{:counter}, \code{:cause} or \code{:reason},
+a non-nil \code{eql} kind-local key and stable text. Incompatible duplicates
+reject; the owner snapshots the compatible union without subclassing records.
+
+Barrier identities are non-nil build-wide \code{eql} keys. Events are a
+duplicate-free proper-list subset of \code{:read}, \code{:store}, \code{:cas},
+\code{:root-read}, \code{:root-store} and \code{:bulk}. Each opaque claim names
+a tagged resource designator, exact entry representation and checked
+nonnegative maximum simultaneous entries. Before/after identities form one acyclic order;
+replacement policy is \code{:observe}, \code{:transform} or
+\code{:observe-final}, which follows every transformer. Multiple transformers
+need explicit order and compatible domains. Only retry-before-exposure/fatal-
+after failure is admitted. Construction checks the execution methods, groups and
+sums claims by resource with checked arithmetic, validates capacity and binds
+one immutable composed barrier.
+
+Construction first discovers the graph. A cycle needs an explicit
+initialization cohort; a cycle of continuing services also needs an admitted
+progress argument covering initial credits, resource ownership and bounded
+handoff. Merely naming a cohort proves no stopped-mode progress. Logical roles
+and storage methods compose on the shared component
+(Chapter~\ref{chap:metadata}); opaque contribution protocols describe
+construction inputs, not a second behavioral registry.
+
+The builder solves object placement, derives checked metadata sizes, and
+provisions the complete storage and auxiliary capacity. Immediately after each
+resource acquisition it records identity, handle and its non-failing release
+operation in a builder-owned transaction log. Likewise it records the
+\code{release-capability} returned by \code{install-managed-layout}. An
+acquisition or layout install that signals before returning retains no
+reservation, mapping or other state; a provider needing fallible multi-step work
+must give the builder and log a non-failing abort capability before its first
+such effect. No component owns these acquisitions merely because it has not
+initialized yet.
+The builder binds handles and the ordered barrier event path exposed by
+\code{configuration-barrier}. It then initializes components in dependency order, binding every cohort member's resources before any member initializes.
+Initialization is recorded as begun before entering its hook.
+
+Every space names its exact \code{space-object-start-map} dependency. After all
+of those maps initialize, the builder calls the offered model's
+\code{make-object-start-binding} for every \code{(space,map)} pair, forms the
+finite vector of opaque results, calls \code{bind-object-model} with the
+installed layout, and records the returned configuration-private model.
+\code{configuration-object-model} returns that bound model. Only then may a
+consumer that normalizes, allocates or scans initialize. A cohort cannot bypass
+this ordering. The binding is immutable and has no externally installed state;
+a failed build discards it during ordinary unwind. There is no additional
+metadata initialization or name lookup.
+
+Validation follows initialization. Each \code{validate-component} checks the
+initialized state and the capabilities its component consumes; it can reject
+but cannot repair the graph. Metadata providers check whole-domain coverage
+and physical capacity; the bound object model checks every space-to-map route;
+consumers check their required behavioral protocols and bounds. The coordinator checks its continuing dependency closure against the
+target's stopped-mode execution and progress requirements. Services cannot
+dispatch before the complete configuration is published, and admitted stops
+retain their prepared service dependencies through release.
+
+Bounded activation hooks then run on private state. They cannot acquire
+resources, allocate, invoke user callbacks or independently publish entries;
+an activation error is a contract violation and leaves the configuration
+unpublished. The builder returns the complete configuration at one publication
+point, containing its graph, resources, capacity account and runtime entries.
+Those entries retain it while any execution can use it. Base initialization,
+validation, activation and deactivation methods do no work and return no
+values; mixins add effects through ordinary method combination.
+
+Initialization may allocate and fail. Any prepublication failure calls
+\code{deactivate-component} for every component whose initialization began,
+including a partially initialized failing component, in reverse dependency
+order (reverse initialization order within a cohort). This also unwinds the
+coordinator's prepared state before its dependencies. After component
+deactivation, the builder walks its acquisition log in strict reverse order,
+calling \code{release-construction-resource} or
+\code{release-managed-layout}; this covers failures before the first initializer
+as well as later failures. Cleanup tolerates absent resources and repeated local
+release; a cleanup contract fault accompanies the original failure and prevents
+publication. There is no separate service release pass, deferred application
+cleanup, or fallible registration after publication.
+
+Core publication is a private return, not image reachability. An optional
+image wrapper obtains its permit before construction, holds it through this
+private build, stages the inventory, and jointly publishes configuration and
+inventory under its own protocol. The wrapper owns rollback; without it,
+construction requests no image service or registration.
+
+The graph, selected behavioral contracts and barrier order remain stable.
+Counters, heap membership and admitted policy state change through execution
+protocols. Replacing object representation requires a separately validated
+migration. Hosted execution calls authored CLOS methods on these objects.
+An optional Snowgrave producer can close an admitted collector unit; it owns
+that artifact's source-closing rules and ABI. Clamsara supplies semantics and
+entry effect, storage and residency requirements, not a source dependency on
+that producer. In either execution model the host must satisfy target
+resident-storage, no-allocation and no-open-CLOS restrictions.
+
+\section{Arenas, spaces and lookup}
+
+\begin{lstlisting}
+(defgeneric managed-arena-offer (address-space-client)) ; => opaque offer
+(defgeneric describe-managed-arena-offer (address-space-client offer))
+  ; => name, base, byte-extent, alignment, page-size,
+  ;    permitted-accesses, address-width, exclusions
+(defgeneric validate-managed-layout (address-space-client layout))
+(defgeneric install-managed-layout (address-space-client layout))
+  ; => installed-layout, release-capability
+(defgeneric release-managed-layout (address-space-client release-capability))
+  ; => no values; bounded/idempotent
+(defgeneric space-of-reference (layout start-reference))
+(defgeneric prepare-space-ownership-update (layout bound-model range owner))
+  ; => commit-capability, :ready, nil or nil, :rejected, stable-reason
+(defgeneric update-space-ownership (layout commit-capability))
+  ; => no values; consumes capability in non-failing role commit
+\end{lstlisting}
+
+\code{managed-arena-offer} returns a host-private opaque value.
+\code{describe-managed-arena-offer} is dispatched on both its owner and value;
+the builder calls it once and snapshots name, base, byte extent, alignment, page
+size, permitted accesses, address width and exclusions. No offer class or slot
+layout is public. Missing/malformed descriptions reject with the client path.
+The implementation determines legal virtual ranges and machine reservations. Spaces request extent and
+placement through the opaque public contributions above; the collector determines nursery,
+mature, large-object, metadata and reserve geometry.
+
+For an ordinary placement, \code{inputs} and \code{size-function} are nil,
+$0\leq minimum\leq preferred\leq maximum$; all three extents are multiples
+of granularity. Alignment is a positive power of two and granularity is
+positive. Candidate extents try preferred first, then
+smaller granularity multiples in decreasing order to minimum, then larger ones
+in increasing order to maximum. For a derived placement, all three numeric
+extent fields are nil, inputs is an ordered proper list of placement identities,
+and the deterministic side-effect-free size function is called once per
+distinct ordered candidate assignment after those inputs are tentatively
+assigned; the result is cached for that assignment. It receives their
+\code{(base . exclusive-limit)} pairs in order and returns one exact
+nonnegative byte extent. Error, overflow, invalid extent or a derived dependency
+cycle rejects unless a domain-specific checked solver supplies a verified
+solution. \code{access} is a duplicate-free proper list drawn from
+\code{:read}, \code{:write}, \code{:execute} and \code{:atomic}. Lifetime,
+mobility and reclaimability are non-nil policy identities registered by the
+selected address-space builder; an unknown value rejects rather than acquiring
+stronger rights.
+
+The reference solver orders requests by decreasing number of applicable
+constraints, then decreasing alignment, then stable graph-discovery/list order.
+For each extent candidate it searches compatible free intervals, plus an exact
+already assigned range only when a validated alias constraint permits it, in
+increasing address order. It checks a constraint when all of its named candidate values
+are present; an unassigned input defers the check rather than becoming false.
+After placement and resource selection it evaluates the complete standard and
+domain-specific constraint set once more. A finite search may report no
+solution for its admitted language; it never
+violates a hard constraint. Every sum, rounding and index conversion is checked
+against target widths. The final solution exposes assigned ranges, free
+intervals and derived sizes through the construction lookup operations.
+
+Installation prepares private reservations and lookup structures; it returns
+the installed layout and opaque release capability, or signals before activation. It cannot replace another
+live configuration's map. Lookup returns the unique active space or
+\code{nil} for an address outside the managed layout. A dense page table,
+bounded directory or interval structure can implement it. The representation
+must distinguish co-resident spaces if its ownership granularity permits them.
+
+\code{prepare-space-ownership-update} is called during reclamation preflight
+under covering coordination. It verifies that the bound model belongs to the
+layout, \code{owner} is one of its exact spaces, and the owner's authoritative
+object-start map covers the new whole range/generation. A foreign model/owner,
+uncovered map or mismatch returns nil, \code{:rejected} and a stable reason
+without effects. Success returns an opaque single-use capability. Inside the
+ready \code{finish-space} commit, \code{update-space-ownership} consumes it and
+non-failingly changes the layout ownership generation and space role as one
+externally indivisible publication. The immutable model keeps the same
+space-to-map bindings and reads the new owner through that layout generation. The owning space keeps the
+capability in its candidate; \code{cancel-reclaim-space} invalidates it without
+layout effects. Source readers, movement and image retention obligations are
+discharged before commit and allocation resumes only afterward.
+
+\section{Capacity is part of the configuration}
+
+For each resource, \code{construction-resource} reports the selected handle
+and actual physical-byte, logical-entry and auxiliary-byte capacities. Each is
+at least the checked minima in its snapshotted resource-contribution
+description; the bound configuration records representation, permitted allocation context and
+exhaustion action with those actual capacities. Side metadata and work queues can be provisioned as ordinary
+host arrays in a simulator or from library-managed reserved storage in a
+target. Their contents and invariants are portable library concerns.
+The implementation supplies access to memory and any required residency
+mechanism. There is no requirement that every resource occupy simulated heap
+addresses, and no automatic exclusion from the saved image for external arrays.
+
+A no-allocation entry has storage for every operation it can perform, including
+first use, overflow bookkeeping and diagnostics. A fixed entry limit on a
+growing vector does not provide this guarantee. A dynamic heap or mutator
+creation operation provisions its context and metadata before publishing
+membership. Runtime growth occurs at an admitted construction boundary.
+
+For a simple trace, let $N$ be a proven bound on allocated object starts and
+$W$ the byte width of one encoded space/start work key. A queue that enqueues
+each discovered object once needs $NW$ bytes plus indices. Marking on successful discovery makes
+that bound valid for the sequential reference collector. A collector admitting
+duplicate packets or rescans needs its own bound or an independently complete
+overflow traversal. Exhaustion can abort before reclamation while retaining
+all objects; it cannot lose work and then reclaim.
+
+\section{Worked construction account}
+
+Consider an offered 16 MiB object arena with 4 KiB logical pages. A reference
+SemiSpace graph requests two equal 8 MiB spaces and fixes packing quantum
+$Q=16$. Both bases are 16-byte aligned. Every admitted object alignment is at
+most $Q$, and allocation and copying charge
+$\operatorname{align\mbox{-}up}(\mathit{bytes},Q)$ before advancing their bump
+cursor. Over-aligned, larger and pinned objects require another admitted space.
+The plan uses side forwarding and holds a full stop during copying.
+
+Each space has at most $8\,\mathrm{MiB}/16=524288$ allocation units. One
+object-start bit per unit uses 64 KiB per space. An eight-byte forwarding cell
+per possible source unit uses 4 MiB. The shared trace context admits at most
+$N=524288$ first discoveries; with an eight-byte encoded space/start key its
+work payload uses another 4 MiB plus checked queue indices and claim state. That same one-per-start claim state
+retains each committed work-space/start pair for conditional replay; it is not a
+second $NW$ queue. The
+private destination bump cursor is fixed state, not a second scan engine. If
+$C$ is the proved total conditional-descriptor bound and $F$ the simultaneous
+finalizer-registration bound, the plan separately charges the $C$ staged
+single/pair corrections, both original and corrected candidate/live-registry
+encodings for at most $F$ records, the $F$-entry pending queue, and the registry's
+at most $2F$ provider locations. Exact-handle backing and every barrier rule's
+maximum simultaneous reservation are also charged. The account includes every
+header, alignment gap and directory.
+
+If these arrays are supplied outside the object arena, the object ranges still
+total 16 MiB and the two start maps, forwarding payload and work payload total
+8.125 MiB, plus queue indices and claim state. Array headers, alignment,
+descriptors, cursors and weak/finalizer reserves are additional charged
+storage. If they must share one 16 MiB arena, the solver reduces object capacity
+according to the requested minima or rejects the offer. It cannot keep the same
+object extents while pretending metadata or trace work is free.
+
+At activation, both spaces' object maps are empty, forwarding is absent,
+one space is selected for allocation, and the other is reserved for copying.
+The builder stages the arrays or target ranges and role/cursor state, then
+publishes them with the configuration. An optional image integration may later
+bind this state through its participant protocol; the collector remains usable
+without that integration.
+
+\section{Lifetime of configurations}
+
+Published entries and active execution contexts retain the configuration.
+Diagnostic history has an explicit bounded capacity. An application calls \code{shutdown-configuration}; the first call atomically
+closes new entries. It waits only through admitted finite call/stop bounds,
+completes or cancels supported operations, discharges retention obligations,
+deactivates consumers before dependencies, then releases the retained
+acquisition log in reverse order and returns \code{:complete}, nil. If a
+recoverable retained movement/image obligation cannot yet finish, it returns
+\code{:retained} and its stable reason while remaining closed; a later call
+continues the same shutdown state rather than reopening or duplicating cleanup. A shutdown
+that would strand reachable objects fails before revoking their usable manager.
+The public API must not require applications to implement this drain sequence.
+Exact live collector replacement remains a separate protocol requirement.

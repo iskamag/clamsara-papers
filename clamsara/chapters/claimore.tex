@@ -1,150 +1,277 @@
-\chapter{\claimore{}: Research Plan}
+\chapter{Claimore: a specified research configuration}
 \label{chap:claimore}
 
-\claimore{} is the stress configuration for thread-local, low-pause,
-persistence-aware object management on Mezzano.  It combines a sliding private
-nursery with a shared superblock hierarchy.  It is a research plan: this chapter
-states invariants and candidate mechanisms, while leaving measured geometry and
-several policy choices open.  Claimore's floor is a supervisor-level (ring 0)
-client: page remapping or an equivalent mapping capability, protection fault
-delivery, the full atomic set, and scheduler safepoints.  Construction rejects
-a client that cannot supply them.
+Claimore combines local nursery collection with shared hierarchical storage.
+Its purpose is to reduce tracing, copying and coordination cost while preserving
+ordinary mutable Lisp graphs. This chapter defines a reference research design,
+its safety conditions, and the measurements needed to select geometry and
+scheduling policies. It requests object, root, stop, atomic and address-space
+services from its host; the host does not supply a second liveness algorithm.
 
-\section{Nursery}
+\section{Entry points and report counters}
 
-Each mutator owns a private sliding nursery contained within an assigned managed
-domain.  A directed relation matrix summarizes possible references among
-logical nursery granules.  Occupancy and dirty-source vectors distinguish
-allocated granules and rows whose stale edges may be removed.
+Claimore is selected as the configuration's default algorithm or by the core
+collection keyword:
 
-At a configured probe boundary, closure produces a conservative
-\code{possibly-live} set.  Occupied nodes excluded by a complete, current
-closure are recognized dead at granule resolution.  If that amount meets a
-policy threshold, a matrix-guided coarse collection (MGC) may reclaim or compact
-whole granules.  Otherwise, and no later than a hard capacity boundary, precise
-offset-vector compaction (OVC) traces objects, computes offsets, slides
-survivors, rewrites roots/slots, and rebuilds relation rows affected by movement.
+\begin{lstlisting}
+(let ((report (make-cycle-result-record claimore-configuration)))
+  (collect claimore-configuration :all :pressure report :algorithm :mgc)
+  (collect claimore-configuration :all :explicit report :algorithm :ovc))
+\end{lstlisting}
 
-The matrix cannot replace precise tracing when it is incomplete, stale, or
-bounded before fixpoint.  Stale one bits only reduce recognized dead storage;
-a missing edge is forbidden.  Any nursery reserve containing ordinary objects
-must participate in closure or be scanned as an external domain.
+The first call runs the coarse granule collector (MGC); the second requests the
+precise offset-vector collector (OVC).  Both algorithms collect only the
+Claimore nursery.  \code{:all} requests complete execution, root and incoming-
+writer coverage; it does not widen their object domain into mature/shared
+space. Neither algorithm traces mature objects for liveness, moves them,
+compacts them or reclaims them. Each call is non-overlapping and reuses the
+caller-owned report. A configuration that does not bind Claimore, or that
+cannot provide the requested algorithm, rejects before heap mutation.
 
-Publication uses the DLG protocol; the matrix plays no part in it.  Publishing one object can
-expose a transitive dependency chain spanning every nursery granule.
-
-\section{Shared superblock hierarchy}
-
-The candidate hierarchy is:
-
-\begin{center}
-\begin{tabular}{@{}llp{8cm}@{}}
-\toprule
-Unit & Reference size & Role \\
-\midrule
-block & 4 KiB & allocation, line/object liveness, remapping unit candidate \\
-metablock & 1 MiB & parent of 256 blocks; dense within-parent relation candidate \\
-superblock & 256 MiB & parent of 256 metablocks; external incoming count unit \\
-\bottomrule
-\end{tabular}
-\end{center}
-
-These numbers are experimental.  Correctness depends on the parent/child,
-occupancy, relation, and count invariants; the specific powers do not.
-
-Within a metablock, a points-to relation summarizes block edges.  Within a
-superblock, another summarizes metablock edges.  Cross-superblock strong pointer
-locations contribute to an external incoming count.  New edges set relations
-and increment/inhibit release before exposure.  Removed edges may leave
-conservative ones and deferred decrements, but the count must be reconciled
-exactly before a zero-count release.  Cycles require precise mature tracing.
-
-\section{Fine and mutable state}
-
-A per-metablock Fine bit is a logical Clamsara state: one means the metablock is
-eligible for the selected persistence-clean treatment; zero means mutable
-shared GC must inspect it.  Before a visible write into Fine storage, the fused
-barrier clears the bit and notifies the Wonderworld integration.  Fine is not a
-generation, physical residency fact, or separate address-space owner.
-
-The exact condition for re-entering Fine state belongs to the coupled
-Clamsara/Wonderworld configuration.  It must include completed collector
-metadata repair and whatever durable-history obligation Percival or another
-policy requires.  Checkpointing must not silently bless a saturated or invalid
-relation table.
-
-\section{Mark, map, and move}
-
-Mature work is triaged among:
-
+In addition to core byte counters \code{:reclaimed}, \code{:moved} and
+\code{:retained}, Claimore contributes these counters through the opaque owner-bound result
+schema:
 \begin{description}
-  \item[Mark.] Establish object liveness and region occupancy without movement.
-  \item[Map.] Consolidate live page/block units by remapping, then correct every
-    reference whose logical object location changed.  This follows Mapping
-    Collector precedent \cite{mapping-collector}.
-  \item[Move.] Copy survivors when remapping cannot obtain the desired layout,
-    establish destination metadata and conservative cross-superblock relations
-    and counts before forwarding publication, then repair references and
-    reconcile counts.  Retire source metadata and storage only after reader
-    quiescence and the storage-retention frontier permit it.
+\item[\code{:conservative-retained}.] Exact false-positive bytes only when a
+precise oracle was run against the same protected snapshot; ordinary MGC leaves
+this counter's known bit false rather than guessing.
+\item[\code{:relation-words}.] Number of relation-storage words read or
+updated by the cycle.
+\item[\code{:conditional-inspected}.] Number of weak, ephemeron and finalizer
+records examined by the selected cycle.
+\item[\code{:ovc-scratch-bytes}.] Peak bytes reserved for OVC payload scratch
+and its source/destination maps; this is zero for MGC.
 \end{description}
+Each counter has a known bit through \code{cycle-result-count}; an unavailable
+counter is not interpreted as zero.
 
-The scheduler may stop after mark, choose map, or escalate to move based on
-pressure and fragmentation.  A
-Wonderworld eviction or frame migration is not ``map''; it preserves logical
-addresses and object placement.
+\section{Nursery state and a sound coarse decision}
 
-\section{Barrier composition}
+A nursery of extent $H$ has $n=\lceil H/G\rceil$ granules (with a short
+last granule when needed) and packing quantum $Q$, a positive power of two no
+smaller than every nursery alignment; the nursery base is $Q$-aligned. Allocation charges $Q$-rounded
+extents. Its occupancy, conservative
+relation $M$, dirty rows, seeds, incoming index and closure work are bounded.
+$M[i,j]$ means that an object starting in nursery granule $i$ may strongly target
+one starting in $j$; out-of-scope targets have no column. Barriers index
+canonical starts, add edges before exposure and dirty a row on deletion. Clearing
+a row requires a protected complete source rescan.
 
-The shared-store barrier composes, in validated order:
+Before exposure, every outside/mature strong location that may target the nursery
+gets one generation/key-specific nontracing handle in the incoming index. Under
+the stop it resolves to a fresh location; actual nursery targets seed liveness
+and later OVC correction. Stale/missing/saturated coverage makes MGC retain all
+affected units. OVC cancels before commit unless every unresolved possible
+target is pinned at its old address and that address is excluded from reuse. Roots remain root-provider locations. Typed
+entries similarly cover outside/mature weak locations and guarded ephemeron
+pairs but do not seed strong liveness. Finalizers remain solely in their
+registry. The index is a movement participant, so every installed mover/sweeper
+repairs or tombstones handles before source retirement.
 
+The reference MGC uses a covering stop over mutators, roots and incoming
+publishers. Any narrower variant must prove equivalent reader admission and
+writer/conditional exclusion. Seeds are local roots plus validated incoming and
+other external roots. Occupancy covers an object's full extent; structural edges
+join its start granule in both directions with every granule it spans and remain
+until reclamation. Thus granule closure retains complete allocations; a
+configuration may instead prohibit spanning objects.
+
+From complete seeds $R$, compute
+\[
+ L_0=R,\qquad L_{k+1}=L_k\cup\{j\mid i\in L_k\land M[i,j]=1\}
+\]
+to a fixed point. Unknown/saturated rows reach every target; an early probe only
+selects policy. MGC conservatively seeds every registered in-nursery finalizer
+referent and every registered ephemeron value targeting the nursery. Existing
+candidate/pending/running finalizers are roots. It selects no new finalizers;
+precise OVC does.
+
+Before reclaim preflight, re-enumerate the complete registered nursery and
+indexed external weak/ephemeron sets and stage every exact replacement. Clear a weak referent or ephemeron key only when its complete
+nursery allocation is dead; a dead key clears its paired value even if that
+value is out of scope, and follows the descriptor key-clear policy. Covering
+commit may raw-store; a narrower concurrent variant closes writer epochs,
+revalidates all expected encodings, and exact-CASes under the pair guard. Other
+conditionals remain unchanged.
+
+All lists are maintained bounded state, not a hidden full trace. Incomplete or
+overflowed coverage rejects admission; MGC may instead retain every affected
+unit, while OVC requires the pin/no-reuse rule above or returns retained; it never changes algorithm after effects. MGC reports precise
+conservative-retained bytes only with a same-snapshot oracle. Its
+\code{reclaim-space} candidate contains dead units, surviving maps/rows, holes,
+conditional changes and incoming tombstones. After all movement participants
+prepare, the common non-failing commit installs clears, finishes participants
+and finishes the nursery; cancellation leaves prior bytes/state. MGC never moves
+survivors or creates finalizer candidates. OVC is selected before admission when
+precise collection is required.
+
+\subsection{A decision that can be checked by hand}
+
+Take four occupied granules. A root names A in granule 0; A points to B in
+1. Unrooted C and D occupy 2 and 3 and point to each other. With no other
+objects or conditional registrations, the relation contains $0\to1$,
+$2\to3$ and $3\to2$. Starting from $R=\{0\}$, closure visits 0 then 1;
+MGC frees 2 and 3 without scanning the C--D object cycle. Incoming references
+from a mature space would have added their nursery targets to $R$ first.
+
+Now let B span granules 1 and 2 while C starts later in 2. Structural edges
+$1\leftrightarrow2$ retain B's entire extent. Because C shares 2, its
+$2\to3$ row also retains 3. MGC reclaims nothing, although precise OVC can
+still remove C and D. This is a permitted false positive, not a reason to omit
+the spanning edges. If row 1 is unknown, treating it as all targets likewise
+retains everything. A truncated probe may choose OVC but cannot declare 2 or 3
+dead from an unfinished closure.
+
+The finite research model enumerates small graphs and compares MGC's retained
+objects with a direct reachability oracle. Omitting root or spanning coverage
+is a negative control: it must produce a counterexample rather than another
+passing test. This checks a discrete safety property, not the runtime barrier's
+coverage or a concurrent memory-order implementation.
+
+\section{Reference offset-vector compaction}
+
+Let $N$ be the nursery source domain. Under a covering stop, OVC uses
+provisioned $H$-byte scratch whose base is $Q$-aligned:
 \begin{enumerate}
-  \item capacity reservation: Fine demotion and the Wonderworld mutation
-    record;
-  \item resolution of the final new value through healing and publication
-    rules;
-  \item publication of conservative metadata: the cross-superblock increment
-    or release inhibition, block/metablock relation and outbound-summary
-    setting, and the selected concurrent marking rule;
-  \item completion of the reserved records with the final old/new pair;
-  \item one release store;
-  \item post-store notifications whose semantics permit delay.
+\item Run only the common precise liveness, conditional/finalizer judgment and
+staging phases for $N$ from roots and all typed incoming sites; defer their
+reclamation-preflight/closed-commit step to OVC steps below. Traversal stops at
+mature/out-of-scope targets. Preserve old nursery descriptors/metadata.
+\item In old-address order compute $Q$-aligned destinations and the complete
+checked packed size. Map exactly each live old start to its nursery destination
+and stage its destination metadata before overwriting any source.
+\item Copy each live representation to its exact nonoverlapping scratch interval.
+Require positive \code{used-bytes} equal to the validated extent and within the
+charged interval. Rewrite it only through staged mappers/raw operations. Stage root and
+strong-incoming corrections only for nursery targets. Re-resolve every external
+weak handle and ephemeron pair, stage its strength-specific correction or clear
+(including a required out-of-scope paired-value clear), and stage finalizer
+referents through their registry tokens. A strong live nursery target missing
+from the map is proof failure.
+Prepare the nursery reclaim candidate and all movement participants, using future
+staged handles for moved indexed sources. Failure cancels everything without
+published changes.
+\item Revalidate every stable identity, then enter the common closed commit:
+correct/freeze registry records, install staged objects and destination metadata,
+apply every root, incoming and conditional correction once, finish participants,
+finish the nursery, then publish pending finalizers. Mature liveness, placement and allocation state are unchanged. Their exact
+sites are rewritten only to correct a moved nursery target or perform a
+conditional clear required by a dead nursery key/referent.
+\item After no protected site contains an old-$N$ interpretation, release scratch
+and old metadata under checkpoint rules and release the stop.
 \end{enumerate}
 
-A nursery-local store uses owner-local relation and dirty-source metadata and
-the Wonderworld rule if the nursery participates in the persistent image.  It
-does not touch shared superblock counts merely because physical pages happen to
-reside near shared storage.
+The scoped transformer returns immediates and out-of-scope encodings byte-for-
+byte unchanged. For an in-scope live reference it looks up the map once and
+rebuilds the saved tag/interior displacement at the destination; missing strong
+mapping fails before commit, while dead conditionals use common clearing.
+Numeric destination addresses are never chased through the old-key map, so
+overlap cannot change identity. A checkpoint waits for this boundary or stores
+the complete resumable stage, never half-installed payload with idle allocation.
 
-\section{Persistence role}
+\section{Hierarchical shared space}
 
-Clamsara, through the selected Claimore plan, remains the sole manager of object
-lifetime and collector-consistent checkpoints.  Wonderworld supplies the
-selected transparent residency, WAL, durable commit, and recovery policy under
-that coordination.  Percival is the expected first policy, but no Percival
-state machine is embedded here.
+The following mature/shared-space operations are separate collection profiles,
+not steps of nursery MGC or OVC. Nothing in the OVC source map authorizes mature
+liveness tracing, relocation, mapping, metadata rebuilding or reclamation.
 
-At a checkpoint boundary Claimore must quiesce or record publication epochs,
-finish relocation states that recovery cannot reconstruct, seal count/relation
-updates needed for safe reuse, expose stable roots, and classify metadata as
-authoritative, reconstructible, or ephemeral.  It need not synchronously write every dirty page;
-Wonderworld owns asynchronous persistence after the consistency boundary.
+The shared space groups blocks into metablocks and metablocks into
+superblocks. Geometry is a configuration parameter. Relations summarize
+within-parent strong edges, and a superblock's external incoming count counts
+strong source locations outside that superblock. Roots contribute counts or
+a separate root-presence veto. Pending logs and unknown count state also veto
+zero-count release. Cycles spanning superblocks require a union or full trace.
 
-\section{Research obligations}
+The reference reconciliation algorithm freezes the relevant writers, scans
+the complete source set, rebuilds exact counts and relations, then publishes
+the new generation of summaries. It is an expensive correctness baseline.
+An incremental replacement must demonstrate equivalence for every root,
+heap, bulk, publication, movement and failed-CAS event before its counts can
+authorize release. Saturation sets an unknown flag; wrapping through zero is
+invalid. Object-level weak judgment still uses a precise trace.
 
-The following are unresolved and block a production claim:
+A zero external strong count is only a candidate-selection hint. Before a
+mature/shared-space release, the selected profile runs the common precise
+strong, ephemeron, finalizer and weak procedure for that complete release scope.
+An activated ephemeron value or finalizer candidate joins liveness; surviving
+external conditional/finalizer locations receive exact staged correction. The
+profile then uses \code{reclaim-space}/\code{finish-space} and the same closed
+commit rule. No summary-only zero authorizes release.
 
-\begin{itemize}
-  \item measured nursery domain, granule, matrix, and OVC thresholds;
-  \item a lossless mature relation-deletion/invalidation representation and its
-    exact metadata cost;
-  \item choice and proof of concurrent mature marking invariant;
-  \item publication strategy and its complete read/insertion-site coverage;
-  \item remapping correction cost and the conditions selecting hard movement;
-  \item checkpoint fence latency and interaction with in-progress relocation;
-  \item recovery reconstruction and validation of every authoritative datum;
-  \item worst-case queue, log, and forwarding capacity for no-allocation paths.
-\end{itemize}
+Shared work chooses among tracing and release, changing placement by page
+mapping, and copying survivors. A page operation can consolidate physical
+backing while preserving logical addresses, or change virtual placement and
+require reference correction. The published Mapping Collector uses virtual
+memory to compact without object moving or pointer updates
+\cite{mapping-collector}. The \code{superblock-map} moves live
+objects to another virtual block and heals references. It is a different
+operation with its own correction cost.
 
-Until these are resolved, Claimore is an executable research configuration, not
-the definition of Clamsara conformance.
+An address-changing map reserves destination and metadata storage, prepares
+the reference map, changes mappings under the covering stop, updates
+destination facts and every affected reference, flushes translations and
+only then reuses source storage. The backing provider must preserve saved
+image versions while carrying out the change. A concurrent version needs a
+fault/load-resolution and retirement algorithm beyond this reference path.
+
+\section{Fine state and image boundaries}
+
+Fine should name one precise optimization certificate. The proposed meaning
+is: the region's contents and required summary generation are covered by a
+particular sealed image version, and no unrecorded live mutation has occurred
+since that version. State records the seal generation and a dirty generation;
+a boolean alone cannot identify the version being certified.
+
+Every relevant mutator or collector write invalidates that certificate before
+the write can be missed by storage capture. Re-entry requires a coherent seal
+and validated summaries. It does not require immediate durable writeback;
+sealed and durably committed are separate states. A collection ending, or
+finding a region occupied, does not by itself establish Fine. Ordinary
+Clamsara liveness remains sufficient for volatile collection when this optional
+optimization is absent.
+
+\section{Capacity and selection costs}
+
+A dense nursery relation takes $\lceil n^2/8\rceil$ bytes before indexes,
+rounded again to the atomic word/alignment required by its storage provider. For a 64 MiB
+nursery with 4 KiB granules, $n=16384$ and the relation alone takes 32 MiB.
+At 64 KiB granules it takes 128 KiB, with coarser reclamation precision.
+That tradeoff must be measured; a large matrix is not a free shortcut.
+
+A parent with 256 children takes 8 KiB for a dense bit relation. With 4 KiB
+blocks, 1 MiB metablocks and 256 MiB superblocks, the 256 metablock-local
+matrices use 2 MiB per superblock, plus 8 KiB for the superblock-local matrix.
+Counts, occupancy, dirty indexes, root summaries and all auxiliary arrays are
+additional. The scratch OVC reference reserves one $H$-byte payload area at
+the nursery's maximum alignment, plus checked word-rounded source/destination
+maps, opaque staged-object handles, metadata arrays and every root/incoming/
+conditional correction entry. A smaller-space sliding algorithm
+requires a separate overlap and reconstruction proof.
+
+Measure references scanned, matrix words visited, source rows rebuilt,
+objects/bytes copied, virtual mappings changed, reference corrections,
+barrier events, reserved/retained bytes and pause work. Separately count
+conditional registrations inspected, conservative seeds added, and the fraction
+of attempted coarse cycles that subsequently require OVC. Compare against the
+same graph run with precise collection, including the cost of maintaining
+the accelerators between collections. Select granules, probe thresholds and
+map/copy policy from these measurements, and record the selected geometry
+in the configuration's capacity account.
+
+\section{Conformance gates}
+
+A conforming MGC path must execute the coarse closure and release only units
+proved dead by complete root, relation and spanning-object coverage. Its
+negative controls omit one root or spanning edge and require the model to
+retain a counterexample. OVC must compare its exact liveness and relocation
+map against a direct graph oracle, including overlapping destinations and
+metadata transfer. The configuration reports relation maintenance, OVC scratch,
+healing work and retained bytes as capacity costs.
+
+An incremental relation implementation requires an equivalence history for
+allocation, stores, bulk operations, publication, movement and failed CAS. A
+Fine implementation must validate its seal and dirty generations at every
+write and re-entry. Local or concurrent pause claims require a matching stop
+and root-coverage proof. Optional image participation reports frontier,
+summary generation, sealed pages and recovery state through its host image
+adapter; it is not implicit in the coarse collector.

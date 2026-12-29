@@ -1,133 +1,150 @@
-\chapter{Validation and Coverage Matrix}
+\chapter{Conformance gates}
 \label{chap:validation}
 
-Construction validation prevents impossible plans; runtime checks detect broken
-algorithms; deployment checks prove the actual target path.  None substitutes
-for another.
+A claim covers only its named protocols and profile. Conformance requires every
+operation's specified domain, result, ordering, ownership and failure effect.
+Model tests check transitions and safety, but not host root maps, machine memory
+order, resident code or storage faults. Document compilation establishes neither
+collector semantics nor target safety.
 
-\section{Construction checks}
+\section{Profile levels}
 
-Every plan checks:
+The required sequential profile combines builder/client/metadata protocols
+(Chapters~\ref{chap:construction}--\ref{chap:metadata}), a serialized
+coordinator, bounded metadata/work storage and SemiSpace's
+weak/ephemeron/finalizer lifecycle (Chapter~\ref{chap:execution}). It has one
+byte-addressed representation, exact strong/conditional locations and complete
+registered roots. One stop covers judgment/correction, excluding foreign
+writers/concurrent trace workers. \code{collect} receives a caller-owned
+preallocated cycle report; automatic allocation uses a private one.
 
-\begin{itemize}
-  \item component dependency closure and initialization order;
-  \item unique, compatible logical metadata and resource declarations;
-  \item complete managed-layout solution with checked arithmetic;
-  \item object-model support for every admitted object kind and movement;
-  \item root scopes sufficient for every collection scope;
-  \item exact safepoint/epoch and atomic capabilities;
-  \item acyclic barrier order and sufficient lossless capacity paths;
-  \item forwarding/read-rule agreement;
-  \item publication strategy for non-global ownership;
-  \item complete weak/finalizer lifecycle for claimed object kinds;
-  \item Wonderworld retention and recovery classification when coupled;
-  \item deployment-profile closure and allocation obligations when claimed.
-\end{itemize}
+Additional sequential profiles are MarkSweep and generational composition under
+the same client/metadata/barrier/result contracts. Separately gated optional
+profiles are Evha global-stop and Claimore MGC/OVC. Indexed Evha, concurrent
+tracing/movement, address-changing mapping and resumable image participation
+each require additional protocols; none follows from the required profile.
 
-\section{Protocol tests}
+Construction rejects every unadmitted location, kind, writer, operation,
+capacity, memory order, movement or root provider. A post-publication error
+retains the old allocation/mapping state or enters the declared fatal path,
+never an open runtime fallback.
 
-Each client protocol has independent contract tests.  The object model is tested
-against compiler-generated layout fixtures, not only hand-built objects.  Root
-tests suspend at every compiler safepoint form.  Mapping tests validate aliases,
-permissions, remap atomicity, and TLB visibility.  Coordination tests race stop,
-publication, and interrupt delivery.  Atomic tests run litmus cases under the
-target memory model.
+\section{Required operation checks}
 
-\section{Collector coverage}
+In deterministic host and selected-target models, exercise every applicable
+history and assert the results/state/ownership/order specified in
+Chapters~\ref{chap:construction}--\ref{chap:execution} and~\ref{chap:threst}, including:
+\begin{description}
+\item[Construction.] Independent opaque contributions;
+malformed/duplicate/dangling descriptions; false constraints;
+arithmetic/capacity and contributor-path barrier-order failures; all-rule
+reservation/one exposure. At each acquisition/hook failure: no publication,
+once-only reverse deactivation/log unwind, reusable offer.
+\item[Allocation/movement.] Mixed-order copying of a shared cycle, diamond,
+immediate, interior and cross-space reference; metadata-before-forwarding;
+correction/grace-before-reuse; invalid size/alignment and exhausted retry, with
+unchanged allocator and valid failure boundary.
+\item[Mutation.] Same-location barrier store/CAS races. Failed CAS/retry: no
+deletion/decrement, unchanged slot, rederived location. Commit: actual old and
+one final value.
+\item[Weak/finalizers.] Distinct cleared encodings; discovery-replay ephemeron
+closure; moved-pair correction; callback-root versus registered/out-of-scope
+referents; precommit failure; bounded/non-failing closed commit with stop-retaining
+invariant fault; post-heap-commit pending publication; resurrection/callback
+failure.
+\item[Termination.] Capacity-before-mark/forward publication;
+work-before-source-completion; nil/wrong/stale capabilities; every quiescence
+veto.
+\item[Coordination.] Await failure after each partial join and before its bound;
+first/repeated/foreign-stale-pending Release results and wakeups; post-coverage
+recovery/fatal handling versus failed-Await cancellation.
+\item[Reports.] Owner-validated record reuse across nonoverlapping calls;
+pre-entry rejection; private automatic-collection storage.
+\end{description}
+A graph oracle compares strong reachability and identity modulo movement.
+Deleting any essential root, spanning edge, barrier insertion or reservation
+must expose a counterexample or reject the profile. Sequential runs prove no
+concurrent memory-order or processor-acknowledgement property.
 
-\subsection{Construction and metadata regressions}
+\section{Optional profile gates}
 
-The following are executable obligations, not a second prose conformance
-ledger.  Each claimed realization and configuration exercises the relevant
-cases:
+Selected optional profiles must pass their defining chapters and these gates:
+\begin{description}
+\item[MarkSweep/generational (Chapter~\ref{chap:collectors}).] Logical mark-epoch
+retirement with starts/descriptors preserved; full staged-free validation;
+injected-precommit all-space/participant cancellation preserving
+maps/registry/bytes. Scan every dirty-card-overlapping start and mature
+conditional source in one nursery/promoted trace context; run a complete mature
+major.
+\item[Evha (Chapter~\ref{chap:evha}).] Stable-identity/fresh-location baseline
+rebuild. Indexed: reject cross-manager/missing-read-insertion coverage; retain
+same-target edges by greatest per-slot generation; use one ephemeron guard;
+admit pre-load object/root reads; order all heap/directory candidates before one
+participant/grace/space commit.
+\item[Concurrent trace (Chapters~\ref{chap:metadata}, \ref{chap:execution}).]
+With owner commit delayed, a worker receiving \code{:seen} gets no token and
+awaits stable \code{(space,start)}. Test every termination veto, waiter-failure
+wake, barrier-publication delay, closed conditional-writer epoch and source
+retirement.
+\item[Claimore (Chapter~\ref{chap:claimore}).] MGC: complete
+typed incoming, relation and spanning coverage; staged
+clears, maps, rows, holes and tombstones; no saturation-induced post-admission
+algorithm change. OVC: overlapping opaque $H$-byte staging, unchanged
+nursery-to-mature references, exact strong/conditional/finalizer correction,
+missing-map failure, pre-retirement movement-participant repair, no mature
+collection, and false-positive-byte reports only with a same-snapshot oracle.
+\item[Image (Chapter~\ref{chap:persistence}).] Reverse cold unwind; invalid leases;
+coverage-preserving Prepare rejection; visitor failure/no join; one traversal;
+bounded abort; idempotent End. Success order:
+freeze/reserve/Begin, private-preserve/join, shared capture,
+seal/handoff/End. Failed restore remains inactive; activation follows global
+validation. Image publication/uncertain-submission recovery remain host
+contracts.
+\end{description}
 
-\begin{itemize}
-  \item Fail initialization after partial acquisition, fail validation, and
-    inject an activation-hook error; observe no publication, dependency-correct
-    cleanup, and preservation of the original diagnostic.  Observe initialized
-    state at validation and complete state at the single publication point.
-  \item Discover a diamond with declarations on its shared dependency; each
-    declaration is collected once.  Reject missing writer coverage, disjoint
-    placement alternatives, overlapping physical fields, insufficient object
-    kinds, and a required bulk operation absent from the chosen realization.
-  \item Check packed and boxed physical capacity, auxiliary storage, and
-    externally supplied work buffers at the smallest admitted geometry and
-    exact exhaustion.  Reject a growing container advertised only by an entry
-    limit.  Construct test spaces through real layout requests.
-  \item Compare scalar return values and invalid-value rejection across dense,
-    sparse, and offered-field handles.  Check nonzero bases, final partial
-    cells, empty and unaligned ranges, default visitation, coarsening
-    projection, alias rejection, forbidden reset, and partial-progress failure
-    before any reclamation depending on completion.
-  \item Move an aged, marked, weak or published object and observe destination
-    facts at the forwarding publication boundary.  Hold an old reader across
-    correction and prove both source metadata and storage survive until grace.
-    Inject transfer failure and competing mover loss without damaging the
-    source or winning destination.
-  \item Recover preserved headers containing stale ephemeral bits, including
-    neighboring ABI fields; reset every admitted object before tracing.  Check
-    that absent reconstruction, incomplete enumeration, or reset failure
-    prevents activation.  Restore authoritative facts from one checkpoint.
-  \item Construct and discard many hosted configurations; diagnostics must
-    not retain them implicitly.  Explicit diagnostic eviction must not
-    deactivate a live plan, and retirement must reject outstanding entries or
-    retention obligations.
-\end{itemize}
+\section{Conformance milestones}
 
-\begin{longtable}{@{}p{3.2cm}p{3.4cm}p{7.6cm}@{}}
-\toprule
-Configuration & Mechanisms exercised & Mandatory differentiating checks \\
-\midrule\endhead
-NoGC & layout, bump, object init & bounds, first allocation, exact exhaustion \\
-SemiSpace & copy, roots, forwarding & sharing/cycles, root rewrite, from-space retirement \\
-MarkSweep & mark, starts, free list & spanning objects, coalescing, descriptor exhaustion \\
-Immix & blocks/lines, opportunistic move & line occupancy, holes, evacuation metadata \\
-Generational & age, remembered sets & every old-to-young store/root/bulk path, minor scope \\
-Sticky & mixed age metadata & in-place promotion, minor/major mark clearing \\
-RC with backup trace & lossless deltas, cycles & never-low count, exact reconcile, cycle collection \\
-Iso & owner roots, strong DLG & publication races, large closure, owner migration \\
-Concurrent relocation & LVB, forwarding epochs & register return, heal races, retirement grace \\
-Claimore & matrices, OVC, hierarchy, map/move & no missing relation, RC release, Fine demotion, recovery \\
-\bottomrule
-\end{longtable}
-
-\section{Cross-system coverage}
-
-\begin{longtable}{@{}p{3.2cm}p{4cm}p{7cm}@{}}
-\toprule
-Boundary & Producer/consumer & Evidence required \\
-\midrule\endhead
-Managed layout & Clamsara/client & reproducible solve, no overlap, target installation dump \\
-Object ABI & compiler/Clamsara & generated object corpus and exact slot maps \\
-Barrier sites & compiler/plan & insertion manifest covering heap, roots, bulk, runtime internals \\
-Checkpoint fence & Clamsara/Wonderworld & event trace proving records, roots, relocation, seal order \\
-Recovery & Wonderworld/Clamsara & crash matrix then allocation and full collection \\
-Closure & Snowgrave/Mezzano & authored/deployed differential calls and no open CLOS path \\
-Supervisor safety & Mezzano deployment & first-call allocation, interrupt and priority-context runs \\
-\bottomrule
-\end{longtable}
-
-\section{Claim-to-evidence discipline}
-
-A source-level path is not a target run.  A simulator collection is not a
-Mezzano boot.  A browser-driven image test is not a hardware fault test.  An
-allocation measurement is empirical unless backed by transitive call analysis.
-Reports state exact plan, build, workload, branches exercised, passes, skips,
-exit status, complete-log scan, and remaining boundary.
-
-\section{Acceptance sequence}
-
-The recommended order is:
-
+Claim a milestone only after its gate passes:
 \begin{enumerate}
-  \item protocol contract tests;
-  \item sequential reference collector tests;
-  \item adversarial scheduler and randomized traces;
-  \item Wonderworld fault/crash matrix;
-  \item Snowgrave authored/deployed differential tests;
-  \item Mezzano cold build and bounded branch-complete boot tests;
-  \item real workloads, long-running stress, and performance measurements.
+\item Component/client contracts plus a complete sequential SemiSpace trace
+using two metadata representations.
+\item MarkSweep/generational composition through the same construction/barrier
+pipeline, including exhaustion, weak closure and movement retirement.
+\item Evha global-stop with suspended-context task/root coverage and
+selected-heap comparison against the direct oracle.
+\item Claimore MGC and nursery-only overlap-safe OVC; admit indexed, concurrent
+or image profiles independently, after their own state/failure histories pass.
 \end{enumerate}
+Every pass records capacities, object ABI, work bounds, operation histories and
+failure reasons, and keeps optional optimizations distinguishable from the
+sequential baseline. Interpret a count only when its known bit is true; absence
+is not zero.
 
-Failure at an earlier layer is repaired there; target-specific workarounds must
-not hide a portable invariant violation.
+\section{Target restrictions}
+
+Supervisor/IRQ entries perform no dynamic allocation or open/runtime CLOS
+dispatch, including error/overflow paths. A prebound closed effective-method
+function is an admitted entry artifact, not dispatch permission. Provision all
+queues, claims, barrier records, metadata and diagnostic reasons before entry.
+The bounded entry completes, returns its specified retry/failure result, or
+takes the host fatal path while retaining required stop/storage; it invokes no
+mutator callback or ``immortal'' allocation escape.
+
+The target supplies objects/roots, atomics and mapping through the core client
+protocols (Chapter~\ref{chap:clients}). Selected checkpoint/execution profiles
+must additionally name host-owned stack maps, continuation/context saves and
+device bindings rather than infer unnamed core operations. Tests predating the
+first Snowgrave paper safely called wired Snowgrave effective-method functions
+from Mezzano IRQs \cite{mezzano-wired-emfun-evidence}. That fact does not validate
+the collector's bounded state or installation lifetime. Target gates still
+cover first allocation, complete roots, barrier overflow, collection failure,
+weak semantics, source retirement and each selected optional integration.
+
+\section{Review checklist}
+
+Before claiming conformance, verify that each named operation has one owner and
+normative definition; every core component names its host mechanisms; ordinary
+construction needs neither image coordinator nor scheduler library; and
+optional bindings create no circular source dependency. For each failure,
+identify retained state, caller ownership and the retry/fatal point. Paper
+compilation checks syntax only; model and target gates establish behavior.

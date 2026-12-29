@@ -1,0 +1,480 @@
+\chapter{Connecting a Lisp implementation}
+\label{chap:clients}
+
+A client supplies host mechanisms used by Clamsara. Its capability
+description includes admitted object kinds, reference forms, mutable root
+locations, synchronization operations and mapping guarantees. Construction
+checks the requirements of selected components against these facts. A
+simulator, host or kernel may provide a mechanism with the required semantics;
+privilege level is not part of the portable contract. A component may not infer
+an unlisted operation from a similarly named host facility.
+
+\section{References and object representations}
+
+\begin{lstlisting}
+(defgeneric make-object-start-binding (model space metadata))
+  ; => model-private opaque binding
+(defgeneric describe-object-start-binding (model binding))
+  ; => space, metadata
+(defgeneric bind-object-model (model layout object-start-bindings))
+  ; => configuration-private bound model; construction only
+(defgeneric valid-reference-p (model value))
+(defgeneric normalize-reference (model reference)) ; => start, descriptor
+(defgeneric rebuild-reference (model new-start descriptor)) ; => reference
+(defgeneric reference-address (model start)) ; => byte address
+(defgeneric object-size (model start)) ; => bytes
+(defgeneric object-alignment (model start)) ; => required byte alignment
+(defgeneric object-kind (model start)) ; => kind-description
+(defgeneric object-kind-descriptor (model kind)) ; => construction descriptor
+(defgeneric map-reference-locations (model start function))
+(defgeneric map-weak-descriptors (model start function))
+(defgeneric map-ephemeron-descriptors (model start function))
+(defgeneric load-reference (model location &optional order))
+(defgeneric store-reference-raw (model location value &optional order))
+(defgeneric cas-reference-raw (model location old new order))
+  ; => observed-value, success-p
+(defgeneric make-reference-location-handle (model source-start location))
+  ; => handle, :complete, nil; nil, :retry, :capacity-exhausted;
+  ;    or nil, :failed, :invalid-location/:generation-exhausted
+(defgeneric call-with-reference-location (model handle function))
+  ; => :present or :stale; FUNCTION receives one fresh borrowed location
+(defgeneric make-staged-reference-location-handle
+    (model staged-object descriptor-strength descriptor-identity future-start))
+  ; => same handle/status/reason convention as make-reference-location-handle
+(defgeneric initialize-object (model address kind size descriptor))
+  ; => unexposed start reference
+(defgeneric copy-object-representation (model source destination))
+(defgeneric copy-object-to-staging (model source address byte-capacity))
+  ; => opaque staged-object, used-bytes; optional construction-bound facility
+(defgeneric map-staged-reference-locations (model staged-object function))
+(defgeneric map-staged-weak-descriptors (model staged-object function))
+(defgeneric map-staged-ephemeron-descriptors (model staged-object function))
+(defgeneric install-staged-object (model staged-object destination))
+  ; => no values; bounded/non-failing after admission
+(defgeneric reference-encoding-equal-p (model left right))
+  ; => boolean; exact stored encoding equality used by raw CAS
+(defgeneric reference-equal (model left right))
+  ; => boolean; normalized logical object identity
+\end{lstlisting}
+
+The object model supplies a finite, construction-time description for every
+admitted object kind.  The descriptor is not inferred from a class name or by
+scanning every machine word:
+
+\begin{lstlisting}[caption={Opaque object-kind and conditional descriptions.}]
+(defgeneric make-object-kind-description
+    (model name &key size-rule alignment-rule strong-layout
+                     weak-descriptions ephemeron-descriptions))
+(defgeneric describe-object-kind (model description))
+  ; => name, size-rule, alignment-rule, strong-layout,
+  ;    weak-descriptions, ephemeron-descriptions
+(defgeneric make-weak-location-description
+    (model identity referent-kind cleared-value))
+(defgeneric describe-weak-location (model description))
+  ; => identity, referent-kind, cleared-value
+(defgeneric make-ephemeron-description
+    (model identity clear-key-p cleared-key cleared-value))
+(defgeneric describe-ephemeron (model description))
+  ; => identity, clear-key-p, cleared-key, cleared-value
+\end{lstlisting}
+
+Chapter~\ref{chap:construction}'s opaque-description rules apply. Binding
+snapshots each description once; execution neither inspects its representation
+nor observes later mutation. \code{object-kind} selects that snapshot and
+\code{object-kind-descriptor} returns its allocation descriptor.
+\code{allocate-object} accepts that descriptor, or an explicitly accepted opaque
+equivalent, only for the same kind. Its strong
+layout is exactly the strong mapper's layout; model operations interpret all
+size, alignment and layout rules.
+
+Weak descriptors supply a stable non-nil \code{eql} identity, referent kind and
+exact cleared immediate. Ephemerons supply an identity, key-clear boolean and
+exact cleared key/value immediates (the key value is ignored unless clearing is
+enabled). Construction verifies admitted immediates and writable movement
+support. The weak callback receives identity, location and cleared value; the
+ephemeron callback receives identity, key/value locations, key-clear boolean and
+both cleared values, in bound order. These fresh locations use the ordinary raw
+load/store/CAS operations only within the callback. CAS uses exact
+\code{reference-encoding-equal-p}; normalized object identity is insufficient.
+
+Sequential correction excludes writers and may store. Concurrent correction CAS
+loops under the mapper's bounded descriptor guard; an ephemeron pair has one
+guard shared by all composed-barrier writers. A model unable to provide that
+pair/source synchronization rejects the concurrent profile. Conditional
+locations of moving objects must be writable.
+
+Descriptor tables contain no managed references except admitted cleared
+immediates. Tagged \code{(strength,identity)} keys are kind-local, unique and
+stable for the object kind's admitted lifetime and under each covering
+protection. A collector may re-enumerate a key to obtain a
+fresh location, but never retain the old one.
+
+\code{bind-object-model} is a pure construction handoff. For each space, the
+builder makes one fresh opaque binding, describes it once, and verifies that it
+names that space and its exact authoritative map. The finite snapshot must cover
+the layout without duplicates, foreign spaces, mismatches or missing methods;
+failure installs nothing. The returned configuration-private model is immutable
+and the offered model remains unchanged.
+
+Runtime operations use this bound model. Its lookup reads the installed layout
+generation, owner and owner's authoritative map; allocation/movement changes
+those components, not the binding. A missing/conflicting binding is a
+configuration error. An absent canonical start is stale/corrupt runtime input:
+before mutation it rejects the operation; during trace/movement it fails the
+cycle under the current publication boundary. It never becomes an immediate.
+
+\code{valid-reference-p} distinguishes an admitted reference encoding from an
+immediate. It does not certify allocated live storage. Normalization returns
+the object's base reference plus the information needed to reconstruct an
+admitted tagged or interior reference. Rebuilding at the same base preserves
+the reference's observable interpretation; rebuilding at a moved base preserves
+the same interior displacement. Normalizing a base is idempotent. The
+descriptor must fit the entry's allocation restrictions. A client that cannot
+recover a base for an interior reference must supply a pinning/conservative
+mechanism accepted by the plan or reject that moving configuration.
+
+\code{reference-address} exposes the base's byte address for layout and
+metadata indexing. Sizes are positive, checked and include representation
+storage. \code{object-alignment} returns the positive power-of-two byte alignment
+required when copying this object. It includes any object-specific alignment
+promise retained from allocation; the client may derive it from the kind or
+store it in the representation descriptor. Initialization establishes the ABI and scanner-safe empty reference
+fields, returning an unexposed reference; Clamsara then establishes object-start
+and allocation metadata. Copying representation preserves payload and ABI
+fields while the mover independently establishes every logical metadata fact.
+Object kind describes strong slots, weak/ephemeron slots, raw payload, code
+relocations and any pinned fields. The scanner must account for class and
+layout references as well as user-visible fields.
+
+Overlap-safe movers may copy one representation to aligned nonmanaged scratch
+as an opaque staged object with checked consumed bytes, publishing no managed
+object. All three staged mappers preserve ordinary callback shapes, identities
+and location lifetimes; their locations use the same raw load/store/CAS methods
+only during those callbacks. After rewrite and
+metadata preflight, \code{install-staged-object} copies to the admitted
+destination without failure. The opaque staged handle---not the copied
+reference-bearing bytes---contains no managed reference and lasts only for the
+movement phase.
+\code{make-staged-reference-location-handle} validates the tagged descriptor key
+and reserved future generation/start. Its immutable handle cannot resolve before
+commit and must resolve after staged bytes and map generation publish. It uses
+the ordinary complete/retry/failed convention during participant preflight. A
+model lacking this facility rejects overlap-safe OVC or indexed moved sources.
+
+Allocated object starts are Clamsara metadata. After normalization, the owning
+space checks the canonical base against its authoritative object-start map.
+The client does not maintain a second allocation map. A representation needing
+object-start assistance for interior normalization receives a bounded read-only
+lookup derived from that same bound metadata; its callback lifetime and access
+restrictions are admitted during construction.
+
+\code{map-reference-locations} calls its function as
+\code{(function identity location)} once per strong location and returns no
+values. Each non-nil \code{eql} identity comes from the snapshotted strong
+layout and is stable for that object kind. Locations remain valid only for the
+protected callback interval.
+Weak fields are enumerated through their declared weak descriptors, separately
+from strong traversal. An opaque object can instead use a declared scan-and-
+rewrite extension analogous to MMTk's direct edge tracing, provided it supplies
+equivalent movement coverage \cite{mmtk-scanning}. The reference configuration
+uses writable locations throughout.
+
+Loads return the reference or immediate at the location; stores return the
+stored value. The default order is \code{:relaxed}. An ordered operation is
+atomic for the admitted representation and has the memory-order semantics
+below. A raw store applies no collector barrier. CAS compares the actual stored encoding with
+\code{reference-encoding-equal-p}, returns the observed value and an explicit
+success boolean,
+and writes only on success. This avoids confusing an equivalent tagged value
+with a successful atomic update. \code{reference-equal} compares normalized
+object identity within a valid reference epoch; Clamsara resolves forwarding
+before invoking it for references from different movement states.
+
+An exact-boundary profile may create a bounded, nonallocating, nontracing
+immutable location handle while the source location is borrowed. It contains no
+managed reference, does not root its source and names the source generation plus
+one tagged descriptor key. Construction charges backing from the proved slot
+bound and initializes it at object publication. Success returns the handle,
+\code{:complete}, nil. Temporary capacity returns nil, \code{:retry},
+\code{:capacity-exhausted}; invalid/stale input or generation exhaustion returns
+nil, \code{:failed} and a stable reason, failing the owning index operation.
+Insufficient capability or generation width rejects construction. No failure
+exposes an index record or reference.
+
+Under covering protection, \code{call-with-reference-location} validates source
+generation, allocation, kind and key. It calls its function once with a fresh
+location and returns \code{:present}, or calls nothing and returns \code{:stale}.
+The callback cannot retain its fresh location. A handle needs no release; reuse
+invalidates it. Before source retirement a movement participant atomically
+substitutes each destination handle in every owning index; old handles never
+mutate.
+Claimore and indexed Evha share this resolver.
+
+\section{Physical metadata offers}
+
+\begin{lstlisting}
+(defgeneric make-metadata-field-offer
+    (model identity width
+     &key legal-values operations orders object-kinds overlaps
+          copy-behavior checkpoint-preservation))
+(defgeneric describe-metadata-field-offer (model offer))
+  ; => identity, width, legal-values, operations, orders, object-kinds,
+  ;    overlaps, copy-behavior, checkpoint-preservation
+(defgeneric offered-metadata-fields (model)) ; => proper list of opaque offers
+(defgeneric field-read (model field object-or-reference))
+(defgeneric field-write (model field object-or-reference value))
+(defgeneric field-cas (model field object-or-reference old new))
+  ; => previous-value, success-p
+\end{lstlisting}
+
+These are model-dispatched opaque make/describe protocols; no field-offer
+class, structure or accessor layout is public. The builder snapshots the proper
+list and calls \code{describe-metadata-field-offer} exactly once per offer.
+Identity is non-nil and unique in the model; width is checked; all remaining
+values give admitted legal values, operations/order, object-kind coverage, bit
+overlap, copy behavior and actual checkpoint preservation. Missing methods,
+malformed descriptions or overlaps without compatible preservation reject
+binding with the model/consumer paths.
+
+Read returns the logical field value, write returns its argument and CAS returns
+the previous field value plus explicit success. A binding must preserve
+neighboring bits,
+including when concurrent writers use separate fields in one word.
+The metadata component supplies meaning, transfer and any required enumeration.
+Headerless objects can use side storage. Copying a header does not authorize
+retaining its old forwarding or mark interpretation at the destination.
+
+\section{Root providers and protected snapshots}
+
+\begin{lstlisting}
+(defgeneric register-root-provider (root-client provider-id capacity provider))
+  ; => provider-token; registration is before a stop generation
+(defgeneric map-provider-roots (provider function))
+  ; => no values; called only while its provider generation is protected
+(defgeneric unregister-root-provider (root-client provider-token))
+(defgeneric with-root-snapshot (root-client coverage function))
+(defgeneric map-root-locations (snapshot function))
+(defgeneric load-root (root-client location))
+(defgeneric store-root (root-client location reference))
+(defgeneric root-location-kind (root-client location))
+(defgeneric root-provider-load (root-client provider-token location))
+(defgeneric root-provider-read (root-client context provider-token location))
+  ; => usable-value, :complete or :retry; optional guarded runtime read
+(defgeneric root-provider-store
+    (root-client context provider-token location reference))
+  ; => effective-reference, :stored; or nil, :retry
+\end{lstlisting}
+
+\code{register-root-provider} is called during construction or context
+binding, before the provider can publish a managed reference.  \code{capacity}
+is a fixed maximum number of physical locations the provider can enumerate for
+a generation; a provider that cannot prove the bound is not admitted to a
+no-allocation collection.  Registration returns a stable token containing the
+provider identity and generation.  Unregister is allowed only after no
+snapshot names that generation and returns no values.  The root service, not
+an application, assigns provider order and includes every registered token in
+the coordinator's coverage. \code{root-provider-load} and \code{root-provider-store} are ordinary host
+operations for a registered provider. Store requires the calling execution
+context so \code{:root-store} barrier contributions use that context's reserved
+buffers and participation generation; a provider writable from multiple
+mutators never guesses one from its token. They validate the provider token and location identity, are valid
+between registration and unregistration without a snapshot, and return the
+loaded or stored reference. An invalid token or generation, a missing location,
+or a non-writable location signals before access; a bounded insertion reserve
+failure returns nil and \code{:retry} without changing the location. Success
+returns the exact effective reference and \code{:stored}; the status is not
+encoded in the value domain. A mutator
+implementation routes a store through its configured root/barrier insertion
+path before exposing the replacement. These operations are distinct from
+\code{load-root} and \code{store-root}, which are borrowed only by an active
+snapshot callback.
+
+A profile with selective exposure implements \code{root-provider-read}. It
+enters the composed pre-load manager/barrier admission before loading, publishes
+the target exposure, revalidates its generation, and returns the usable value
+with \code{:complete}; otherwise it discards the value and returns nil,
+\code{:retry}. Its slow path retains neither the location nor raw value. Such a
+profile rejects any runtime root reader that can use \code{root-provider-load}
+without equivalent permanent exposure. The baseline/global profile needs no
+such guarded entry.
+
+\code{coverage} is a finite description of registered root providers and
+execution contexts, together with the completed stop or equivalent mutation
+guard that protects them. Providers include global definition cells, foreign
+handles, scheduler-owned external state and captured machine contexts.
+A provider implemented in portable Lisp can supply its own enumeration;
+machine stack decoding remains the runtime's responsibility.
+\code{map-provider-roots} invokes its function once with each provider-owned
+location token and returns no values; \code{load-root} and \code{store-root}
+accept exactly those tokens for that generation.
+
+\code{with-root-snapshot} borrows that protection, calls its function with a
+snapshot, releases the snapshot even on nonlocal exit, and returns the
+function's values. The snapshot contains its coverage and generation. Each
+physical root location is enumerated once, with a load/update procedure valid
+until the callback returns. A provider must enumerate exactly the locations
+registered for the accepted generation; it may not add a location while the
+callback is active. \code{store-root} accepts an immediate or an admitted
+reference, and its replacement is visible before the snapshot is released.
+A failed correction leaves the stop held and reports the provider and location
+identity; it is not a successful snapshot. \code{map-root-locations} calls its function with
+two arguments, the owning root client and its location token, and returns no
+values. Stores return the replacement reference. The
+location kind records whether the location is exactly writable, pinned or
+conservative, allowing construction and the mover to check eligibility.
+
+A root set includes registers, stack slots, dynamic bindings, code constants,
+foreign handles and live external definition cells. Managed objects containing
+these references are scanned through ordinary reachability. In particular,
+an unreachable captured continuation must not be made immortal by registering
+every continuation as an unconditional root. A reachable continuation stored
+outside the managed arena needs an explicit provider lifetime.
+
+Here a foreign GC handle is a slot containing a Lisp reference. Device,
+operating-system and DMA capabilities have separate image rebind semantics;
+their numeric values are not guessed to be managed pointers.
+
+Provider registration/removal is synchronized with snapshot admission. A
+provider becoming reachable during a cycle must enter the root barrier or
+wait for the protecting boundary. Root locations cannot silently disappear
+while a scanner holds them. A partial heap collection still needs coverage
+for every root that may refer into its target; allocation membership alone
+does not identify that set.
+
+\section{Finalizer registry}
+\label{sec:client-finalizers}
+
+Finalization is a runtime service, not a hidden strong edge in the object
+model.  Its bounded registry has this callable surface:
+
+\begin{lstlisting}
+(defgeneric register-finalizer (registry context referent callback))
+  ; => registration-token
+(defgeneric cancel-finalizer (registry context token))
+  ; => :canceled or :already-finalized
+(defgeneric map-finalizer-registrations (registry function))
+  ; FUNCTION receives registration-token, referent
+(defgeneric correct-finalizer-referent
+    (registry token expected corrected-referent))
+  ; => :corrected or :stale
+(defgeneric freeze-finalizer-candidate
+    (registry token expected corrected-referent))
+  ; => no values; bounded/non-failing after batch preflight
+(defgeneric publish-pending-finalizers (registry))
+  ; => no values; bounded/non-failing for the current frozen batch
+(defgeneric drain-pending-finalizers (registry context))
+  ; => count; runs callbacks only in mutator context
+\end{lstlisting}
+
+Registry writes use the supplied execution context's composed root/barrier path;
+tokens never select buffers. A preallocated token identifies one generation of a
+record whose states are \code{:registered -> :candidate -> :pending -> :running
+-> :done}, or \code{:registered -> :canceled}. Registration validates an
+allocated local referent, callable managed callback and capacity before exposing
+either value. Cancellation is idempotent before candidate freeze and returns
+\code{:already-finalized} afterward.
+
+Under the collection stop, \code{map-finalizer-registrations} supplies each
+registered token and borrowed exact referent. A live mover uses
+\code{correct-finalizer-referent}; generation/state/encoding mismatch returns
+\code{:stale} without change. Sequential writer exclusion makes stale impossible
+after validation; a concurrent extension must re-enumerate and rejudge it.
+Registered referents are not roots.
+
+For capacity $F$, the registry is one root provider with at most $2F$ stable
+writable locations: callbacks in all nonterminal records, plus corrected
+referents in candidate/pending/running records. Slots are provisioned at
+registration. During selection an $F$-entry collector vector roots candidate
+referents and their closure. Before any state change, preflight records every
+token, old/corrected encoding, state and queue-capacity check. Under one batch
+guard, non-failing \code{freeze-finalizer-candidate} moves each validated record
+to candidate. Partial freeze is never recoverable.
+
+After candidate strong/ephemeron closure and all corrections, the common commit
+calls \code{publish-pending-finalizers}; it release-publishes the owner's batch
+once, in slot order. Repetition for that owner/batch is a no-op; a later
+collection owns a new batch. Post-freeze invariant faults retain the stop and are fatal.
+Later, admitted mutator \code{drain-pending-finalizers} acquire-claims pending
+records in queue order, runs \code{(funcall callback corrected-referent)} at most
+once, records failure, and reaches done after normal or nonlocal return. Done or
+canceled records clear managed slots under snapshot synchronization, advance a
+checked nonwrapping generation and rejoin the free set. Stale tokens cannot name
+a successor; exhaustion rejects registration. Callbacks never run in supervisor
+or no-allocation entries. Construction rejects a registry unable to correct live
+referents or retain candidate closure.
+
+\section{Coordination}
+
+The coordinator is a component implementing the three stop operations in
+Chapter~\ref{chap:threst}. Its completed stop supplies the coverage accepted by
+\code{with-root-snapshot} above. Root registration and access belong to the
+root client; stop admission and release belong to the coordinator. Neither
+maintains a second root map.
+
+\section{Atomic operations}
+
+\begin{lstlisting}
+(defgeneric atomic-load (atomics place order))
+(defgeneric atomic-store (atomics place value order))
+(defgeneric atomic-cas (atomics place old new order))
+(defgeneric atomic-fetch-add (atomics place delta order))
+(defgeneric atomic-bit-set (atomics place index order))
+(defgeneric atomic-bit-clear (atomics place index order))
+(defgeneric fence (atomics order))
+\end{lstlisting}
+
+Orders are \code{:relaxed}, \code{:acquire}, \code{:release},
+\code{:acq-rel} and \code{:sequential}. Loads admit relaxed/acquire/sequential;
+stores admit relaxed/release/sequential; read-modify-write operations admit
+all five. CAS failure uses relaxed ordering for release, acquire for acq-rel,
+and the requested load order otherwise. Fences admit acquire/release/acq-rel/
+sequential. A client can implement a stronger order. Unsupported operations,
+widths and alignment are rejected when binding; invalid order arguments reject
+before access. Sequential operations participate in the client's stated common
+total order across these primitives and ordered reference operations.
+
+Load returns the value. Store returns the new value. CAS and fetch-add return
+the previous word. Atomic bit operations return the previous bit as a boolean;
+metadata bit operations normalize this to 0 or 1. Word arithmetic is modulo
+the declared word width; counter components must prevent or conservatively
+handle overflow before a wrapped count can justify release.
+
+\section{Mapping and diagnostics}
+
+\begin{lstlisting}
+(defgeneric reserve-virtual-range (mapping range))
+(defgeneric map-logical-pages (mapping range source access))
+(defgeneric unmap-logical-pages (mapping range))
+(defgeneric remap-logical-pages (mapping source destination count))
+(defgeneric protect-logical-pages (mapping range access))
+(defgeneric flush-address-translations (mapping range))
+(defgeneric monotonic-clock (diagnostics))
+(defgeneric fatal-diagnostic (diagnostics reason))
+\end{lstlisting}
+
+Ranges are aligned half-open byte intervals; count is a number of logical
+pages. The map operation takes a provider-owned logical backing descriptor
+as source. The remap operation takes source and destination logical address
+ranges. The reference
+mapping service executes changes under a covering stop, validates and reserves
+required resources first, and reports failure before altering visible mappings.
+Successful map/unmap/protect/remap returns no values. Remap transfers backing
+to a disjoint reserved destination and leaves the source inaccessible; aliasing
+requires a separately admitted operation. Flush returns only after every
+affected processor has acknowledged the translation change. Concurrent or
+asynchronous mapping requires a stronger protocol with an explicit completion
+object and failure state.
+
+Wonderworld and a remapping collector use a common mapping integration so
+faults, backing identity and retained versions remain coherent. Residency
+changes preserve logical object addresses. Collector-directed replacement of
+backing at stable logical addresses also preserves reference interpretation.
+The address-changing range-transfer operation above requires reference
+correction. Both operations discharge backing/version retention obligations.
+
+The clock returns ticks with a declared unit and monotonicity interval.
+Fatal diagnostic accepts a prebound reason code, records it in reserved
+storage and does not return to heap execution. Mezzano supervisor entries
+cannot allocate or invoke CLOS, including on this path. A hosted harness may
+catch a pre-established escape and format diagnostics after the failed entry
+has ended.

@@ -1,12 +1,14 @@
 PDFLATEX ?= pdflatex
 BIBTEX ?= bibtex
-TARGET = clamsara-v12
+TARGET = clamsara-v13
 
-.PHONY: all clean
-
+.PHONY: all check clean
 all: $(TARGET).pdf
 
-$(TARGET).pdf: $(TARGET).tex clamsara.bib chapters/*.tex
+check:
+	python3 check-paper.py
+
+$(TARGET).pdf: $(TARGET).tex clamsara.bib $(wildcard chapters/*.tex)
 	$(PDFLATEX) -interaction=nonstopmode -halt-on-error $(TARGET).tex
 	$(BIBTEX) $(TARGET)
 	$(PDFLATEX) -interaction=nonstopmode -halt-on-error $(TARGET).tex

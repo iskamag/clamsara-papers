@@ -1,133 +1,211 @@
-\chapter{Reference Collector Configurations}
+\chapter{Reference collection plans}
 \label{chap:collectors}
 
-The reference collectors test that each axis is a real component boundary.  A
-conforming implementation need not ship every plan, but a claimed plan must use
-the shared protocols rather than an algorithm hidden in its client binding.
+This chapter states what each reference plan adds to the common machinery. All
+plans use the construction, object-model, root, barrier, metadata, tracing,
+conditional and result protocols already defined. They do not acquire private
+versions of those protocols.
 
-\section{NoGC}
+The reference plans separate into four roles:
+\begin{description}
+\item[NoGC.] Monotone allocation and explicit exhaustion, useful for validating
+the object ABI and allocation path before reclamation exists.
+\item[SemiSpace.] The baseline moving collector and source of the copying action
+reused by generational plans.
+\item[MarkSweep and Immix.] Nonmoving mark-region collectors with different
+reclamation geometry; optional Immix evacuation uses the ordinary moving path.
+\item[Generational composition.] A nursery plus any admitted mature plan,
+connected by the shared barrier and one space-tagged trace context.
+\end{description}
+Concurrent, image-aware and request-private policies are additional profiles,
+not alternative meanings for these plans.
 
-NoGC uses a monotone bump space and signals heap exhaustion when its assigned
-extent is full.  It still initializes object descriptors, participates in root
-stores and Wonderworld logging if coupled, and validates layout bounds.  It is the
-bootstrap and object-model test, and it allocates only inside the managed
-layout.
+\section{SemiSpace: the moving baseline}
 
-\section{SemiSpace}
+A SemiSpace configuration contains two equal bump spaces, one authoritative
+object-start map per space, forwarding storage, a full-stop coordinator, one
+shared trace context, and the selected conditional/finalizer components. The
+bound object model routes both spaces. Forwarding may use side metadata or an
+admitted header field; the semantics are identical. The destination bump cursor
+chooses addresses but is not a scan queue. All scan work belongs to the trace
+context.
 
-SemiSpace uses two contiguous spaces, Cheney tracing, and stop-the-world
-copying \cite{cheney}.  Roots and copied reference locations are rewritten to
-the to-space result.  Forwarding may use an offered header field or a side
-table.  Headerless objects require the latter.  Release swaps semantic roles
-only after reference correction and reader quiescence are complete and no
-checkpoint or other retention obligation still requires from-space contents
-or forwarding state.
+\subsection{Order-independent capacity}
 
-Required tests include cycles, shared children, interior or tagged references
-admitted by the client, weak objects, large objects, root updates, and exact
-to-space exhaustion.
+Construction fixes a positive power-of-two packing quantum $Q$ no smaller than
+every admitted object alignment and requires both bases to be $Q$-aligned.
+Allocation and copying each charge
+\[
+  \operatorname{align\mbox{-}up}(\mathit{bytes},Q).
+\]
+Only objects whose required alignment is at most $Q$ enter these spaces. Larger,
+over-aligned or pinned objects require another composed space.
 
-\section{MarkSweep}
+Because source and destination charge the same extent, every survivor subset
+fits in an equal-sized destination independently of discovery order, including
+objects retained for finalization. A different packing policy must reserve an
+order-independent bound or compute the exact destination layout before the first
+forwarding publication. Raw byte totals alone are not sufficient when alignment
+can introduce order-dependent gaps.
 
-MarkSweep uses the shared trace, an object-start stratum, mark metadata, and a
-segregated free-list allocator \cite{wilson}.  Sweep coalesces adjacent dead
-runs without reading payload after the object descriptor is invalidated.  Mark
-state is cleared only after weak/finalizer judgment.  A free-list descriptor
-cannot be allocated from the heap it is attempting to repair unless reserved
-capacity proves the operation cannot recurse.
+\subsection{The copying action}
 
-\section{Immix}
+\code{trace-reference} has already handled immediates, normalization, layout
+routing and scope when it calls from-space's \code{trace-object} on a canonical
+start; after that call returns, it rebuilds the saved tagged/interior
+interpretation. The copying action performs only:
+\begin{enumerate}
+\item Claim the source with \code{trace-claim-object}. A sequential
+\code{:seen} reads the completed forwarding fact; a concurrent profile first
+awaits that stable source identity. Failure retains the cycle.
+\item On \code{:first}, obtain size/alignment, reserve the checked $Q$-charged
+destination, copy the representation, establish its object-start fact and
+transfer every admitted metadata role. A pre-forwarding failure abandons the
+claim and work reservation with its stable reason.
+\item After destination initialization, release-publish forwarding and commit
+the same claim and reservation with the destination space/start. Commit publishes
+one scan item before source-claim completion. Only then return the destination.
+A later failure retains the stop and both spaces for recovery or the fatal path.
+\end{enumerate}
+One forwarding winner exists. A loser discards only its unpublished candidate.
+Padding has no object-start fact and is never scanned.
 
-Immix divides mark regions into blocks and lines, bump-allocates within reusable
-holes, and may opportunistically evacuate sparse blocks \cite{immix}.  Object
-marks establish liveness; line marks summarize occupied lines.  A block is
-reusable only when every object spanning it is accounted for.  Defragmenting
-cycles use the ordinary forwarding lifecycle and metadata transfer.
+\subsection{Cycle boundary}
 
-\section{Generational plans}
+After the covering stop, context flush and capacity preflight, the shared driver
+traces protected roots and drains destination work. Each copied/promoted object
+appears as one space-tagged work item; SemiSpace has no Cheney cursor hidden from
+termination. The common ephemeron, weak and finalizer phases may retain more
+objects through the same copying action. Conditional and registry changes remain
+staged.
 
-GenCopy, GenMS, and GenImmix combine a copying nursery with a selected mature
-space: a semispace, a free-list space, and a mark-region space respectively.
-The nursery, remembered-set, and promotion machinery is shared; the mature
-spaces are the components of \Cref{chap:spaces}.  The card or slot remembered set records every mature-to-nursery edge.
-A minor traces nursery roots, remembered edges, and any selected owner/public
-roots, promotes according to age policy, and leaves mature liveness undecided.
-A major establishes complete liveness for all participating spaces.
+Once every space and movement participant is ready, the common closed commit
+installs registry and conditional changes, finishes participants and spaces,
+then publishes pending finalizers. Role/cursor publication and from-space
+retirement occur under the stop and any image-retention obligation. The stop is
+released last. A two-object cycle is copied once per object because the second
+edge observes forwarding; all references rebuild to the same two destinations.
 
-Sticky variants use one mixed-age space and logical age/log metadata; they do
-not require a client-level ``young pointer'' ABI.  In-place promotion changes
-metadata after all minor-cycle readers of the old age epoch quiesce.
+If all source objects survive, copying still fits, but the allocation that
+triggered collection may not. The bounded allocation retry sequence then reports
+heap exhaustion. A capacity failure after forwarding is an invariant failure,
+not permission to reopen a partly copied old heap.
 
-\section{Reference counting with backup trace}
+\section{Nonmoving plans}
 
-A reference-counting configuration composes a lossless increment/decrement rule,
-deferred reconciliation, candidate release, and a trace to collect cycles.  The
-counting unit and meaning must be explicit: object counts count strong incoming
-locations; region counts count external incoming locations.  Buffer overflow
-cannot discard a decrement or increment.  New references are never
-undercounted; conservative overcount delays release but remains safe.  LXR is a
-principal modern precedent for combining counting and tracing \cite{lxr}.
+\subsection{NoGC}
 
-\section{Iso}
+NoGC uses the common initialization and layout contracts with a monotone bump
+allocator. Exhaustion is a normal allocation failure. It publishes no claim of
+reclamation and is the smallest plan for testing allocation, object starts,
+roots and ABI initialization.
 
-Iso combines a request-private mark-region space, opportunistic copying,
-owner-local stops, and eager-closure publication \cite{iso}.  Strong DLG lets a
-request collect at a boundary without scanning the global heap.  The public
-space is managed by the same plan but collected under its own scope.  Iso needs
-no read barrier in its baseline configuration.
+\subsection{MarkSweep}
 
-The conformance test must create cross-owner publication races, large published
-closures, abandoned request heaps, roots retained after request completion,
-weak referents spanning scopes, and request migration between scheduler workers.
+MarkSweep combines the shared mark trace with authoritative object starts and a
+free-list space. A stopped cycle prepares a fresh logical mark epoch without
+changing the allocation map. It traces roots/strong slots and performs the
+common conditional/finalizer closure; all resulting writes remain staged.
 
-\section{Concurrent mark and relocation}
+\code{reclaim-space} then walks authoritative allocated starts in address order.
+While descriptors and bytes remain valid, it checks each object's size/extent
+and builds a complete non-authoritative candidate containing survivor extents,
+coalesced dead/existing-free runs and the next object-start/free-list generation.
+Every movement participant prepares tombstones for dead sources. An in-interval
+free descriptor is formed only for a proven minimum-sized interval after whole-
+space coverage, nonoverlap, arithmetic and descriptor-capacity validation.
 
-A C4/ZGC-like plan combines concurrent tracing, off-object forwarding, a
-self-healing load-value barrier, and concurrent relocation \cite{c4,zgc}.  A
-particular plan states whether marking is SATB or incremental update and supplies
-the corresponding write/load rules; the paper does not attribute SATB to a
-collector that uses incremental update.
+Precommit failure cancels every ready space/participant and leaves the previous
+map, free representation, registry and object bytes authoritative. Closed commit
+finishes the common staged changes, invalidates dead descriptors and publishes
+the new object-start/free-list generation as one bounded non-failing change.
+Mark bits may remain physically set if logical epoch retirement makes them
+inactive. Fragmentation can still fail an allocation despite sufficient
+aggregate free bytes.
 
-The client need not provide coloured multi-mappings.  Pointer fields, side
-metadata, explicit load tests, or fault assistance are alternative mechanisms
-when their atomicity and coverage satisfy the same invariant.  Construction
-requires each capability separately.
+\subsection{Immix}
 
-Relocation retires an old range only through the move epoch of
-\Cref{chap:execution-model}: establish destination metadata, publish forwarding,
-correct references, advance and await the epoch over every scope that can
-resolve the old location, discharge other retention obligations, then release.
-Tests must
-force mutator/collector races at forwarding publication, register
-loads, root loads, slot healing, object copy completion, weak processing, and
-old-range retirement.  A reference held in a register must be corrected by the
-returned load-barrier value even when no writable slot exists.
+Immix divides blocks into lines. Marking an object marks every line intersecting
+its byte extent, including a partial last line. Empty lines become holes only
+after complete liveness judgment, and a block is free only after every spanning
+object is accounted for. Block/line sizes are checked instance geometry
+\cite{immix}.
 
-\section{Configuration examples}
+Optional sparse-block evacuation uses the SemiSpace copying action and the common
+movement/retirement protocol. Destination capacity is reserved before selection
+is irrevocable; line metadata does not replace per-object reference correction.
 
-The following construction is illustrative; the normative interface is the
-protocol layer:
+\section{Generational composition}
 
-\begin{lstlisting}[caption={Plans are component graphs.}]
-(make-instance 'generational-plan
-  :nursery (make-instance 'copy-space :extent '(64 :mib))
-  :mature  (make-instance 'immix-space :extent '(2 :gib))
-  :barriers (list (make-instance 'card-rule)))
+A generational configuration binds a copying nursery to an admitted mature
+MarkSweep, Immix or copying space. The minor cycle stops its declared mutator/root
+coverage and flushes remembered-set writers. A dirty card is only a candidate,
+not proof of a single source object. Using the authoritative mature object-start
+map, the collector scans:
+\begin{enumerate}
+\item the allocated predecessor whose extent overlaps the card, if any;
+\item every allocated start below the card's exclusive end; and
+\item only strong slots whose storage or declared source summary intersects the
+card.
+\end{enumerate}
+This prevents a spanning predecessor from hiding later starts. The reference
+minor profile also enumerates weak/ephemeron descriptors of every allocated
+mature source that can target the nursery. A complete typed conditional index
+may replace that full mature conditional scan; dirty strong-card coverage may
+not.
 
-(make-instance 'iso-plan
-  :private (make-instance 'immix-space :scope :request)
-  :public  (make-instance 'immix-space :scope :global)
-  :publication (make-instance 'eager-closure))
-\end{lstlisting}
+The cycle reserves nursery to-space, promotion and work capacity, then traces
+roots and mature sources. Mature targets remain unchanged. Nursery targets copy
+or promote, publishing destination object-start and forwarding before the source
+slot is corrected. Both nursery and promoted destinations enter the same
+space-tagged trace context through the same claim/reservation protocol. There is
+no promoted-object side queue.
 
-Addresses, metadata locations, entry dispatch, and storage backing are absent
-because construction derives them from resources, client offers, and optional
-integration components.
+Conditional closure includes the complete mature conditional source set. An
+out-of-scope mature ephemeron key is conservatively live and may retain/correct a
+nursery value; a mature weak nursery target is corrected or cleared. Corrected
+cards/slots rebuild the remembered set, and a card clears only after all possible
+remaining edges are checked. The common closed commit publishes nursery roles,
+age changes and remembered state; old nursery storage waits for forwarding-reader
+quiescence. A major cycle is the mature plan's complete collection over every
+participating space, not a label on a minor cycle.
 
-\section{Coverage criterion}
+Sticky variants keep age and long-lived mark epochs in one space, but use a
+separate discovery claim for each cycle. Previously marked objects modified
+since the last minor require rescan evidence. Age changes wait for prior age-epoch
+readers, and settled images retain the relevant mark/age state.
 
-The catalog proves architectural range only when the same tracing core,
-metadata operations, allocation protocol, barrier event model, root seam, weak
-phase, and layout builder serve the whole set.  A target-specific collector
-implementation reached through a plan-shaped wrapper does not satisfy that
-criterion.
+\section{Request-private publication}
+
+Iso is a precedent for request-private collection \cite{iso}. Logical visibility
+is distinct from physical placement: a local object can remain local yet become
+externally visible, in which case local collection must pin it. The evaluated
+design uses per-thread private heaps and discusses group-private requests.
+Chapter~\ref{chap:evha} gives the shared-heap generalization.
+
+A stricter disjoint-graph profile requires every public root/object to reach only
+public objects. Before publishing a private reference, an eager-copy component
+reserves capacity and promotes its complete strong closure, preserving cycles and
+sharing through forwarding while coordinating the owner. Weak edges still use
+the conditional protocol. Exhaustion cannot expose a partial closure.
+
+A guarded alternative needs exact incoming locations, complete foreign-read
+admission, closed publisher epochs and movement retirement. Region summaries
+alone cannot establish this coverage.
+
+\section{Counting and concurrent profiles}
+
+A counting component defines its counted unit. Strong insertion cannot be
+undercounted; deletion may remain conservatively overcounted until a lossless
+reconciliation. Roots either participate or veto release. Cycles require a
+complete trace or another explicit cycle algorithm, and region counts do not
+determine object-level weak liveness. LXR demonstrates a counting/tracing
+combination \cite{lxr}.
+
+Concurrent marking additionally names its marking invariant, allocation color,
+root handshake, lossless barrier buffers, remark and termination algorithm.
+Concurrent relocation also supplies complete load/root correction and source
+retirement. SATB and incremental-update collectors have different invariants;
+changing a rule label cannot turn one into the other. These optional profiles
+must construct and validate their claim-completion, barrier, worker and
+retirement state machines independently of the sequential reference plans.
