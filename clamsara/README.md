@@ -1,10 +1,7 @@
-The current engine contract is `clamsara-rewrite.tex`. It describes the
-`rewrite/sane-engine` branch's normal `clamsara` system and lists the remaining
-framework and native integration requirements.
+# paper-v20 (superseded)
 
-Build the paper with `make check`. Run the engine suite with `make replay`
-after registering its Closer-MOP dependency with ASDF.
+The earlier v20 draft notes in this directory contained internal contradictions
+(plist vs. mixin syntax, hollow `Capabara` wrappers, and unintegrated prototypes).
 
-The probe directories contain earlier implementation experiments. The engine
-loaded by ASDF is in `../engine/`; its hosted physical formats are in
-`../examples/word-memory.lisp`.
+The authoritative, code-conformant SICL-shaped architecture specification now
+lives in [`../docs/architecture.md`](../docs/architecture.md).

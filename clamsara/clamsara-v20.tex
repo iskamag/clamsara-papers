@@ -1,0 +1,301 @@
+\documentclass[11pt]{article}
+\usepackage{amsmath}
+\usepackage{hyperref}
+
+\title{Clamsara v20: Protocol Systems for Runtime Construction}
+\author{Clamsara design draft}
+
+\begin{document}
+\maketitle
+
+\section{Thesis}
+
+Clamsara v20 is about shape, not accumulation.
+
+The framework already knows how to collect in many hosted modes. The open
+question is whether a collector can be declared as a composition of admitted
+mechanisms, and whether that declaration survives into closed target code.
+
+A collector is therefore not a bespoke class. It is an admitted arrangement of
+facts:
+
+\begin{itemize}
+  \item where objects live;
+  \item how roots are held;
+  \item how side metadata is indexed;
+  \item which barriers observe mutation and loading;
+  \item what may move;
+  \item what may be reused;
+  \item who owns each phase;
+  \item what storage is charged.
+\end{itemize}
+
+The v20 test is simple. If G1, Iso, Claimore, and a C4-style collector can be
+declared in the same language, the language is strong enough. If one of them
+requires a private escape hatch, the language has a defect.
+
+\section{Libraries and dependency direction}
+
+Clamsara stays Clamsara. It is the garbage collection framework. It owns
+collection protocols, families, barriers, metadata planes, liveness decisions,
+and reclamation law.
+
+Capabara is separate. It is a small leaf library that removes duplicated
+system-level capability vocabulary. It is not a runtime layer, not an adapter,
+and not a junction between systems.
+
+The intended dependency shape is:
+
+\[
+\begin{array}{c}
+\text{Capabara}\\
+\uparrow \qquad \uparrow \qquad \uparrow\\
+\text{Clamsara} \quad \text{Threst} \quad \text{Wonderworld}
+\end{array}
+\]
+
+Capabara MUST NOT depend on collector configurations, scheduler
+implementations, persistence stores, or closing tools. It contains vocabulary
+that would otherwise be copied between runtime libraries.
+
+Snowgrave is not a runtime library. It is a MOP library and a closing tool. It
+consumes an authored Common Lisp unit and lowers it into ordinary functions and
+records with rejected open dispatch. It sits beside the runtime graph:
+
+\[
+\text{authored CLOS unit}
+\;\xrightarrow{\text{Snowgrave}}\;
+\text{closed ordinary code}
+\]
+
+Snowgrave MUST NOT own collection, scheduling, paging, persistence, or runtime
+protocol definitions.
+
+\section{Capabara}
+
+Capabara exists to reduce duplication. Its unifying example is capability
+levels: the small vocabulary of what a runtime component may do at a given
+tier.
+
+Capabara MAY define shared names, generic protocols, constants, and small
+records for concepts that several runtime libraries need. Capabara MUST NOT
+define a runtime owner for any of those concepts.
+
+Typical shared vocabulary includes:
+
+\begin{itemize}
+  \item capability and permission;
+  \item owner and custody;
+  \item root location;
+  \item coverage;
+  \item phase and generation;
+  \item publication and retirement;
+  \item resource charge;
+  \item failure custody.
+\end{itemize}
+
+These words must mean the same thing in different systems. The systems that
+implement them remain different.
+
+Capabara MUST NOT define:
+
+\begin{itemize}
+  \item Threst stops;
+  \item Wonderworld checkpoints;
+  \item Clamsara collection cycles;
+  \item Snowgrave close jobs;
+  \item adapters between systems;
+  \item a universal runtime object;
+  \item a god binding.
+\end{itemize}
+
+The shared library is a dictionary of protocol, not a government of runtimes.
+
+\section{SICL shape}
+
+SICL shape is a dependency and ownership discipline, not a claim about a SICL
+compiler.
+
+Protocol systems are separately useful Common Lisp systems. They have explicit
+protocol packages and acyclic dependencies. Protocol systems MUST NOT depend on
+collector configurations or concrete runtime implementations.
+
+Production definitions are reused during bootstrap. A hosted model and a
+target realization use the same protocols. A toy implementation beside the
+production implementation is not a bootstrap strategy.
+
+The seam is small. No runtime library receives a monolithic object that knows
+every heap, scheduler, pager, and persistence service. Clients implement narrow
+protocols whose instances may come from different subsystems.
+
+\section{Threst and Wonderworld boundaries}
+
+Threst is primarily a scheduling library. Clamsara does not require a Threst
+adapter. The existing hosted Threst bridge may remain as an optional client of
+both systems, but it is not part of the Clamsara core.
+
+Wonderworld owns persistence: logical pages, residency, cuts, WAL, manifests,
+and recovery. Clamsara does not absorb those protocols.
+
+A cut that includes managed-heap state may require Clamsara cooperation. Such
+cooperation is a participant relationship at a specific boundary. It does not
+make Clamsara a persistence system, and it does not make Wonderworld a
+collector.
+
+A moving collector must settle its forwarding, reference correction, and
+source retirement before the cut fence. Clamsara may supply that state when
+asked. Wonderworld remains the sole driver of its own checkpoint protocol.
+
+\section{Strata: backing, index, phase, charge}
+
+A stratum is an indexed algebra over addresses. Four things must be separated.
+
+\subsection{Backing}
+
+The backing is where cells live.
+
+\begin{itemize}
+  \item A \emph{contiguous} backing is a dense array over the address range.
+  \item A \emph{two-level} backing is a shallow table of chunks.
+  \item Deeper backings are radix trees of chunks or words.
+\end{itemize}
+
+A flat array is a degenerate tree. A two-level table is a shallow radix tree.
+The real question is not ``array or table''. The question is what index shape
+and what summary a node carries.
+
+\subsection{Index}
+
+The index says how set cells are found.
+
+\begin{itemize}
+  \item A dense scan visits every word and extracts set bits.
+  \item An active index records set cells in a private vector.
+  \item A tournament index carries nonzero counts or summaries in internal
+    nodes and descends only into occupied children.
+\end{itemize}
+
+An active index is not a backing. It is a view over a backing. A cleared cell
+must not be reported as set.
+
+A mutator-shared metadata plane MUST NOT use an append-only shared active
+index. Concurrent writers use dense idempotent bit planes or per-mutator logs.
+Collectors may build an active or tournament index only after a seal.
+
+\subsection{Protocol surface}
+
+Consumers use one protocol. They do not dispatch on concrete backing or index
+classes. The protocol surface includes cell read, cell write, CAS, set-cell
+iteration, clear, phase transitions and charge.
+
+\begin{itemize}
+  \item \texttt{stratum-ref} and \texttt{(setf stratum-ref)} read and write a cell.
+  \item \texttt{stratum-cas} changes a multi-bit cell under admitted atomicity.
+  \item \texttt{stratum-map-set-cells} visits logical set cells.
+  \item \texttt{stratum-clear} resets an admitted view.
+  \item \texttt{stratum-charge} reports the charged representation.
+\end{itemize}
+
+The dense, active and tournament implementations supply methods for these
+operations. A collector that calls \texttt{etypecase} on an index defeats the
+protocol boundary. The point of the abstraction is that the consumer does not
+know which implementation it is using.
+
+A protocol operation returns a logical answer. An implementation may build a
+temporary list internally, iterate a vector directly, or descend a tournament
+tree. That choice is private to the implementation.
+
+\subsection{Phase}
+
+A metadata view has an ownership interval:
+
+\begin{description}
+  \item[open] writers may record into this view;
+  \item[sealed] no writer may enter; the view is stable;
+  \item[in use] the declared consumer may scan or project the view;
+  \item[retired] grace has elapsed and the backing may be reused;
+  \item[failed] the view is retained and no reuse is admitted.
+\end{description}
+
+A writer in one phase MUST NOT mutate a view consumed in another phase.
+
+In-place clearing is legal only for private or stopped views. A shared
+concurrent view is replaced by a new generation and retired after the
+appropriate grace interval.
+
+Claimore Fine seals are a per-block example of this law. A block is Fine when
+its seal generation equals its dirty generation. A write increments the dirty
+generation. A rebuild and seal reconcile them. This is a versioned metadata
+phase, not a global pause phase.
+
+\subsection{Charge}
+
+Representation is not free. A family declaration must charge backing arrays,
+index vectors or trees, work buffers, destination reserve, and stack scratch.
+The active index is metadata and must be charged.
+
+A two-percent claim without a representation census is not acceptance.
+
+\section{Collectors as declared families}
+
+A collector family is a point in declared axes:
+
+\begin{itemize}
+  \item heap structure;
+  \item metadata location;
+  \item reclamation policy;
+  \item moving model;
+  \item barrier set;
+  \item ownership scope;
+  \item concurrency and pause model.
+\end{itemize}
+
+These choices are independent names and jointly admitted constraints. They are
+not claimed to be orthogonal. A moving model selects required barriers and
+forwarding location. Concurrency constrains both.
+
+The family declaration chooses builders. A builder assembles existing objects;
+it does not hide a second collector implementation. A collector that needs an
+undeclared mechanism is a composition failure.
+
+C4 is the deliberate stress case. It requires a load-value barrier,
+incremental update marking through that barrier, off-heap forwarding,
+concurrent relocation, self-healing remap, and a forwarding retirement grace.
+If these cannot be declared and admitted, the axis language is too weak.
+
+\section{Barriers}
+
+Write barriers already exist in the engine. The problem is not absence. The
+problem is under-declaration.
+
+A barrier declaration must name:
+
+\begin{description}
+  \item[trigger] store, load, CAS, bulk copy, or publication;
+  \item[semantics] card, SATB, incremental update, reference counting,
+    publication, or load-value healing;
+  \item[transfer] log, mark, dirty, decrement, heal, or seal;
+  \item[phase] the metadata phase in which the rule is valid;
+  \item[coverage] the mutation or load sites admitted by the rule.
+\end{description}
+
+A compositional barrier protocol MUST allow declared contributions to fuse into
+one store or load path without changing the collector algorithm.
+
+\section{Acceptance}
+
+v20 acceptance has three layers.
+
+\begin{enumerate}
+  \item Authored composition admits the declared family and rejects illegal
+    axis combinations.
+  \item Closed execution preserves the declared contributions and rejects open
+    dispatch in the admitted unit.
+  \item Physical accounting charges the complete representation and the peak
+    working storage of the declared profile.
+\end{enumerate}
+
+Hosted semantic tests remain useful. They do not replace closed replay or
+target admission.
+
+\end{document}
