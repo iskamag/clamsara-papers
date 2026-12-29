@@ -1,0 +1,124 @@
+\chapter{Weak References and Finalization}
+\label{chap:weak}
+
+Weak references are implemented as a plan mixin. The level of support matches
+\code{trivial-garbage}: weak pointers that are cleared when their referent is
+collected.
+
+\section{Weak Pointer Representation}
+
+A weak pointer is a heap object whose referent slot is \emph{not} scanned
+during normal tracing. The slot is processed separately during the weak
+reference phase, after the transitive closure is complete.
+
+\section{Weak Reference Trait}
+
+\begin{lstlisting}
+(defclass weak-reference-trait ()
+  ((weak-pointer-list :accessor plan-weak-pointers
+    :initform (make-array 256 :adjustable t
+                          :initial-element 0
+                          :fill-pointer 0)))
+  (:documentation "Mixin that adds weak reference processing."))
+\end{lstlisting}
+
+The weak pointer list is an adjustable vector with a fill pointer, not a host
+list. The array is pre-sized to 256 entries and grows as needed. Since weak
+pointer registration happens during mutator execution (not during GC), host
+allocation is acceptable.
+
+\section{Processing Protocol}
+
+Weak references are processed after the transitive closure is complete but
+before sweeping. In copying collectors, the forwarding update must happen
+\emph{before} the mark-bit (liveness) check:
+
+\begin{lstlisting}
+(defmethod plan-collect :around ((plan weak-reference-trait))
+  (call-next-method)  ; complete normal collection
+  ;; First: update forwarded referents in weak pointers
+  (update-weak-pointer-referents plan)
+  ;; Then: check liveness and clear dead weak pointers
+  (process-weak-references plan))
+\end{lstlisting}
+
+\paragraph{Forwarding update.} Runs first:
+\begin{lstlisting}
+(defun update-weak-pointer-referents (plan)
+  (let ((vm (plan-vm plan)))
+    (dotimes (i (fill-pointer (plan-weak-pointers plan)))
+      (let* ((wp (svref (plan-weak-pointers plan) i))
+             (referent (vm-object-reference vm wp 0)))
+        (when (and (not (zerop referent))
+                   (vm-object-is-forwarded-p vm referent))
+          (setf (vm-object-reference vm wp 0)
+                (vm-object-forwarding-pointer vm referent)))))))
+\end{lstlisting}
+
+\paragraph{Liveness check.} Runs second, against the \emph{updated} referent:
+\begin{lstlisting}
+(defun process-weak-references (plan)
+  (let ((vm (plan-vm plan))
+        (live-count 0))
+    (dotimes (i (fill-pointer (plan-weak-pointers plan)))
+      (let* ((wp (svref (plan-weak-pointers plan) i))
+             (referent (vm-object-reference vm wp 0)))
+        (cond
+          ((or (zerop referent)
+               (vm-object-is-marked-p vm referent))
+           ;; Referent is live. Keep the weak pointer.
+           (setf (svref (plan-weak-pointers plan) live-count) wp)
+           (incf live-count))
+          (t
+           ;; Referent is dead. Clear the weak pointer.
+           (setf (vm-object-reference vm wp 0) 0)))))
+    (setf (fill-pointer (plan-weak-pointers plan))
+          live-count)))
+\end{lstlisting}
+
+\section{Registration}
+
+Weak pointers are registered with the plan when created:
+
+\begin{lstlisting}
+(defun make-weak-pointer (referent)
+  (let* ((plan *active-plan*)
+         (vm (plan-vm plan))
+         (addr (plan-allocate plan 2 :default)))
+    (setf (vm-object-reference vm addr 0) referent)
+    (when (typep plan 'weak-reference-trait)
+      (vector-push-extend addr (plan-weak-pointers plan)))
+    addr))
+\end{lstlisting}
+
+\section{Finalization}
+
+Finalization is a separate mixin:
+
+\begin{lstlisting}
+(defclass finalization-trait ()
+  ((known-finalizers :accessor plan-known-finalizers
+    :initform (make-array 64 :adjustable t
+                          :initial-element 0
+                          :fill-pointer 0))
+   (pending-finalizers :accessor plan-pending-finalizers
+    :initform (make-array 64 :adjustable t
+                          :initial-element 0
+                          :fill-pointer 0))))
+\end{lstlisting}
+
+During weak reference processing, dead objects with registered finalizers are
+moved from \code{known-finalizers} to \code{pending-finalizers}. Finalizers
+are run by the mutator after GC completes, outside the GC pause.
+
+\section{Limitations}
+
+\begin{itemize}
+  \item No soft/phantom reference hierarchy.
+  \item No reference queues.
+  \item No finalization ordering guarantees relative to weak reference
+    clearing.
+  \item Weak pointers are moved between weak-pointer-list slots during
+    compaction; their identity (address) changes. Registration returns an
+    address.
+\end{itemize}

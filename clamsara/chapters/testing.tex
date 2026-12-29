@@ -1,0 +1,102 @@
+\chapter{Testing Strategy}
+\label{chap:testing}
+
+\section{Test Levels}
+
+\begin{table}[ht]
+  \centering
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    Level & What & How \\
+    \midrule
+    Unit & Header packing, allocator math, page bitmap, CAS, metadata & FiveAM \\
+    Simulator & All 9 collectors on simulator VM & FiveAM \\
+    Sanity & Post-GC heap validation & Golden Rule checker \\
+    Stress & Multi-threaded alloc + GC & FiveAM + Bordeaux Threads \\
+    Immix & Line marking, block recycling, defrag & FiveAM \\
+    Generational & Minor/major, promotion, card table, sticky & FiveAM \\
+    Snapshot & Event emission, dirty page derivation & FiveAM \\
+    Regression & Known bug reproductions & FiveAM \\
+    \bottomrule
+  \end{tabular}}
+  \caption{Test levels.}
+  \label{tab:testing}
+\end{table}
+
+\section{Sanity Checker}
+
+The sanity checker verifies invariants after every GC cycle in test mode:
+
+\begin{enumerate}
+  \item All roots point to valid object starts.
+  \item NIL and other globally-reachable Lisp objects are reachable.
+  \item Every reachable object is a valid object start.
+  \item No live object references an invalid address.
+  \item For copying collectors, all live objects are in the correct space.
+  \item Mark bits are consistent with liveness: marked objects are reachable,
+    reachable objects are marked.
+  \item No forwarding pointers remain after collection.
+  \item For generational collectors, no inter-generation pointers exist without
+    corresponding dirty cards.
+  \item For sticky generational collectors, no young object exists that was
+    allocated before the last nursery GC (all surviving objects promoted).
+\end{enumerate}
+
+\section{Simulator Backend}
+
+The simulator VM is the primary test backend. It uses a host
+\code{simple-vector} as the heap and host \code{simple-vector}s for metadata:
+
+\begin{lstlisting}
+(defclass simulator-vm (vm-binding)
+  ((heap-vector :initarg :heap-vector :reader simulator-heap-vector)
+   (metadata-vectors :reader simulator-metadata-vectors)
+   (page-table-vector :reader simulator-page-table-vector)
+   (stack :accessor simulator-stack
+    :initform (make-array 1024 :initial-element 0))
+   (roots :accessor simulator-roots
+    :initform (make-array 256 :adjustable t
+                          :initial-element 0 :fill-pointer 0)))
+  (:metaclass vm-metaclass))
+\end{lstlisting}
+
+Roots are stored in an adjustable vector with a fill pointer, not a host list.
+
+\section{Required Test Coverage}
+
+Every collector must have tests for:
+
+\begin{itemize}
+  \item Allocation and basic object preservation.
+  \item Dead object reclamation.
+  \item Transitive closure (linked structures, cycles, deep graphs).
+  \item Heap exhaustion handling.
+  \item Multiple GC cycles (state leaks between collections).
+  \item Object sizes from 1 slot to 1000+ slots.
+  \item Mixed object types (cons, array, struct, instance).
+  \item Empty heap (GC with no live objects).
+  \item Full heap (GC with all objects live).
+\end{itemize}
+
+Generational collectors must additionally test:
+
+\begin{itemize}
+  \item Minor GC preserves mature objects.
+  \item Promotion of aged nursery objects.
+  \item Card table dirtying and scanning.
+  \item Mature-to-nursery pointer tracking.
+  \item Major GC after multiple minor GCs (no state corruption).
+  \item Survivor threshold behavior (objects promoted at correct age).
+  \item Per-thread stop/resume during collection.
+\end{itemize}
+
+Sticky generational collectors must additionally test:
+
+\begin{itemize}
+  \item Log bit promotion (young objects promoted in place).
+  \item Mixed-age space: nursery and mature objects correctly identified.
+  \item Dead young objects reclaimed while mature objects survive.
+  \item Nursery GC followed by major GC: log bits correct after both.
+\end{itemize}
+

@@ -1,0 +1,252 @@
+\chapter{Memory, Atomics, and Object Model}
+\label{chap:memory}
+
+\section{Portable Memory Access}
+\label{sec:memory-access}
+
+All heap access goes through a portable memory abstraction. The heap is treated
+as a flat \code{simple-vector} of 64-bit words on the simulator and as raw
+memory on target VMs.
+
+\begin{lstlisting}
+(defgeneric clamsara.memory:ref-u64 (vm address))
+(defgeneric (setf clamsara.memory:ref-u64) (value vm address))
+(defgeneric clamsara.memory:ref-word (vm address))
+(defgeneric (setf clamsara.memory:ref-word) (value vm address))
+\end{lstlisting}
+
+\paragraph{Simulator.} Uses \code{svref} on a host
+\code{simple-vector}.
+
+\paragraph{Target.} Uses raw memory access. On Mezzano, this is
+\code{\%sys.int} primitives; on other targets, platform-specific intrinsics.
+
+\section{Portable Atomic Operations}
+\label{sec:atomics}
+
+\begin{lstlisting}
+(defgeneric clamsara.atomic:cas (vm place expected new-value))
+(defgeneric clamsara.atomic:cas128 (vm place expected-low expected-high
+                                    new-low new-high))
+(defgeneric clamsara.atomic:atomic-incf (vm place delta))
+(defgeneric clamsara.atomic:memory-fence (vm)
+  (:documentation "Hardware memory fence (acquire/release)."))
+(defgeneric clamsara.atomic:atomic-swap (vm place new-value))
+\end{lstlisting}
+
+\code{cas128} performs a 16-byte (128-bit) compare-and-swap, operating on two
+adjacent machine words atomically. This is used for concurrent forwarding
+pointer updates where both the forwarding status and the destination address
+must be written atomically.
+
+The \code{memory-fence} generic issues a hardware memory fence. On x86-64 this
+is a no-op for acquire/release semantics (TSO memory model); on ARM it emits
+the appropriate \code{dmb} instruction.
+
+The simulator uses a host lock as a fallback for atomic operations.
+
+\section{Address Representation}
+\label{sec:addresses}
+
+An address is a fixnum representing a word index into the heap. Addresses are
+plain integers; no struct wrapper is used:
+
+\begin{lstlisting}
+(deftype address () 'fixnum)
+
+(declaim (inline make-address address-index address-equal))
+(defun make-address (index) index)
+(defun address-index (addr) addr)
+(defun address-equal (a b) (= a b))
+(declaim (inline address+ address-))
+(defun address+ (addr offset) (+ addr offset))
+(defun address- (addr offset) (- addr offset))
+\end{lstlisting}
+
+\subsection{VM Address Semantics}
+
+The address representation is VM-defined. A VM
+may embed generation, semispace, area tag, or type-tag bits into the address
+value. The framework queries addresses exclusively through the VM binding
+protocol (\Cref{chap:vm}). Whether a given VM uses bit extraction or range
+checks is an implementation detail of its \code{vm-address-generation} and
+\code{vm-address-in-space-p} methods; the plan is indifferent to which is used.
+
+\section{VM-Defined Constants}
+
+Page size and card size are not globally fixed. They are defined by the VM and
+plan respectively:
+
+\begin{lstlisting}
+(defgeneric vm-page-size-words (vm)
+  (:documentation "Words per page. VM-defined.
+    Defaults to 512 (4 KiB / 8 bytes) on x86-64.
+    May be 2048 (16 KiB / 8 bytes) on ARM."))
+
+(defgeneric plan-card-size-words (plan)
+  (:documentation "Words per card. Plan-defined.
+    Determines the granularity of the write barrier card table.
+    Default: 128 (1 KiB / 8 bytes)."))
+
+(defgeneric vm-cards-per-page (vm plan)
+  (:documentation "Cards per page, derived from page-size / card-size."))
+\end{lstlisting}
+
+\section{Object Model Protocol}
+\label{sec:object-model}
+
+The object model is defined by the VM binding. The GC never
+directly interprets header fields. Instead, the VM binding implements an
+object model protocol that the GC calls to query object properties.
+
+\subsection{Core Protocol}
+
+\begin{lstlisting}
+(defgeneric vm-object-header (vm obj-address))
+(defgeneric (setf vm-object-header) (new-val vm obj-address))
+(defgeneric vm-object-reference (vm obj-address slot-index))
+(defgeneric (setf vm-object-reference) (new-val vm obj-address slot-index))
+(defgeneric vm-object-reference-count (vm obj-address))
+(defgeneric vm-object-total-words (vm obj-address))
+(defgeneric vm-object-type-tag (vm obj-address))
+(defgeneric vm-object-start-p (vm obj-address))
+(defgeneric vm-object-copy (vm src-address dst-address))
+(defgeneric vm-compute-header (vm size type-tag &rest flags))
+\end{lstlisting}
+
+\subsection{Header Layout}
+
+The object header layout is VM-defined. The simulator VM uses a default layout
+occupying one 64-bit word:
+
+$$\underbrace{\texttt{size}}_{24} \,|\, \underbrace{\texttt{type-tag}}_{8}
+\,|\, \underbrace{\texttt{gc-flags}}_{16} \,|\,
+\underbrace{\texttt{spare}}_{16}$$
+
+\begin{itemize}
+  \item \code{size}: Number of reference slots (24 bits).
+  \item \code{type-tag}: Object type discriminator (8 bits).
+  \item \code{gc-flags}: GC-managed flags (16 bits): marked, forwarded,
+    pinned, has-young-pointers, logged.
+  \item \code{spare}: VM-available bits (16 bits).
+\end{itemize}
+
+\subsection{Headerless Cons Cells}
+\label{sec:headerless-cons}
+
+When the VM has \code{headerless-cons-mixin} (see \Cref{chap:philosophy}), a
+dedicated cons space is used:
+
+\begin{itemize}
+  \item Cons cells are exactly 2 words: car (word~0) and cdr (word~1). No
+    header.
+  \item The cons space allocator hands out 2-word blocks from a bump pointer.
+  \item The tracer knows that objects in the cons space have exactly 2 reference
+    slots.
+  \item Mark bits and metadata come from side metadata, same as other objects.
+\end{itemize}
+
+The cons-space trace method is specialized via
+\code{define-trait-optimized-function} on \code{headerless-cons-mixin}, not on a
+concrete VM class:
+
+\begin{lstlisting}
+(define-trait-optimized-function space-trace-object headerless-cons-mixin
+    (space vm ref tracer cycle-kind trace-kind)
+  (declare (ignore cycle-kind trace-kind))
+  (unless (vm-object-is-marked-p vm ref)
+    (setf (vm-object-is-marked-p vm ref) t)
+    (tracer-enqueue tracer ref))
+  ref)
+\end{lstlisting}
+
+\section{Side Metadata}
+\label{sec:side-metadata}
+
+GC flags are stored in a \emph{side metadata} data structure, separate from the
+object payload. The specific layout is VM-defined; the framework accesses
+metadata only through the VM binding protocol.
+
+\subsection{Metadata Kinds}
+
+Each kind of metadata chooses its storage strategy independently:
+
+\begin{lstlisting}
+(defclass metadata-spec ()
+  ((name :initarg :name :reader metadata-name)
+   (placement :initarg :placement :reader metadata-placement
+    :type (member :in-header :side :separate-region))
+   (bit-offset :initarg :bit-offset :reader metadata-bit-offset
+    :documentation "For :in-header, the bit offset within the header.")))
+\end{lstlisting}
+
+\subsection{Default Placements}
+
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+  \toprule
+  Metadata & Default Placement & Notes \\
+  \midrule
+  Mark bit & Side (sparse bitmap) & Bulk clear without touching heap \\
+  Log bit (unlogged) & Side & Global, independent of object state \\
+  Forwarding status + pointer & In-header (tag word) & Overwrites dead object first word \\
+  Object-start & Side (card-level) & Delta from card start \\
+  Age/survivor count & Side (per-object) & 4~bits, avoids header write on promotion \\
+  Generation & Side (per-object) & For mixed-age spaces \\
+  Pin bit & Side & Per-word \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Forwarding}
+
+For stop-the-world collectors (the initial nine plans), forwarding pointers are
+stored \emph{in-object}: the dead object's first word is overwritten with a
+tagged forwarding pointer. This costs zero extra memory and requires a single
+instruction to check (test the tag field on the first word).
+
+For future concurrent collectors that require CAS-separated forwarding,
+a \code{forwarding-table} \code{simple-vector} is allocated alongside the heap
+and populated during evacuation. The placement of forwarding information is
+controlled by the \code{metadata-spec} for the forwarding metadata kind; the
+generated code uses whichever placement the spec declares.
+
+\subsection{Mark Bit Layout}
+
+Mark bits use a sparse bitmap: 1~bit per 16~bytes of heap (8-byte word $\times$
+2-word minimum object). Total overhead is $\sim$0.8\% of heap size. This
+follows the approach used by Mezzano's actual GC, which stores mark bits in a
+separate virtual memory region and sets them via the x86-64 \code{bts}
+instruction. The memory overhead is 8$\times$ smaller than a per-word packed
+metadata array.
+
+Clearing all mark bits is a \code{fill} or \code{memset} on the bitmap region; no
+individual object writes required.
+
+\subsection{Object-Start Tracking}
+
+Object-start information is stored per card: each card table
+entry records the byte offset from the card start to the first object within
+that card. This is sufficient for card scanning (the primary consumer of
+object-start data) and uses far less memory than a per-word bit vector.
+
+For VMs that require per-word object-start queries (e.g., conservative stack
+scanning), a dense side bitmap can be allocated, but this is opt-in per VM
+binding.
+
+\subsection{Log Bit}
+
+The log bit (``unlogged'' bit, following MMTk terminology) tracks whether an
+object has been logged in the remembered set. It is stored in side metadata.
+For sticky generational plans (\Cref{sec:sticky-plans}), the log bit serves as
+the young/mature discriminator: newly allocated objects start with the log bit
+set (young); surviving objects have their log bit cleared (promoted to mature).
+
+\section{Generation Metadata}
+
+For plans supporting in-place promotion (sticky generational plans,
+\Cref{sec:sticky-plans}), each object carries a generation field in side
+metadata. The generation is a small integer (typically 2--4 bits) that is
+independent of the object's physical address. A single space may contain
+objects from multiple generations.
+

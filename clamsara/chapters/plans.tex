@@ -1,0 +1,331 @@
+\chapter{Generations and Plan Composition}
+\label{chap:plans}
+
+\section{Plan Base Class}
+
+A plan composes a list of spaces, each with its own allocator, constraints, and
+a function table populated at boot:
+
+\begin{lstlisting}
+(defclass plan ()
+  ((name :initarg :name :reader plan-name)
+   (vm :initarg :vm :reader plan-vm)
+   (spaces :initarg :spaces :accessor plan-spaces
+    :type list
+    :documentation "List of space instances composing this plan.")
+   (constraints :initarg :constraints :reader plan-constraints)
+   (options :initarg :options :accessor plan-options)
+   (stats :initarg :stats :accessor plan-stats)
+   (page-resource :initarg :page-resource :accessor plan-page-resource)
+   (barrier :initarg :barrier :accessor plan-barrier
+    :documentation "The barrier instance for this plan.
+     Owned by the plan.")
+   (scheduler :initarg :scheduler :accessor plan-scheduler)
+   (copy-config :initarg :copy-config :accessor plan-copy-config)
+   (function-table :initform (make-hash-table :test #'eq :size 64)
+    :reader plan-function-table
+    :documentation "Maps function names to compiled functions.
+     Populated by boot-gc.")
+   (gc-requested :initform nil :accessor plan-gc-requested))
+  (:metaclass plan-metaclass))
+\end{lstlisting}
+
+\section{Plan Protocol}
+
+\begin{lstlisting}
+(defgeneric plan-collect (plan))
+(defgeneric plan-allocate (plan size space-designator))
+(defgeneric plan-prepare (plan &key cycle-kind))
+(defgeneric plan-release (plan &key cycle-kind))
+(defgeneric plan-get-space (plan designator))
+(defgeneric plan-handle-allocation-failure (plan size space-designator))
+(defgeneric plan-generation-of-address (plan vm addr)
+  (:documentation "Return the generation number for ADDR, or NIL.
+   For copying generational plans, this is derived from space.
+   For sticky plans, this reads per-object metadata."))
+\end{lstlisting}
+
+\section{Plan Constraints}
+\label{sec:plan-constraints}
+
+Plan-level constraints describe properties of the collection strategy as a
+whole, following MMTk's \code{PlanConstraints} pattern:
+
+\begin{lstlisting}
+(defclass plan-constraints ()
+  ((generational :initarg :generational :reader plan-generational-p
+    :initform nil)
+   (nursery-kind :initarg :nursery-kind :reader plan-nursery-kind
+    :type (member :copying :sticky nil)
+    :initform nil
+    :documentation ":copying = nursery evacuates to mature space.
+     :sticky = nursery and mature share a space; generation is
+     tracked by log bit. NIL = non-generational.")
+   (num-generations :initarg :num-generations
+    :reader plan-num-generations :initform 0
+    :documentation "Number of generations. Default 2 for generational.")
+   (needs-log-bit :initarg :needs-log-bit :reader plan-needs-log-bit-p
+    :initform nil
+    :documentation "T if the plan uses log bits (sticky generational
+     or concurrent marking).")
+   (barrier :initarg :barrier :reader plan-barrier-type
+    :type (member :none :object :satb)
+    :initform :none)
+   (needs-forwarding :initarg :needs-forwarding
+    :reader plan-needs-forwarding-p :initform nil
+    :documentation "T if the plan moves objects (copying).")
+   (moves-objects :initarg :moves-objects :reader plan-moves-objects-p
+    :initform nil)
+   (max-non-los-alloc-bytes :initarg :max-non-los-alloc-bytes
+    :reader plan-max-non-los-alloc-bytes
+    :initform 8192
+    :documentation "Objects >= this size go to the LOS.")))
+\end{lstlisting}
+
+\section{GC Phase Method Combination}
+\label{sec:gc-phase-combination}
+
+\clamsara{} defines a custom method combination, \code{gc-phase}, that expresses
+collection as a sequenced protocol. This follows Verna's medium method
+combination pattern~\cite{verna2023}:
+
+\begin{lstlisting}
+(define-method-combination gc-phase ()
+  ((prepare (:prepare))
+   (mark (:mark))
+   (sweep (:sweep))
+   (compact (:compact))
+   (release (:release)))
+  (:method-combination-type-class medium-method-combination-type
+   :operator progn))
+\end{lstlisting}
+
+A plan defines its collection using this combination. The effective method is
+generated as a compiled \code{progn} sequence. For example, SemiSpace:
+
+\begin{lstlisting}
+(defmethod plan-collect gc-phase ((plan semispace-plan))
+  (:prepare
+    (space-prepare (plan-to-space plan) (plan-vm plan)
+                   :cycle-kind :major))
+  (:mark
+    (trace-from-roots plan :cycle-kind :major :trace-kind :fast))
+  (:release
+    (space-release (plan-from-space plan) (plan-vm plan)
+                   :cycle-kind :major)
+    (vm-clear-all-forwarding (plan-vm plan))))
+\end{lstlisting}
+
+At compile time (\Cref{sec:compile-gc-phase}), \code{compile-gc-phase-form}
+calls \code{compute-effective-method} on this generic and wraps the result.
+After compilation, the function is plain Lisp code with no remaining method
+combination dispatch.
+
+\section{Allocation Failure Path}
+
+Allocation failure triggers GC through the \emph{same} \code{plan-collect}
+function. Timing and statistics are recorded uniformly by an \code{:around}
+method on \code{plan-collect}:
+
+\begin{lstlisting}
+(defmethod plan-collect :around ((plan plan))
+  (let ((start (get-internal-run-time)))
+    (unwind-protect
+         (call-next-method)
+      (incf (stat-gc-pause-time (plan-stats plan))
+            (- (get-internal-run-time) start))
+      (setf (plan-gc-requested plan) nil))))
+\end{lstlisting}
+
+For generational plans, the \code{:around} method on
+\code{generational-plan-trait} decides minor vs.\ major:
+
+\begin{lstlisting}
+(defmethod plan-collect :around ((plan generational-plan-trait))
+  (if (should-minor-gc-p plan)
+      (gen-minor-collect plan)
+      (call-next-method)))
+\end{lstlisting}
+
+\section{Generational Plans}
+\label{sec:gen-plans}
+
+\subsection{Generational Plan Trait}
+
+\begin{lstlisting}
+(defclass generational-plan-trait ()
+  ((survivor-threshold :initarg :survivor-threshold :initform 4
+    :accessor plan-survivor-threshold
+    :documentation "Number of minor GCs an object must survive
+     before promotion.")
+   (minor-gc-count :initform 0 :accessor plan-minor-gc-count)
+   (major-gc-count :initform 0 :accessor plan-major-gc-count)
+   (current-gc-is-nursery :initform nil
+    :accessor plan-current-gc-is-nursery-p))
+  (:documentation "Mixin that adds generational behavior."))
+\end{lstlisting}
+
+\subsection{Copying Generational Plans (GenCopy, GenMS, GenImmix)}
+\label{sec:copying-gen}
+
+In a copying generational plan, the nursery is a dedicated space that
+evacuates live objects to the mature space. The nursery space has
+\code{mixed-age = nil} and \code{moves-objects = t}. The mature space may be
+copying (GenCopy), mark-sweep (GenMS), or Immix (GenImmix).
+
+\paragraph{Minor collection sequence.}
+\begin{enumerate}
+  \item Stop mutators.
+  \item Prepare nursery to-space (reset bump allocator).
+  \item Scan roots. For roots in nursery from-space, trace with
+    \code{cycle-kind = :minor, trace-kind = :fast}.
+  \item Scan card table for mature-to-nursery pointers; trace nursery
+    referents.
+  \item Process work queue: evacuate nursery objects to nursery to-space.
+    Objects with age $\geq$ survivor threshold are promoted to the mature
+    space.
+  \item Swap nursery from/to.
+  \item Update forwarded roots.
+  \item Clear card table and forwarding.
+  \item Resume mutators.
+\end{enumerate}
+
+\paragraph{Promotion during minor GC.}
+When an object's age reaches the survivor threshold, the tracer calls
+\code{copy-to-space} with \code{copy-semantics = :promote-to-mature}:
+
+\begin{lstlisting}
+(defun maybe-promote (plan vm ref)
+  (when (>= (vm-object-age vm ref)
+            (plan-survivor-threshold plan))
+    (let ((dest (plan-mature-space plan)))
+      (space-trace-object dest vm ref
+        (plan-tracer plan)
+        :cycle-kind :minor
+        :trace-kind :fast
+        :copy-semantics :promote-to-mature))))
+\end{lstlisting}
+
+\paragraph{Major collection sequence.}
+Same as a full-heap collection for the plan's base algorithm (SemiSpace,
+MarkSweep, or Immix), applied to all spaces, with all roots traced.
+
+\subsection{Sticky Generational Plans (StickyImmix, StickyMS)}
+\label{sec:sticky-plans}
+
+In a \emph{sticky} generational plan~\cite{Blackburn:2008:IMMIX}, nursery and
+mature objects coexist in the \emph{same} physical space. Generation is
+tracked via the \code{log bit} in side metadata:
+
+\begin{itemize}
+  \item Newly allocated objects have the log bit \emph{set} (young/unlogged).
+  \item After surviving a nursery GC, the log bit is \emph{cleared}
+    (promoted to mature/logged).
+  \item \code{is-object-in-nursery} tests whether the object resides
+    in the Immix space and has its log bit set:
+    \code{(and\ (in-space-p\ object)\ (logbitp\ object))}.
+\end{itemize}
+
+This avoids the need for a separate nursery space and eliminates copying
+overhead for objects that become garbage before the first collection.
+Promotion is a metadata update.
+
+\paragraph{Sticky nursery GC sequence.}
+\begin{enumerate}
+  \item Stop mutators.
+  \item Scan roots + card table for logged (young) objects.
+  \item For each reachable logged object:
+    \begin{itemize}
+      \item Clear the log bit (promote to mature).
+      \item If age $\geq$ threshold and the space allows opportunistic copy:
+        move to a less fragmented region (\code{trace-kind = :defrag}).
+      \item Otherwise: mark as live in place (\code{trace-kind = :fast}).
+    \end{itemize}
+  \item Transitive closure over newly mature objects.
+  \item Reclaim dead young objects at block/line granularity.
+  \item Clear card table.
+  \item Resume mutators.
+\end{enumerate}
+
+Sticky plans require \code{mixed-age = t} on the nursery space,
+\code{needs-log-bit = t} in the plan constraints, an \code{:object} barrier,
+and VM support for \code{vm-object-generation} and
+\code{vm-object-is-logged-p}.
+
+\section{Copy Semantics}
+\label{sec:copy-semantics}
+
+Copy semantics describe \emph{why} an object is being copied, enabling the
+destination space to handle the copy appropriately (e.g., set the mature
+generation bit on the copy):
+
+\begin{lstlisting}
+(defvar *copy-semantics*
+  '(:default :promote-to-mature :mature :none)
+  "Valid copy semantics.")
+
+;; :default            - normal evacuation within same generation
+;; :promote-to-mature  - nursery object moving to mature space
+;; :mature             - copying within mature space (defrag)
+;; :none               - no copy (for completeness)
+\end{lstlisting}
+
+The copy semantics are passed through the trace chain and interpreted by the
+destination space's \code{space-trace-object} method. For example, a mature
+Immix space receiving a \code{:promote-to-mature} copy sets the promoted
+object's generation to 1 and clears its log bit.
+
+\section{The Plan Metaclass}
+\label{sec:plan-metaclass}
+
+\code{plan-metaclass} enforces plan trait consistency at
+\code{finalize-inheritance}:
+
+\begin{enumerate}
+  \item If the plan has \code{generational-plan-trait}, it must declare
+    \code{num-generations} $\geq$ 2.
+  \item If \code{nursery-kind = :sticky}, the nursery space must have
+    \code{mixed-age = t}, and the plan must have \code{needs-log-bit = t}.
+  \item If \code{nursery-kind = :copying}, the nursery space must have
+    \code{moves-objects = t} and there must be a mature space with
+    \code{accepts-copies = t}.
+  \item If the plan has \code{concurrent-marking-trait}, the barrier must be
+    \code{:satb}.
+  \item The plan class is registered in the global plan registry under its
+    designated keyword.
+\end{enumerate}
+
+\subsection{Plan Registry}
+
+\begin{lstlisting}
+(defvar *registered-plan-types*
+  (make-hash-table :test #'eq))
+
+(defmethod finalize-inheritance :after ((class plan-metaclass))
+  (let ((type (getf (class-options class) :plan-type)))
+    (when type
+      (setf (gethash type *registered-plan-types*) class))))
+
+(defun make-plan (type vm heap-size &rest initargs)
+  (let ((class (gethash type *registered-plan-types*)))
+    (unless class (error "Unknown plan type: ~A" type))
+    (apply #'make-instance class
+           :vm vm :heap-size heap-size initargs)))
+\end{lstlisting}
+
+\section{Barrier Ownership}
+
+The barrier is owned by the plan. The \code{plan-barrier} accessor provides
+the canonical reference:
+
+\begin{lstlisting}
+(defclass plan ()
+  (...
+   (barrier :initarg :barrier :accessor plan-barrier
+    :documentation "The barrier instance. Plans without a barrier
+     set this to an instance of no-barrier.")))
+\end{lstlisting}
+
+Mutator contexts hold a reference to the same barrier instance for fast local
+access, but the plan is the single source of truth.
+

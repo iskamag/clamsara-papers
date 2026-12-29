@@ -1,0 +1,95 @@
+\chapter{Virtual Memory}
+\label{chap:virtual-memory}
+
+\section{Overview}
+
+Runtimes that execute in ring~0 (such as Mezzano) have direct access to
+virtual memory operations. Clamsara models this as the
+\code{virtual-memory-mixin} feature, which the \code{ring0-mixin} inherits.
+
+\section{Virtual Memory Mixin}
+
+\begin{lstlisting}
+(defclass virtual-memory-mixin ()
+  ()
+  (:documentation "VM exposes virtual memory operations:
+   page protection, page fault handling, per-page write barriers."))
+
+(defclass ring0-mixin (virtual-memory-mixin)
+  ()
+  (:documentation "VM runs in ring 0. Inherits virtual-memory-mixin."))
+\end{lstlisting}
+
+\section{Virtual Memory Protocol}
+
+\begin{lstlisting}
+(defgeneric vm-mprotect (vm page-index count protection)
+  (:documentation "Set memory protection for COUNT pages starting at
+   PAGE-INDEX. PROTECTION is :none, :read, :read-write, or :read-execute."))
+
+(defgeneric vm-page-fault-handler (vm fault-address)
+  (:documentation "Called when a page fault occurs at FAULT-ADDRESS.
+   Returns T if handled, NIL otherwise."))
+
+(defgeneric vm-page-dirty-p (vm page-index)
+  (:documentation "Return T if the page at PAGE-INDEX has been written
+   to since the last call to vm-clear-page-dirty."))
+
+(defgeneric vm-clear-page-dirty (vm page-index)
+  (:documentation "Clear the dirty flag for PAGE-INDEX."))
+
+(defgeneric vm-page-protect-write-barrier (vm page-index)
+  (:documentation "Write-protect PAGE-INDEX so that writes trigger
+   a fault. The fault handler records the page as dirty and
+   unprotects it."))
+\end{lstlisting}
+
+\section{Per-Page Write Barriers}
+
+On VMs with \code{virtual-memory-mixin}, the write barrier can be implemented
+via page protection instead of (or in addition to) card tables:
+
+\begin{enumerate}
+  \item The GC write-protects mature pages using \code{vm-mprotect} with
+    \code{:read} protection.
+  \item When a mutator writes to a protected page, a page fault occurs.
+  \item The fault handler records the page as dirty and unprotects it
+    (\code{:read-write}).
+  \item During minor GC, dirty pages are scanned for inter-generation
+    pointers.
+\end{enumerate}
+
+This is how Mezzano implements its write barrier. The advantage over card
+tables is zero per-write overhead for mutators that do not write to mature
+objects. The cost is the page fault overhead when a write \emph{does} occur to
+a protected page.
+
+\section{Per-Page Read Barriers}
+
+The same mechanism can implement read barriers for concurrent evacuation:
+
+\begin{enumerate}
+  \item The GC read-protects pages containing from-space objects using
+    \code{vm-mprotect} with \code{:none} protection.
+  \item When a mutator reads from a protected page, a page fault occurs.
+  \item The fault handler evacuates the object at the fault address (or
+    follows its forwarding pointer), updates the mutator's register/stack to
+    point to the new address, and unprotects the page.
+\end{enumerate}
+
+This is the mechanism used by the experimental concurrent collector described
+in \Cref{chap:concurrent}.
+
+\section{Hardware Dirty Tracking}
+
+When \code{vm-page-dirty-p} and \code{vm-clear-page-dirty} are backed by
+hardware page table dirty bits (as in Mezzano via
+\code{+block-map-track-dirty+}), the write barrier \code{barrier-note-write}
+becomes a no-op. The plan's compiled barrier code checks the VM features at
+compile time and emits either the software card-marking path or the no-op.
+
+\section{Simulator Behavior}
+
+The simulator VM does \emph{not} implement the virtual memory protocol. It
+uses card-table barriers exclusively. The virtual memory mixin is a no-op on
+the simulator.

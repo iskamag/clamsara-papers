@@ -1,0 +1,216 @@
+\chapter{Barrier System}
+\label{chap:barriers}
+
+\clamsara{} supports write barriers for remembered sets and concurrent marking.
+Read barriers for concurrent evacuation are a VM-binding and compiler concern
+(\Cref{sec:read-barrier}), handled outside the plan's barrier selector.
+Barriers are compiled at boot time alongside the plan.
+
+\section{Plan Barrier Selector}
+
+The plan's barrier type is chosen from a fixed set via the plan constraints:
+
+\begin{lstlisting}
+(defvar *barrier-selectors* '(:none :object :satb)
+  "Valid barrier selectors for plan constraints.")
+\end{lstlisting}
+
+\begin{itemize}
+  \item \code{:none} --- No barrier. Used by non-generational, non-concurrent plans.
+  \item \code{:object} --- Card-table post-write barrier for generational plans.
+  \item \code{:satb} --- Snapshot-at-the-beginning pre-write barrier for
+    concurrent marking~\cite{Dijkstra:1976:ODP}.
+\end{itemize}
+
+\section{Barrier Classes}
+
+\begin{lstlisting}
+(defclass barrier () ()
+  (:metaclass barrier-metaclass))
+
+(defclass no-barrier (barrier) ()
+  (:documentation "No barrier."))
+
+(defclass object-barrier (barrier)
+  ((card-table :initarg :card-table :reader barrier-card-table)
+   (vm :initarg :vm :reader barrier-vm))
+  (:documentation "Card-table write barrier."))
+
+(defclass satb-barrier (barrier)
+  ((queue :accessor satb-queue
+    :documentation "Pre-allocated immortal ring buffer (simple-vector).")
+   (log-bits :accessor satb-log-bits
+    :documentation "Reference to the VM's log-bit array.")))
+\end{lstlisting}
+
+\section{Barrier Protocol}
+
+\begin{lstlisting}
+(defgeneric barrier-note-write (barrier source-addr slot new-value)
+  (:documentation "Called after a mutator writes NEW-VALUE into
+   SLOT of the object at SOURCE-ADDR."))
+
+(defgeneric barrier-note-read (barrier addr)
+  (:documentation "Called when a mutator reads a reference from ADDR.
+   The default method returns the value at ADDR unchanged.
+   Overridden by VM bindings that implement read barriers."))
+
+(defgeneric barrier-card-scan (barrier plan visitor-fn)
+  (:documentation "Scan dirty cards, calling VISITOR-FN for each
+   inter-generational reference."))
+
+(defgeneric barrier-clear-all (barrier))
+
+(defgeneric satb-enqueue (barrier ref)
+  (:documentation "Capture the pre-write value of REF."))
+
+(defgeneric satb-drain (barrier)
+  (:documentation "Process all enqueued SATB references."))
+\end{lstlisting}
+
+\section{Object Barrier (Card Table)}
+\label{sec:card-barrier}
+
+When a mutator writes a reference, the barrier marks the card containing the
+source object as dirty. During minor GC, dirty cards are scanned for
+inter-generation pointers. Card size is plan-defined
+(\code{plan-card-size-words}).
+
+The card marking method sets the card table entry for the written object:
+
+\begin{lstlisting}
+(defmethod barrier-note-write ((b object-barrier) source-addr slot new-value)
+  (declare (ignore slot new-value))
+  (let ((card-idx (floor source-addr
+                         (plan-card-size-words
+                           *active-plan*))))
+    (setf (svref (card-table-cards (barrier-card-table b))
+                 card-idx)
+          1)))
+\end{lstlisting}
+
+\paragraph{Card scanning.} Uses per-card object-start offsets to find object
+boundaries within a dirty card:
+
+\begin{lstlisting}
+(defmethod barrier-card-scan ((b object-barrier) plan visitor-fn)
+  (let* ((cards (card-table-cards (barrier-card-table b)))
+         (vm (barrier-vm b))
+         (card-size (plan-card-size-words plan)))
+    (dotimes (card-idx (length cards))
+      (unless (zerop (svref cards card-idx))
+        (let* ((card-start (* card-idx card-size))
+               (card-end (+ card-start card-size))
+               (cursor card-start))
+           (loop while (< cursor card-end)
+                 do (let ((delta
+                            (vm-card-object-start-offset vm cursor)))
+                      (if delta
+                          (let ((obj-addr (+ cursor delta)))
+                            (vm-scan-object-references
+                             vm obj-addr visitor-fn)
+                            (incf cursor
+                                  (+ (vm-object-total-words
+                                       vm obj-addr)
+                                     delta)))
+                          (incf cursor)))))
+        (setf (svref cards card-idx) 0)))))
+\end{lstlisting}
+
+\subsection{Dirty Card Acceleration}
+
+For large heaps, scanning all cards is wasteful. Plans may maintain a
+\emph{dirty card index}: a separate \code{simple-vector} listing indices of
+dirty cards, populated by \code{barrier-note-write} and cleared after each
+collection.
+
+\section{Read Barrier}
+\label{sec:read-barrier}
+
+A read barrier intercepts pointer reads to detect forwarded objects during
+concurrent evacuation. It is a concern of the VM binding and the mutator
+compiler, not the plan's barrier selector. The \code{barrier-note-read}
+protocol generic provides the hook; VM bindings override it as needed.
+
+\subsection{Mechanisms}
+
+The read barrier can be triggered by software (the compiler emits a call before
+each pointer dereference) or by hardware (the GC write-protects from-space
+pages; a mutator read to a protected page faults, and the handler forwards the
+reference).
+
+Software read barriers add per-read overhead but work on any VM. Hardware read
+barriers via page faults have zero overhead when reads avoid from-space
+objects, but incur a fault penalty when reads do reach protected pages.
+
+\section{SATB Barrier}
+
+The SATB (Snapshot-At-The-Beginning) barrier captures the \emph{pre-write}
+value, ensuring the concurrent marker sees the object graph as it existed at
+the start of marking:
+
+\begin{lstlisting}
+(defmethod barrier-note-write ((b satb-barrier) source-addr slot new-value)
+  (let ((old-value (vm-object-reference (barrier-vm b) source-addr slot)))
+    (unless (or (immediatep old-value)
+                (vm-object-is-logged-p (barrier-vm b) old-value))
+      (satb-enqueue b old-value))))
+\end{lstlisting}
+
+\paragraph{Enqueue.} Adds the pre-write value to a pre-allocated ring buffer:
+
+\begin{lstlisting}
+(defmethod satb-enqueue ((b satb-barrier) ref)
+  (let ((tail (atomic-incf (satb-queue-tail b) 1)))
+    (setf (svref (satb-queue b) (logand tail
+                 (1- (length (satb-queue b)))))
+          ref)
+    (setf (vm-object-is-logged-p (barrier-vm b) ref) t)))
+\end{lstlisting}
+
+\paragraph{Drain.} Called by the concurrent marker at the end of the marking
+phase to process all enqueued references.
+
+The SATB barrier is scaffolding for concurrent marking (\Cref{chap:concurrent})
+and is not active in the nine initial collectors.
+
+\section{Per-Mutator Barrier State}
+
+Each \code{mutator-context} holds a reference to the plan's barrier.
+Mutator-visible accesses call \code{barrier-note-write} and
+\code{barrier-note-read} through this reference. Collector-internal writes
+(forwarding, evacuation, promotion) bypass the barrier by calling
+\code{(setf vm-object-reference)} directly.
+
+\section{Barrier Metaclass}
+
+\code{barrier-metaclass} validates:
+
+\begin{itemize}
+  \item \code{object-barrier} subclasses implement \code{barrier-card-scan}.
+  \item \code{satb-barrier} subclasses implement \code{satb-enqueue} and
+    \code{satb-drain}.
+\end{itemize}
+
+\section{Barrier Compilation}
+
+At boot time, the barrier's \code{compile-to-functions} method generates the
+barrier functions. The generated code resolves VM features: on VMs with
+\code{virtual-memory-mixin}, the write barrier is a no-op (hardware dirty
+tracking); on VMs without, it emits the card-marking code.
+
+\begin{lstlisting}
+(defmethod compile-to-functions append ((barrier object-barrier))
+  (let ((vm (barrier-vm barrier)))
+    (list
+      (cons 'barrier-note-write
+            (if (vm-has-feature-p vm :virtual-memory)
+                '(lambda (source-addr slot new-value)
+                  (declare (ignore source-addr slot new-value))
+                  nil)
+                (compile-card-barrier-write barrier)))
+      (cons 'barrier-card-scan (compile-card-barrier-scan barrier))
+      (cons 'barrier-clear-all
+            '(lambda ()
+              (fill (card-table-cards (barrier-card-table *barrier*)) 0)))))))
+\end{lstlisting}

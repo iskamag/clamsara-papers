@@ -1,0 +1,110 @@
+\documentclass[11pt,a4paper]{report}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{cleveref}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.multipart,fit,calc}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{geometry}
+\geometry{margin=2.5cm}
+
+\hypersetup{pageanchor=false,colorlinks=true,linkcolor=blue,urlcolor=blue,citecolor=blue}
+\let\oldtoc\tableofcontents
+\renewcommand{\tableofcontents}{\oldtoc\hypersetup{pageanchor=true}}
+
+\definecolor{clblue}{RGB}{40,60,120}
+\definecolor{clgreen}{RGB}{20,100,20}
+\definecolor{clgray}{RGB}{120,120,120}
+\definecolor{clred}{RGB}{160,30,30}
+
+\lstdefinelanguage{CommonLisp}{
+  morekeywords={defclass,defgeneric,defmethod,defmacro,defsystem,in-package,
+    defpackage,defconstant,defvar,defparameter,
+    lambda,let,let*,flet,labels,if,when,unless,progn,block,return,
+    loop,do,dotimes,dolist,declare,inline,notinline,
+    call-next-method,next-method-p,make-instance,slot-value,typep,eq,eql,
+    ash,logior,logand,logandc2,logbitp,ldb,dpb,
+    define-method-combination,defcombined,defgeneric!,
+    the,values,multiple-value-bind,multiple-value-prog1,
+    with-slots,with-accessors,destructuring-bind,
+    define-plan,define-space,define-barrier,define-allocator,
+    defvm-feature,define-trait-optimized-function,
+    compile-to-functions,compile-plan,compile-space,compile-gc-phase,
+    plan-collect,space-trace-object,barrier-note-write,barrier-note-read,
+    gc-phase,with-active-vm,with-active-plan},
+  sensitive=true,
+  morecomment=[l]{;},
+  morecomment=[l]{;;;},
+  morestring=[b]",
+  alsoletter={-,:,*,+},
+}
+
+\lstset{
+  language=CommonLisp,
+  basicstyle=\small\ttfamily,
+  keywordstyle=\bfseries\color{clblue},
+  commentstyle=\itshape\color{clgray},
+  stringstyle=\color{clgreen},
+  numbers=left,
+  numberstyle=\tiny\color{clgray},
+  stepnumber=1,
+  frame=single,
+  tabsize=2,
+  showstringspaces=false,
+  breaklines=true,
+  captionpos=b,
+  xleftmargin=2em,
+  framexleftmargin=1.5em,
+}
+
+\newcommand{\clamsara}{\textsc{Clamsara}}
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\metaclass}[1]{\code{#1}}
+\newcommand{\generic}[1]{\code{#1}}
+\newcommand{\package}[1]{\code{#1}}
+
+\title{\textbf{\clamsara{}}: A Compilable, MOP-Based\\
+Garbage Collection Framework for Common Lisp}
+\author{Iska Mag}
+\date{\today\\\smallskip
+\small Whitepaper --- Draft v2}
+
+\begin{document}
+\emergencystretch=1em
+\maketitle
+\tableofcontents
+\newpage
+
+\input{chapters/introduction}
+\input{chapters/philosophy}
+\input{chapters/packages}
+\input{chapters/compilable-framework}
+\input{chapters/memory}
+\input{chapters/vm}
+\input{chapters/spaces}
+\input{chapters/plans}
+\input{chapters/collectors}
+\input{chapters/barriers}
+\input{chapters/mutator}
+\input{chapters/concurrent}
+\input{chapters/weak}
+\input{chapters/virtual-memory}
+\input{chapters/snapshots}
+\input{chapters/bootstrap}
+\input{chapters/mezzano}
+\input{chapters/testing}
+\input{chapters/related}
+\input{chapters/glossary}
+
+\bibliographystyle{alpha}
+\bibliography{clamsara}
+
+\end{document}

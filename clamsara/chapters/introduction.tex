@@ -1,0 +1,75 @@
+\chapter{Introduction}
+\label{chap:intro}
+
+The Memory Management Toolkit (MMTk)~\cite{mmtk} demonstrated that garbage collection
+algorithms can be decomposed into orthogonal, composable components: spaces,
+allocators, barriers, plans, and mutator contexts. Originally implemented for
+Jikes RVM and later ported to OpenJDK and Rust, MMTk provides a framework for
+mixing and matching collection strategies without rewriting boilerplate.
+
+Common Lisp presents unique opportunities and challenges for an MMTk-style
+framework. Self-hosting means a CL implementation may be its own host: the GC
+cannot allocate host \code{cons} cells, vectors, or hash tables while it is
+collecting. Image-based delivery means the object model and type system are
+part of the delivered image; the GC must be bootstrapped alongside the
+language itself~\cite{Kiczales:1991:AMP:574212}. Metacircular runtimes such
+as Mezzano~\cite{mezzano} and SICL~\cite{sicl} are written in the language
+they implement, and their GC must run inside the runtime it manages, creating
+tight constraints on what abstractions are available during collection.
+
+\clamsara{} addresses these challenges by treating the CLOS Metaobject Protocol
+(MOP) as a \emph{definition-time} abstraction. Metaclasses enforce structural
+invariants at class-finalization time. Custom method combinations express GC
+phase protocols. At boot time, the framework \emph{compiles} each plan component
+into plain Lisp functions, producing flat \code{lambda} expressions with direct
+function calls, no CLOS dispatch remaining in the hot path.
+
+\section{Motivation: Squeak and the Live-Image Development Model}
+
+Squeak~\cite{squeak} showed that a Smalltalk VM written entirely in
+Smalltalk enables rapid experimentation with VM internals, including the
+garbage collector. The GC runs in the same image as the application, so a
+developer can modify the collector, simulate its behavior, and validate
+correctness without leaving the development environment.
+
+\clamsara{} extends this model to Common Lisp. A developer composes a plan
+from existing spaces, barriers, and allocators, simulates it against
+synthetic heap snapshots, and iterates using a built-in sanity checker.
+At boot time the plan compiles into supervisor-safe code. The target may
+be Mezzano, SICL, a Smalltalk interpreter, or any runtime implementing
+the VM binding protocol.
+
+\section{Scope}
+
+{\sloppy
+\clamsara{} includes a metaclass hierarchy for GC components; nine collection
+plans from NoGC through StickyMS; support for both copying and sticky
+generational collection; a VM feature mixin system; a compilable framework
+architecture that generates plain functions at boot time via a
+\code{compile-to-functions} protocol~\cite{shinmera-shaders}; a portable memory
+and atomic abstraction layer; a simulator backend for testing; scaffolding for
+concurrent collection; an event protocol for snapshot integration; weak
+reference and finalization support; and software read- and write-barrier
+support alongside hardware barrier support.\par}
+
+It does not include runtime concurrent GC, snapshot persistence (a separate
+library, \package{clamsara.snapshot}), compiler integration (GC maps, safepoint
+emission), or a thread-local collector.
+
+\section{Heap Sizing Model}
+
+The heap is \emph{semi-fixed}: its size is determined when the image is loaded
+and does not change during the lifetime of a running session. The available
+heap size depends on the runtime environment and is established at startup. If
+the runtime environment changes between sessions (for example, the system is
+deployed to a machine with a different memory capacity), the heap is
+reconfigured on the next startup.
+
+\begin{itemize}
+  \item Metadata (side metadata, page tables, card tables, forwarding tables)
+    is allocated once during initialization and never resized.
+  \item There is no dynamic heap growth. The GC must work within the fixed heap
+    or signal a heap-exhausted condition.
+  \item Immortal metadata structures (work queues, free-list bookkeeping) are
+    sized to the heap at initialization.
+\end{itemize}

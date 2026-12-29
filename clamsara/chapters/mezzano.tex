@@ -1,0 +1,126 @@
+\chapter{Mezzano Integration}
+\label{chap:mezzano}
+
+\section{Mezzano Platform Constraints}
+
+These constraints are imposed by the Mezzano kernel and apply to \emph{any} GC
+running in supervisor mode, regardless of the collection algorithm:
+
+\begin{enumerate}
+  \item No CLOS in supervisor threads (including GC). The MOP is unavailable
+    during collection.
+  \item No host-heap allocations during GC. The collector must not allocate
+    \code{cons} cells, vectors, or hash tables from the Lisp heap while
+    collecting. Fixed-size pre-allocated structures are required.
+  \item Atomics available: fixnum CAS and 16-byte (128-bit) CAS, both via
+    \code{\%sys.int} primitives.
+  \item Raw memory access available via \code{\%sys.int} primitives.
+  \item Virtual memory operations available: \code{mprotect}, page fault
+    handling, and hardware dirty-bit tracking via
+    \code{+block-map-track-dirty+}.
+  \item Semi-fixed heap size: the heap region is allocated at boot and cannot
+    grow or shrink during a session.
+\end{enumerate}
+
+Items~3--5 are \emph{capabilities} that the VM binding may expose through
+feature mixins. A plan that does not need hardware dirty tracking, CAS, or
+virtual memory operations can compile without them.
+
+\section{Mezzano VM Binding}
+
+The Mezzano VM binding declares the platform's VM-level capabilities.
+Object-model and address-representation choices (such as headerless cons cells
+or tagged pointers) are not VM features; they are properties of the object
+model and address system configured separately.
+
+\begin{lstlisting}
+(defclass mezzano-vm (vm-binding ring0-mixin
+                      has-cas-mixin has-cas128-mixin)
+  ((raw-heap-base :initarg :raw-heap-base
+    :reader mezzano-raw-heap-base))
+  (:metaclass vm-metaclass
+   :vm-features (:cas :cas128 :virtual-memory :ring0)))
+\end{lstlisting}
+
+\subsection{Memory Access}
+
+The Mezzano binding accesses raw physical memory:
+
+\begin{lstlisting}
+(defmethod clamsara.memory:ref-u64 ((vm mezzano-vm) address)
+  (mezzano.internals::memref-unsigned-byte-64
+    (+ (mezzano-raw-heap-base vm) (* address 8))))
+\end{lstlisting}
+
+\subsection{Atomic Operations}
+
+\begin{lstlisting}
+(defmethod clamsara.atomic:cas ((vm mezzano-vm) place expected new)
+  (mezzano.internals::cas place expected new))
+
+(defmethod clamsara.atomic:cas128 ((vm mezzano-vm) place
+                                   expected-low expected-high
+                                   new-low new-high)
+  (mezzano.internals::cas-128 place
+    expected-low expected-high new-low new-high))
+\end{lstlisting}
+
+\subsection{Virtual Memory}
+
+\begin{lstlisting}
+(defmethod vm-mprotect ((vm mezzano-vm) page-index count protection)
+  (let ((addr (+ (mezzano-raw-heap-base vm)
+                 (* page-index (vm-page-size-words vm) 8))))
+    (mezzano.internals::mprotect addr
+      (* count (vm-page-size-words vm) 8)
+      (ecase protection
+        (:none 0) (:read 1) (:read-write 3) (:read-execute 5)))))
+\end{lstlisting}
+
+\section{Barrier for Mezzano}
+
+When \code{virtual-memory-mixin} is active, the VM binding exposes hardware
+dirty-bit tracking. Plans compiled against this VM binding may use the
+hardware write barrier (no-op in the mutator fast path, dirty pages tracked by
+the MMU). At compile time, \code{compile-barrier-note-write} detects
+\code{:virtual-memory} in the VM features and emits a no-op. The card table is
+still allocated for use by the simulator but is unused during Mezzano
+execution.
+
+Plans that prefer a software card-table barrier (for example, for
+portability or because the plan uses a barrier type unsupported by hardware
+dirty tracking) may disable \code{virtual-memory-mixin} in their VM binding
+subclass. The boot compiler then emits the software card-marking path.
+
+\section{Root Scanning}
+
+The Mezzano root scanner includes all globally-reachable Lisp objects:
+
+\begin{lstlisting}
+(defmethod vm-scan-roots ((vm mezzano-vm) plan visitor-fn)
+  ;; Core Lisp roots
+  (funcall visitor-fn (object-address nil))
+  (funcall visitor-fn
+           (object-address (mezzano.internals::%unbound-value)))
+  ;; Thread stacks and registers
+  (loop for thread = mezzano.supervisor::*all-threads*
+          then (mezzano.supervisor::thread-global-next thread)
+        while thread
+        do (mezzano.internals::scan-thread-stack
+             thread visitor-fn)))
+\end{lstlisting}
+
+\section{Supervisor Entry Points}
+
+GC is invoked from Mezzano's supervisor thread through pre-compiled entry
+points. These are plain functions (no generic dispatch) generated during the
+boot phase:
+
+\begin{lstlisting}
+(defun gc-entry-point ()
+  "Supervisor-safe GC entry. No CLOS dispatch."
+  (let ((plan *active-plan*))
+    (funcall (gethash 'plan-collect
+                      (plan-function-table plan)))))
+\end{lstlisting}
+

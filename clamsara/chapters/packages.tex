@@ -1,0 +1,96 @@
+\chapter{Package Structure}
+\label{chap:packages}
+
+All packages use the \code{clamsara.\textit{subsystem}} naming convention.
+
+\begin{table}[ht]
+  \centering
+  \begin{tabular}{@{}ll@{}}
+    \toprule
+    Package & Purpose \\
+    \midrule
+    \package{clamsara} & Public API, re-exports from subsystems \\
+    \package{clamsara.mop} & Metaclasses, \code{defvm-feature}, method combinations \\
+    \package{clamsara.compilable} & \code{compile-to-functions} protocol and boot harness \\
+    \package{clamsara.memory} & Portable memory access (\code{ref-u64}, \code{set-u64}) \\
+    \package{clamsara.atomic} & Portable atomic operations (\code{cas}, \code{cas128}, \code{atomic-incf}) \\
+    \package{clamsara.types} & Address representation, constants \\
+    \package{clamsara.object-model} & Header encoding, slot access, object model protocol \\
+    \package{clamsara.metadata} & Side metadata (mark, log, pin, forwarding, age, generation) \\
+    \package{clamsara.vm} & VM binding base class and generic protocol \\
+    \package{clamsara.space} & Space classes, traits, and space constraints \\
+    \package{clamsara.allocator} & Allocator classes (bump, free-list, immix, LOS) \\
+    \package{clamsara.page-resource} & Page resource classes \\
+    \package{clamsara.plan} & Plan classes, phase protocol, constraints, registration \\
+    \package{clamsara.barrier} & Barrier classes (none, card, SATB) \\
+    \package{clamsara.mutator} & Mutator context, TLAB \\
+    \package{clamsara.tracer} & Work queue, transitive closure \\
+    \package{clamsara.scheduler} & Work-packet scheduler \\
+    \package{clamsara.roots} & Root set management \\
+    \package{clamsara.reference} & Weak reference mixin \\
+    \package{clamsara.finalization} & Finalization mixin \\
+    \package{clamsara.copy-config} & Per-plan copy semantics dispatch \\
+    \package{clamsara.options} & Typed, validated GC configuration \\
+    \package{clamsara.stats} & Phase timers, per-space counters \\
+    \package{clamsara.conditions} & Heap-exhausted and other conditions \\
+    \package{clamsara.sanity} & Post-GC heap validation checker \\
+    \midrule
+    \package{clamsara.vm.simulator} & Simulator VM backend (test only) \\
+    \package{clamsara.vm.mezzano} & Mezzano VM backend \\
+    \package{clamsara.plan.nogc} & NoGC plan \\
+    \package{clamsara.plan.semispace} & SemiSpace plan \\
+    \package{clamsara.plan.marksweep} & MarkSweep plan \\
+    \package{clamsara.plan.immix} & Immix plan \\
+    \package{clamsara.plan.gencopy} & GenCopy plan \\
+    \package{clamsara.plan.genms} & GenMS plan \\
+    \package{clamsara.plan.genimmix} & GenImmix plan \\
+    \package{clamsara.plan.stickyimmix} & StickyImmix plan \\
+    \package{clamsara.plan.stickyms} & StickyMS plan \\
+    \bottomrule
+  \end{tabular}
+  \caption{Package structure.}
+  \label{tab:packages}
+\end{table}
+
+\section{Dependencies}
+
+The framework depends on:
+
+\begin{itemize}
+  \item \package{alexandria}: general utilities
+  \item \package{closer-mop}: portable MOP access
+  \item \package{method-combination-utilities}: method combination helpers
+\end{itemize}
+
+The simulator backend additionally depends on:
+
+\begin{itemize}
+  \item \package{fiveam}: test framework
+\end{itemize}
+
+VM-specific backends (\package{clamsara.vm.mezzano},
+\package{clamsara.vm.sicl}, etc.) depend only on their target runtime's
+primitives and on \package{clamsara.vm}. They do not depend on any plan or space
+subsystem.
+
+\section{Layering}
+
+The dependency graph is strictly acyclic:
+
+\begin{enumerate}
+  \item \package{clamsara.types}, \package{clamsara.memory},
+    \package{clamsara.atomic}: no dependencies beyond host CL.
+  \item \package{clamsara.mop}: depends on layer~1.
+  \item \package{clamsara.vm}, \package{clamsara.object-model},
+    \package{clamsara.metadata}: depend on layers~1--2.
+  \item \package{clamsara.space}, \package{clamsara.allocator},
+    \package{clamsara.page-resource}: depend on layers~1--3.
+  \item \package{clamsara.plan}, \package{clamsara.barrier},
+    \package{clamsara.mutator}, \package{clamsara.tracer}: depend on
+    layers~1--4.
+  \item \package{clamsara.compilable}: depends on layers~1--5.
+  \item Concrete plans and VM backends: depend on layers~1--6.
+\end{enumerate}
+
+No concrete plan or VM backend depends on another. Plans are leaf nodes in the
+dependency graph.

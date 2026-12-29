@@ -1,0 +1,185 @@
+\chapter{VM Binding Protocol}
+\label{chap:vm}
+
+The VM binding is the sole interface between the GC framework and the target
+runtime. All object access, address math, metadata queries, root scanning,
+thread control, and resource acquisition go through this protocol. Plans never
+access the heap directly.
+
+\section{Instance-Local State}
+
+\textbf{There are no global special variables for heap state.} All state lives
+in the \code{vm-binding} instance:
+
+\begin{lstlisting}
+(defclass vm-binding ()
+  ((heap-base :initarg :heap-base :reader vm-heap-base)
+   (heap-size :initarg :heap-size :reader vm-heap-size)
+   (metadata-region :reader vm-metadata-region)
+   (page-table :reader vm-page-table)
+   (card-table :initarg :card-table :accessor vm-card-table)
+   (object-start-table :reader vm-object-start-table
+    :documentation "Per-card object-start offsets.")
+   (mutators :initarg :mutators :reader vm-mutators))
+  (:metaclass vm-metaclass))
+\end{lstlisting}
+
+The \code{forwarding-table} slot from earlier designs is absent. Forwarding is
+handled per the \code{metadata-spec} for the forwarding metadata kind
+(\Cref{sec:side-metadata}). For stop-the-world collectors, forwarding lives
+in-object; for concurrent collectors, a forwarding table can be allocated by
+the VM binding.
+
+\section{The Active Context}
+
+Two macros establish the dynamic context for GC operations:
+
+\begin{lstlisting}
+(defmacro with-active-vm ((vm) &body body)
+  `(let ((*active-vm* ,vm))
+     ,@body))
+
+(defmacro with-active-plan ((plan) &body body)
+  `(let ((*active-plan* ,plan))
+     ,@body))
+
+(defmacro with-active-gc ((vm plan) &body body)
+  `(with-active-vm (,vm)
+     (with-active-plan (,plan)
+       ,@body)))
+\end{lstlisting}
+
+\code{*active-vm*} and \code{*active-plan*} are thread-local special variables.
+Code that needs card size or VM features reads them from the active context.
+The \code{vm-binding} instance and \code{plan} instance are the canonical
+owners of heap state and configuration respectively.
+
+\section{Object Model Protocol}
+
+\begin{lstlisting}
+(defgeneric vm-object-header (vm obj-address))
+(defgeneric (setf vm-object-header) (new-val vm obj-address))
+(defgeneric vm-object-reference (vm obj-address slot-index))
+(defgeneric (setf vm-object-reference) (new-val vm obj-address slot-index))
+(defgeneric vm-object-reference-count (vm obj-address))
+(defgeneric vm-object-total-words (vm obj-address))
+(defgeneric vm-object-type-tag (vm obj-address))
+(defgeneric vm-object-start-p (vm obj-address))
+(defgeneric vm-object-copy (vm src-address dst-address))
+(defgeneric vm-compute-header (vm size type-tag &rest flags))
+\end{lstlisting}
+
+\section{Metadata Protocol}
+
+\begin{lstlisting}
+(defgeneric vm-object-is-marked-p (vm obj-address))
+(defgeneric (setf vm-object-is-marked-p) (new-val vm obj-address))
+(defgeneric vm-object-is-forwarded-p (vm obj-address))
+(defgeneric vm-object-forwarding-pointer (vm obj-address))
+(defgeneric (setf vm-object-forwarding-pointer) (new-addr vm obj-address))
+(defgeneric vm-object-is-pinned-p (vm obj-address))
+(defgeneric vm-object-is-logged-p (vm obj-address))
+(defgeneric (setf vm-object-is-logged-p) (new-val vm obj-address))
+(defgeneric vm-object-generation (vm obj-address)
+  (:documentation "Return the generation number (0 = nursery) for OBJ-ADDRESS.
+   For mixed-age spaces, this reads side metadata.
+   For single-generation spaces, this returns a constant."))
+(defgeneric (setf vm-object-generation) (generation vm obj-address)
+  (:documentation "Set the generation number. Used for in-place promotion."))
+(defgeneric vm-object-age (vm obj-address)
+  (:documentation "Return the survivor count (age within generation).
+   Used for promotion decisions."))
+(defgeneric (setf vm-object-age) (age vm obj-address))
+\end{lstlisting}
+
+\section{Address and Generation Protocol}
+
+\begin{lstlisting}
+(defgeneric vm-address-index (vm addr))
+(defgeneric vm-address-in-space-p (vm addr space))
+(defgeneric vm-address-generation (vm addr)
+  (:documentation "Return the generation of the object at ADDR, or NIL if
+   unknown. The default method delegates to VM-OBJECT-GENERATION.
+   VMs with tag bits in the address may override this for speed."))
+(defgeneric vm-address-young-p (vm addr)
+  (:documentation "True if ADDR points to a nursery object."))
+(defgeneric vm-address-old-p (vm addr)
+  (:documentation "True if ADDR points to a mature object."))
+(defgeneric vm-find-space-for-address (vm addr)
+  (:documentation "Return the space that contains ADDR, or NIL."))
+\end{lstlisting}
+
+\section{Scanning Protocol}
+
+Root scanning uses a \emph{visitor callback}. The VM calls the visitor function
+once for each root:
+
+\begin{lstlisting}
+(defgeneric vm-scan-roots (vm plan visitor-fn)
+  (:documentation "Scan all GC roots. Must include:
+   - NIL (the symbol nil)
+   - All thread stacks and registers
+   - All global symbol values
+   - Package registry
+   - Any other globally-reachable Lisp objects
+   VISITOR-FN is called as (funcall visitor-fn root-address)."))
+
+(defgeneric vm-scan-object-references (vm obj-address visitor-fn)
+  (:documentation "Call VISITOR-FN once for each reference slot in the
+   object at OBJ-ADDRESS."))
+
+(defgeneric vm-update-roots-forwarded (vm)
+  (:documentation "Update all root slots that contain forwarded addresses
+   to point to the forwarded destination."))
+\end{lstlisting}
+
+\section{Thread Control Protocol}
+
+The framework can stop and resume individual mutator threads, not just all
+mutators at once:
+
+\begin{lstlisting}
+(defgeneric vm-stop-mutator (vm mutator))
+(defgeneric vm-resume-mutator (vm mutator))
+(defgeneric vm-stop-mutators (vm))
+(defgeneric vm-resume-mutators (vm))
+(defgeneric vm-block-for-gc (vm mutator))
+\end{lstlisting}
+
+\code{vm-stop-mutator} and \code{vm-resume-mutator} operate on a single
+mutator context, supporting incremental and concurrent collection where only specific threads need to be paused.
+
+\section{Collection Lifecycle and Clearing Protocol}
+
+\begin{lstlisting}
+(defgeneric vm-post-gc-cleanup (vm))
+(defgeneric vm-clear-all-forwarding (vm))
+(defgeneric vm-clear-all-mark-bits (vm))
+(defgeneric vm-clear-all-log-bits (vm))
+\end{lstlisting}
+
+\section{Heap Statistics Protocol}
+
+\begin{lstlisting}
+(defgeneric vm-heap-usage (vm)
+  (:documentation
+   "Return a plist of heap statistics:
+    :total-words, :used-words, :free-words, :live-objects,
+    :fragmentation (0.0--1.0, estimated)."))
+
+(defgeneric vm-space-usage (vm space)
+  (:documentation
+   "Return a plist of per-space statistics:
+    :space-name, :total-words, :used-words, :live-objects,
+    :alloc-pages, :collection-count."))
+
+(defgeneric vm-gc-stats (vm)
+  (:documentation
+   "Return a plist of GC-level statistics:
+    :gc-count, :gc-pause-time-us,
+    :minor-gc-count, :major-gc-count,
+    :last-gc-duration-us, :last-gc-freed-words,
+    :last-gc-promoted-words."))
+
+(defgeneric vm-valid-reference-p (vm addr))
+\end{lstlisting}

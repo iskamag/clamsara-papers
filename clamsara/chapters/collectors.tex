@@ -1,0 +1,141 @@
+\chapter{The Collectors}
+\label{chap:collectors}
+
+This chapter describes the base collection algorithms and how they combine into
+generational plans. All plans are compilable and available on the simulator;
+target support depends on the VM binding.
+
+\section{Base Algorithms}
+
+\subsection{NoGC}
+
+Allocates from a monotone space, never collects. \code{plan-collect} signals
+\code{heap-exhausted}. One \code{nogc-space} with a monotone bump allocator.
+No barrier.
+
+\begin{lstlisting}
+(defclass nogc-plan ()
+  ()
+  (:metaclass plan-metaclass)
+  (:plan-type :nogc))
+
+(defmethod plan-collect gc-phase ((plan nogc-plan))
+  (error 'heap-exhausted :plan plan))
+\end{lstlisting}
+
+\subsection{SemiSpace}
+\label{sec:semispace-coll}
+
+A Cheney-style copying collector~\cite{Cheney:1970:NML}. Two semispaces
+(\code{:copyspace0}, \code{:copyspace1}), each with a bump allocator and
+\code{copying-space-trait}, linked as mutual partners. No barrier.
+
+Collection: prepare to-space, trace roots evacuating from-space objects,
+Cheney-scan to-space from start to end, update forwarded roots, swap from/to
+roles, clear forwarding. Roots in non-from spaces (immortal) are enqueued for
+transitive scanning without copying.
+
+\subsection{MarkSweep}
+
+Non-moving mark-and-sweep~\cite{Wilson:1992:UGC:645648.664824}. One
+\code{:ms-heap} with a free-list allocator and
+\code{mark-sweep-space-trait}. No barrier.
+
+Collection: trace from roots, set mark bits for reachable objects. Sweep
+all pages: for each object start, check the mark bit; unmarked ranges are
+coalesced onto the free list. Clear all mark bits.
+
+\subsection{Immix}
+\label{sec:immix-base}
+
+Mark-region collector with block and line
+granularity~\cite{Blackburn:2008:IMMIX}. One \code{:immix-heap} with an immix
+allocator and \code{immix-space-trait}. No barrier. Blocks are 32~KiB
+(configurable), lines are 128~bytes.
+
+Collection: toggle line mark state, trace from roots marking occupied lines,
+sweep block descriptors. A block is recyclable if no line has the current mark
+state. Dead blocks join the recycled list. With \code{trace-kind = :defrag},
+surviving objects are opportunistically copied to consolidate live lines.
+Clear mark bits in side metadata.
+
+\section{Generational Plans}
+
+Generational plans combine a base mature-space algorithm with a nursery.
+Two nursery strategies exist: \emph{copying} (the nursery is a dedicated
+semispace that evacuates survivors to the mature space) and \emph{sticky}
+(nursery and mature objects coexist in one space, differentiated by the log
+bit). Copying and sticky collection sequences are described in
+\Cref{sec:copying-gen} and \Cref{sec:sticky-plans} respectively.
+
+\begin{table}[ht]
+  \centering
+  \begin{tabular}{@{}llllll@{}}
+    \toprule
+    Plan & Nursery & Mature Space & Spaces & Moves & Barrier \\
+    \midrule
+    GenCopy & copying semispace & copying semispace & 4 & yes & object \\
+    GenMS   & copying semispace & mark-sweep & 3     & nursery only & object \\
+    GenImmix & copying semispace & immix & 3        & nursery + defrag & object \\
+    StickyImmix & sticky (shared) & immix (shared) & 1  & defrag & object \\
+    StickyMS   & sticky (shared) & mark-sweep (shared) & 1 & no & object \\
+    \bottomrule
+  \end{tabular}
+  \caption{Generational plans. All use an object (card-table) barrier. GenCopy
+  has 2 nursery + 2 mature copying spaces. GenMS and GenImmix have 2 nursery
+  copying spaces + 1 mature space. Sticky plans have 1 mixed-age space.}
+  \label{tab:gen-plans}
+\end{table}
+
+\subsection{GenCopy}
+
+Nursery evacuates to a copying mature space. Major GC is full SemiSpace
+applied to both nursery and mature pairs simultaneously.
+
+\subsection{GenMS}
+
+Nursery evacuates to a mark-sweep mature space. Promoted objects are allocated
+into \code{:ms-mature}. Major GC sweeps the mature space and evacuates the
+nursery.
+
+\subsection{GenImmix}
+
+Nursery evacuates to an Immix mature space~\cite{mmtk}. Promoted objects are
+allocated via the Immix allocator's line-allocation path. Major GC applies
+full Immix collection to the mature space and evacuates the nursery.
+
+\subsection{StickyImmix}
+\label{sec:stickyimmix-coll}
+
+Nursery and mature objects share one Immix space~\cite{mmtk}.
+\code{mixed-age = t}. Minor GC clears the log bit on surviving young objects
+(promotion in place). Major GC is full Immix: mark, sweep, optional defrag.
+
+\subsection{StickyMS}
+
+Nursery and mature objects share one mark-sweep space. \code{mixed-age = t}.
+Minor GC clears the log bit on surviving young objects; dead young objects are
+swept back to the free list. Major GC is full mark-sweep.
+
+\section{Summary Table}
+
+\begin{table}[ht]
+  \centering
+  \begin{tabular}{@{}lllll@{}}
+    \toprule
+    Plan & Generational & Nursery & Mature & Barrier \\
+    \midrule
+    NoGC & no & --- & --- & none \\
+    SemiSpace & no & --- & --- & none \\
+    MarkSweep & no & --- & --- & none \\
+    Immix & no & --- & --- & none \\
+    GenCopy & yes & copying & copying & object \\
+    GenMS & yes & copying & mark-sweep & object \\
+    GenImmix & yes & copying & immix & object \\
+    StickyImmix & yes & sticky & immix (shared) & object \\
+    StickyMS & yes & sticky & mark-sweep (shared) & object \\
+    \bottomrule
+  \end{tabular}
+  \caption{All nine collectors.}
+  \label{tab:collectors}
+\end{table}

@@ -1,0 +1,325 @@
+\chapter{Spaces, Allocators, and Page Resources}
+\label{chap:spaces}
+
+\section{Space Classes}
+
+A space is a contiguous (or discontiguous) region of the heap with a specific
+allocation policy and collection behavior. Spaces are classes using
+\code{space-metaclass}. \textbf{Each space has its own allocator}, and
+different spaces in the same plan may use different allocator types.
+
+\subsection{Space Base Class}
+
+\begin{lstlisting}
+(defclass space ()
+  ((name :initarg :name :reader space-name :type keyword)
+   (kind :initarg :kind :reader space-kind :type keyword)
+   (start-page :initarg :start-page :reader space-start-page)
+   (page-count :initarg :page-count :reader space-page-count)
+   (allocator :initarg :allocator :accessor space-allocator)
+   (page-resource :initarg :page-resource :reader space-page-resource)
+   (constraints :initarg :constraints :reader space-constraints
+    :documentation "A space-constraints instance."))
+  (:metaclass space-metaclass))
+\end{lstlisting}
+
+\subsection{Space Constraints}
+\label{sec:space-constraints}
+
+Space constraints describe properties of the physical memory region,
+independent of the plan's collection strategy:
+
+\begin{lstlisting}
+(defclass space-constraints ()
+  ((moves-objects :initarg :moves-objects :reader space-moves-objects-p
+    :initform nil
+    :documentation "T if objects in this space may be physically
+     relocated during collection.")
+   (accepts-copies :initarg :accepts-copies :reader space-accepts-copies-p
+    :initform nil
+    :documentation "T if the space can receive objects copied from
+     another space (e.g., a mature space receiving promoted nursery
+     objects).")
+   (mixed-age :initarg :mixed-age :reader space-mixed-age-p
+    :initform nil
+    :documentation "T if the space can hold objects of multiple
+     generations simultaneously. Required for sticky generational
+     plans. When T, per-object generation metadata must be available.")
+   (immortal :initarg :immortal :reader space-immortal-p
+    :initform nil
+    :documentation "T if objects in this space are never collected.")))
+\end{lstlisting}
+
+\subsection{Space Types}
+
+\begin{table}[ht]
+  \centering
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{@{}llllll@{}}
+    \toprule
+    Space Class & Traits & Allocator & Moves & Mixed-Age & Copies-In \\
+    \midrule
+    \code{semispace} & \code{copying-space-trait}, \code{collectable-space} & bump & yes & no & yes \\
+    \code{marksweep-space} & \code{mark-sweep-space-trait}, \code{collectable-space} & free-list & no & yes & yes \\
+    \code{immix-space} & \code{immix-space-trait}, \code{collectable-space} & immix & defrag & yes & yes \\
+    \code{large-object-space} & \code{large-object-space-trait}, \code{collectable-space} & LOS & no & yes & no \\
+    \code{immortal-space} & \code{immortal-space} (non-collectable) & bump (monotone) & no & no & no \\
+    \code{cons-space} & \code{cons-space-trait}, \code{collectable-space} & bump & yes & no & yes \\
+    \code{nogc-space} & (no traits) & bump (monotone) & no & no & no \\
+    \bottomrule
+  \end{tabular}}
+  \caption{Space types and their properties.}
+  \label{tab:space-types}
+\end{table}
+
+A mark-sweep space has \code{mixed-age = t} because sticky generational plans
+use the mark bit to distinguish young from mature; an immix space likewise in
+StickyImmix. Spaces with \code{moves-objects = t} cannot have
+\code{mixed-age = t} in the current design, since copying implies a
+single-age evacuation model.
+
+\subsection{Space Protocol}
+
+\begin{lstlisting}
+(defgeneric space-contains-p (space address))
+(defgeneric space-trace-object (space vm ref tracer
+                                &key cycle-kind trace-kind)
+  (:documentation "Trace REF within SPACE.
+   CYCLE-KIND is :minor, :major, or :full.
+   TRACE-KIND is :fast (no move), :defrag (allow move),
+   or :pin (guarantee no move).
+   Returns the (possibly forwarded) object address."))
+(defgeneric space-prepare (space vm &key cycle-kind))
+(defgeneric space-release (space vm &key cycle-kind))
+(defgeneric space-sweep (space vm))
+(defgeneric space-allocate-pages (space count &key kind))
+\end{lstlisting}
+
+\subsection{Space Traits (Mixin Classes)}
+
+Traits are CLOS mixin classes that provide default implementations of the
+space protocol. Multiple traits compose to form concrete space classes:
+
+\begin{lstlisting}
+(defclass collectable-space ()
+  ()
+  (:documentation "Base trait: the space participates in collection.
+   All spaces except immortal-space inherit this."))
+
+(defclass copying-space-trait (collectable-space)
+  ((partner-space :initarg :partner-space :accessor space-partner-space
+    :documentation "Linked partner space for from/to swapping."))
+  (:documentation "Semispace copying: evacuate live objects to partner."))
+
+(defclass mark-sweep-space-trait (collectable-space)
+  ()
+  (:documentation "Mark-and-sweep: mark live, sweep dead to free-list."))
+
+(defclass immix-space-trait (collectable-space)
+  ()
+  (:documentation "Immix mark-region: block and line granularity."))
+
+(defclass large-object-space-trait (collectable-space)
+  ()
+  (:documentation "Treadmill allocation for large objects."))
+\end{lstlisting}
+
+\subsection{Space Metaclass Validation}
+
+\code{space-metaclass} enforces invariants at \code{finalize-inheritance}:
+
+\begin{enumerate}
+  \item If the class inherits \code{copying-space-trait}, it must provide a
+    \code{partner-space} link before first collection.
+  \item If \code{immix-space-trait}, the space must use an
+    \code{immix-allocator}.
+  \item If \code{mark-sweep-space-trait}, the space must use a
+    \code{free-list-allocator}.
+  \item If \code{moves-objects = t}, then \code{mixed-age = nil}.
+  \item If \code{mixed-age = t}, the VM binding must support
+    \code{vm-object-generation}.
+\end{enumerate}
+
+\section{Allocator Classes}
+\label{sec:allocators}
+
+All allocator metadata lives in pre-allocated \code{simple-vector}s. No host
+\code{cons} cells or hash tables are used.
+
+\subsection{Bump Allocator}
+
+\begin{lstlisting}
+(defclass bump-allocator ()
+  ((cursor :accessor allocator-cursor :type fixnum)
+   (limit :accessor allocator-limit :type fixnum)
+   (space :initarg :space :reader allocator-space)
+   (vm :initarg :vm :reader allocator-vm)
+   (page-resource :initarg :page-resource
+    :reader allocator-page-resource))
+  (:metaclass allocator-metaclass))
+\end{lstlisting}
+
+\paragraph{Fast path.} Inline check \code{cursor + size <= limit}. If
+true, return cursor and advance. If false, slow path (refill TLAB or trigger
+GC).
+
+\paragraph{Atomic acquisition.} For shared allocators on VMs with
+\code{has-cas-mixin}, use CAS on cursor during TLAB refill. The TLAB itself
+is thread-local.
+
+\subsection{Free-List Allocator}
+
+\begin{lstlisting}
+(defclass free-list-allocator ()
+  ((bins :accessor allocator-bins :type simple-vector
+    :documentation "64 bins, power-of-2 size classes.")
+   (chunks-array :accessor allocator-chunks-array
+    :documentation "Pre-allocated immortal simple-vector of chunk
+     descriptors. Each descriptor is a pair (start . size) stored
+     as two adjacent fixnums.")
+   (chunks-count :accessor allocator-chunks-count :type fixnum)
+   (page-resource :initarg :page-resource
+    :reader allocator-page-resource))
+  (:metaclass allocator-metaclass))
+\end{lstlisting}
+
+The allocator does \emph{not} write into the object payload. Free chunk
+metadata is stored in the immortal \code{chunks-array}, separate from
+the object's first word.
+
+\paragraph{Allocation.} Find best-fit bin (power-of-2 class). Linear scan of
+chunks in the bin. Split if excess $\geq$ 4 words.
+
+\paragraph{Free.} Insert chunk. Coalesce with preceding and following chunks
+if adjacent. Coalescing uses binary search on the sorted chunks array.
+
+\subsection{Immix Allocator}
+\label{sec:immix-allocator}
+
+\begin{lstlisting}
+(defclass immix-allocator ()
+  ((space :initarg :space :reader allocator-space)
+   (page-resource :initarg :page-resource
+    :reader allocator-page-resource)
+   (blocks :accessor immix-blocks
+    :documentation "Dense simple-vector of block descriptors,
+     indexed by page number.")
+   (recycled-blocks :accessor immix-recycled-blocks)
+   (current-block :accessor immix-current-block)
+   (line-mark-state :accessor immix-line-mark-state :type bit))
+  (:metaclass allocator-metaclass))
+\end{lstlisting}
+
+\subsubsection{Block and Line Granularity}
+
+An Immix block is 32~KiB (default, plan-configurable). A line is 128~bytes
+(default). The block descriptor stores:
+
+\begin{itemize}
+  \item Line marks: one byte per line (256~lines for a 32~KiB block), stored
+    in the block descriptor array. Each line mark is an 8-bit state counter
+    that toggles between 1 and 2 each cycle.
+  \item Recycled flag: boolean.
+  \item Live-lines count: lines with the current mark state.
+  \item Hole count and total hole size: for defragmentation decisions.
+\end{itemize}
+
+\paragraph{Allocation.} Find a free line in the current block by scanning the
+line mark table. If no free line, try a recycled block. If none, acquire a
+new page and initialize its block descriptor.
+
+\paragraph{Collection (mark phase).} Trace from roots. For each reachable
+object, mark the lines it occupies. During sweep:
+\begin{enumerate}
+  \item Toggle the line mark state for the next cycle.
+  \item For each block, count lines with the \emph{current} (pre-toggle) mark
+    state. If zero, the whole block is dead and recycled.
+  \item Blocks with partial liveness keep their surviving lines; dead lines are
+    available for allocation.
+\end{enumerate}
+
+\paragraph{Defragmentation (opportunistic).} When requested (\code{trace-kind =
+:defrag}), surviving objects in partially-live blocks may be copied to
+consolidate live lines. Defrag is triggered by the plan.
+
+\subsection{Large-Object Allocator}
+
+\begin{lstlisting}
+(defclass large-object-allocator ()
+  ((entries :accessor los-entries
+    :documentation "Pre-allocated immortal simple-vector of
+     (addr . size) pairs, sorted by address.")
+   (entries-count :accessor los-entries-count :type fixnum)
+   (page-resource :initarg :page-resource
+    :reader allocator-page-resource))
+  (:metaclass allocator-metaclass))
+\end{lstlisting}
+
+Uses a pre-allocated \code{simple-vector}. Lookup by binary search. Objects
+larger than the plan's \code{max-non-los-alloc-bytes} (typically 8~KiB) are
+allocated here.
+
+\subsection{Allocator Metaclass}
+
+\code{allocator-metaclass} validates:
+
+\begin{enumerate}
+  \item The class implements \code{alloc}.
+  \item If the class inherits \code{free-list-allocator}, it implements
+    \code{free} and \code{coalesce}.
+  \item If the class inherits \code{immix-allocator}, it implements
+    \code{mark-line} and\\
+    \code{block-is-recyclable-p}.
+\end{enumerate}
+
+\section{Page Resources}
+\label{sec:page-resources}
+
+Page resources manage page allocation from the heap. All use a dense bitmap
+for page state.
+
+\begin{lstlisting}
+(defclass page-resource ()
+  ((total-pages :initarg :total-pages :reader pr-total-pages)
+   (page-table :initarg :page-table :reader pr-page-table)
+   (bitmap :accessor pr-bitmap
+    :documentation "Bitmap simple-vector: bit=1 means allocated.")))
+
+(defclass monotone-pr (page-resource) ()
+  (:documentation "Bump-pointer page allocation. No release."))
+
+(defclass free-list-pr (page-resource) ()
+  (:documentation "Releasable page allocation with bitmap scanning."))
+
+(defclass block-pr (free-list-pr) ()
+  (:documentation "Block-level allocation for Immix."))
+\end{lstlisting}
+
+\paragraph{Finding contiguous free pages.} Uses bitmap scan over the dense page
+table. Complexity: $O(\text{total-pages} / \text{word-size})$.
+
+\paragraph{Page descriptor.} Stored in the dense page table:
+
+\begin{lstlisting}
+(defstruct (page-descriptor (:constructor %make-page-descriptor))
+  (space nil :type (or null symbol))
+  (generation 0 :type (unsigned-byte 4))
+  (kind :free :type keyword)
+  (used-words 0 :type fixnum))
+\end{lstlisting}
+
+\section{Immortal Space}
+
+The immortal space holds GC-internal bookkeeping structures that are never
+collected: work queues, free-list arrays, forwarding tables (if needed), block
+descriptors, card tables, and side metadata arrays.
+
+\begin{lstlisting}
+(defun compute-immortal-space (plan)
+  "Return the immortal space for the plan, or NIL if none."
+  (find-if (lambda (s) (typep s 'immortal-space))
+           (plan-spaces plan)))
+\end{lstlisting}
+
+Every plan has at least one immortal space. The immortal allocator is a
+monotone bump allocator that never releases memory.
