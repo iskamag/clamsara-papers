@@ -2,39 +2,40 @@
 \label{chap:intro}
 
 \clamsara{} is a composable garbage collection framework for Common Lisp.
-MMTk~\cite{mmtk} demonstrated that GC algorithms decompose into orthogonal
-components: spaces, allocators, barriers, plans, and mutator contexts.
-\clamsara{} adapts this design to Common Lisp, using the CLOS Metaobject
-Protocol for composition and boot-time compilation for deployment.
-
-Common Lisp presents unique constraints. Self-hosting means the GC operates
-without access to the Lisp heap allocator during collection. Image-based
-delivery means the GC must bootstrap alongside the language. Metacircular
-runtimes such as Mezzano~\cite{mezzano} and SICL~\cite{sicl} are written in
-the language they implement, and their GC must run inside the runtime it
-manages.
+A collector is composed from spaces, allocators, barriers, and plans. Each
+component is a CLOS class. Plans compose components into complete collection
+algorithms.
 
 \section{Motivation}
 
 Mezzano's current GC has two problems: it is slow with large heaps, and
-snapshotting dumps the entire heap. \clamsara{} addresses both by providing a
-framework for composable GC algorithms that can be simulated, tested, and
-deployed on the target runtime.
+snapshotting dumps the entire heap. \clamsara{} provides composable GC
+algorithms that can be simulated, tested, and deployed on the target runtime.
 
-The design follows the Squeak~\cite{squeak} model: a developer composes a plan
-from existing spaces, barriers, and allocators, simulates it against heap
-snapshots, iterates using a sanity checker, and deploys the compiled result.
+The design follows the Squeak~\cite{squeak} model: compose a plan from
+existing components, simulate it against heap snapshots, iterate using a
+sanity checker, deploy the result.
+
+\section{Influence}
+
+MMTk~\cite{mmtk} demonstrated that GC algorithms decompose into orthogonal
+components: spaces, allocators, barriers, plans, and mutator contexts.
+\clamsara{} adapts this design to Common Lisp and the CLOS Metaobject
+Protocol.
+
+Shinmera's shader composition technique~\cite{shinmera-shaders} demonstrates
+compiling class hierarchies into target code. \clamsara{} uses the same
+approach for boot-time compilation.
 
 \section{Scope}
 
 \clamsara{} includes: nine collection plans; a metaclass hierarchy for GC
-components; a VM binding protocol; a compiler interface for safepoints and
-barriers; a simulator backend; weak reference and finalization support;
-write-barrier support (software and hardware); a virtual memory protocol; a
-snapshot integration protocol; and a testing strategy.
+components; a VM binding protocol; a simulator backend; weak reference and
+finalization support; write-barrier support (software and hardware); a virtual
+memory protocol; a snapshot integration protocol; and a testing strategy.
 
-It does not include: runtime concurrent GC, snapshot persistence, or a
-thread-local collector.
+It does not include: runtime concurrent GC, snapshot persistence, compiler
+integration, or a thread-local collector.
 
 \section{Supported Collectors}
 
@@ -60,9 +61,9 @@ StickyMS    & Sticky MS            & No              & Card table \\
 
 The heap is semi-fixed: its size is determined at image load and does not
 change during a session. Metadata is allocated once during initialization.
-There is no dynamic heap growth.
 
 \section{Address Type}
 
-Addresses are \code{(unsigned-byte 64)}. On the simulator, an address is a
-word index into a flat array. On Mezzano, an address is a tagged pointer.
+Addresses are \code{(unsigned-byte 64)}. The VM defines the representation:
+a word index into a flat array, a tagged pointer, a raw memory address, or
+any other encoding.

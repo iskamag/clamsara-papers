@@ -1,54 +1,46 @@
 \chapter{Design Philosophy}
 \label{chap:philosophy}
 
-\section{MOP for Structure, Compilation for Dispatch}
+\section{Composability}
 
-Metaclasses enforce invariants at class-finalization time. Custom method
-combinations express GC phase protocols. At boot time, the framework compiles
-each plan component into plain Lisp functions via \code{compile-to-functions}.
-After boot, the collection hot path executes compiled direct calls.
+Plans are composed from spaces, allocators, barriers, and traits. Each
+component is a CLOS class with a metaclass that enforces structural
+invariants at class-finalization time.
 
-The compilation follows Shinmera's shader composition
-technique~\cite{shinmera-shaders}: each class in the hierarchy implements
-\code{compile-to-functions} returning \code{(\textit{name}\
-.\ \textit{lambda-form})} pairs. The plan aggregates these and passes them to
-\code{compile}.
+A generational copying plan is a copying nursery space, a copying mature
+space, an object barrier, and the generational trait. A sticky Immix plan is
+an Immix space, an object barrier, the sticky trait, and the sticky metrics.
+The framework provides composition; the plan provides the algorithm.
+
+\section{VM Abstraction}
+
+The framework never accesses the heap directly. All object access goes through
+the VM binding protocol. The VM decides how objects are represented, how
+metadata is stored, and how roots are scanned.
+
+This enables the same plan to run on the simulator (where the heap is a
+\code{simple-vector}), on Mezzano (where objects are tagged pointers), or on
+any other VM that implements the protocol.
 
 \section{GC Allocation}
 
 The GC receives an immortal allocator during collection. The immortal
 allocator is a bump-pointer region backed by the page resource. It acquires
-new pages when its current region is exhausted. If the page resource cannot
-provide pages, the GC signals \code{heap-exhausted}.
+new pages when its current region is exhausted.
 
-The GC has no reference to the Lisp heap allocator. The constraint is
-structural: the collector operates on the heap through the VM binding protocol
-for reads, and through the immortal allocator for its own bookkeeping. Work
-queues, free-list chunks, block descriptors, and other GC-internal structures
-are allocated there.
+The GC has no reference to the Lisp heap allocator. Work queues, free-list
+chunks, block descriptors, and other GC-internal structures are allocated from
+the immortal allocator.
 
-This follows the object-capability model: restrict what is available to the
-collector, rather than restricting what the collector may do with what it has.
-Other code in the system is unaffected by the collector's allocation
-constraints.
+\section{Compilation}
 
-\section{VM Feature-Driven Specialization}
+At boot time, \code{compile-to-functions} collects lambda forms from each
+component and compiles them into plain Lisp functions. After boot, the
+collection hot path executes compiled direct calls with no CLOS dispatch.
 
-VM capabilities (CAS, virtual memory control) are modeled as feature mixins.
-Plans and spaces dispatch on VM features at boot time to select specialized
-implementations. The \code{defvm-feature} macro generates both a mixin class
-and a method combination qualifier.
-
-\section{Phase-Aware Bootstrapping}
-
-SICL's bootstrap model~\cite{sicl} runs the same source code in multiple
-phases: host development, bridge (target class creation), and target
-execution. In each phase the MOP layer is present for plan composition, but
-the hot path is progressively replaced by generated code.
-
-This means the same plan definition works during development (with full CLOS
-dispatch) and in production (with compiled direct calls). The transition is
-transparent to the plan author.
+This follows Shinmera's shader composition
+technique~\cite{shinmera-shaders}: each class in the hierarchy contributes
+code fragments. The plan aggregates them and passes them to \code{compile}.
 
 \section{Plan Constraints vs.\ Space Constraints}
 
@@ -60,26 +52,11 @@ Space constraints describe properties of an individual memory region: whether
 it moves objects, whether it receives copies, whether it holds mixed
 generations.
 
-This separation follows MMTk's architecture~\cite{mmtk}. It enables plans to
-compose spaces with independently specified behaviors: a plan can use a
-copying nursery (moves-objects = t, mixed-age = nil) alongside a mark-sweep
-mature space (moves-objects = nil, mixed-age = t) without the framework
-requiring special handling for the combination.
+This separation follows MMTk's architecture~\cite{mmtk}.
 
-\section{Metaclass Infrastructure}
+\section{Feature Mixins}
 
-\clamsara{} defines six metaclasses:
-
-\begin{lstlisting}[caption={Metaclass hierarchy.}]
-(defclass clamsara-metaclass (standard-class) ())
-(defclass plan-metaclass (clamsara-metaclass) ())
-(defclass space-metaclass (clamsara-metaclass) ())
-(defclass allocator-metaclass (clamsara-metaclass) ())
-(defclass barrier-metaclass (clamsara-metaclass) ())
-(defclass vm-metaclass (clamsara-metaclass) ())
-\end{lstlisting}
-
-VM capabilities are modeled as feature mixins. Some features imply others:
+VM capabilities are modeled as feature mixins:
 
 \begin{lstlisting}[caption={VM feature mixins.}]
 (defclass vm-feature-mixin () ())
@@ -89,9 +66,5 @@ VM capabilities are modeled as feature mixins. Some features imply others:
 (defclass has-cas128-mixin (vm-feature-mixin) ())
 \end{lstlisting}
 
-\section{Address Space Ownership}
-
-The framework never accesses the heap directly. All object access goes through
-the VM binding protocol: \code{vm-object-header}, \code{vm-object-reference},
-\code{vm-scan-roots}, \code{vm-scan-object-references}. The VM decides how
-objects are represented, how metadata is stored, and how roots are scanned.
+\code{ring0-mixin} inherits \code{virtual-memory-mixin}. Plans and spaces
+dispatch on VM features at boot time to select specialized implementations.
