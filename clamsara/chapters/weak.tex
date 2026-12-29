@@ -1,36 +1,120 @@
 \chapter{Weak References and Finalization}
 \label{chap:weak}
 
-\section{Weak references}
+Weak references and finalization are ordered phases of the collection
+cycle. A weak pointer's referent is not scanned during the main trace.
+It is resolved in a dedicated phase after the transitive closure and
+before reclamation. Finalizers move from a known set to a pending set in
+the epilogue and run on a mutator after the pause.
 
-A weak pointer's referent slot is not scanned during normal tracing; it is
-processed in a dedicated phase after the transitive closure, before reclamation.
+\section{The weak phase}
 
-For each weak pointer: (1) resolve forwarding; (2) ask the referent's space for
-object liveness; (3) keep or clear the slot. Forwarding resolution precedes the
-liveness test. A generic object-RC space may use object count plus its cycle
-backup. Claimore's superblock RC is only a whole-superblock ownership/release
-predicate and never proves an individual object live; weak Claimore referents
-use the precise nursery or mature trace.
+The weak phase runs after the mark phase and before reclaim
+(\Cref{chap:plans}). The mark phase has completed the transitive
+closure. The mark stratum is still intact, so liveness is readable. The
+weak phase must not run earlier, or liveness is incomplete, and must not
+run later, or reclaim clears the mark stratum first.
 
-Weak references registered against a thread-local space are processed during that
-space's private collection; a referent that has been published is treated as live
-for the duration (DLG guarantees it is reachable elsewhere).
+For each registered weak pointer the phase runs four steps.
+
+\begin{enumerate}
+  \item Read the referent slot.
+  \item Resolve forwarding. If the referent moved, follow the in-header
+    or off-heap forwarding entry and update the slot.
+  \item Ask the referent's space for liveness.
+  \item Keep the slot if live, clear it if dead.
+\end{enumerate}
+
+\subsection{The liveness question}
+
+A referent is live when at least one predicate holds.
+
+\begin{itemize}
+  \item It is marked by the current trace.
+  \item It is forwarded.
+  \item Its reference count is non-zero, at the count's declared
+    granularity.
+\end{itemize}
+
+A public bit is not a liveness proof. It names visibility, not
+reachability. A public object with no marked or forwarded state and no
+count is still cleared as a weak referent.
+
+A count is a release predicate. For a hierarchical space the count is
+per-superblock. A referent whose superblock count is non-zero is kept,
+then resolved precisely by the interest-taking trace if the weak slot
+needs object liveness.
+
+\subsection{Minor collections}
+
+A minor collects only the nursery. It has no liveness information for
+mature objects, and it does not reclaim them. A mature referent is left
+untouched. A nursery referent is resolved normally. The phase never
+clears a mature slot on the strength of a minor trace.
+
+\section{Registration}
+
+An object is a weak pointer when its weak bit is set in the side
+stratum. Slot 0 is the referent and is excluded from normal tracing. The
+weak phase processes it. Registering a weak pointer allocates the weak
+stratum on first use and sets the bit. The bit survives a copy, because
+a weak pointer that loses its bit on relocation becomes a strong
+pointer and keeps a dead referent alive.
 
 \section{Finalization}
 
-\begin{lstlisting}[caption={Finalization trait.}]
-(defclass finalization-trait ()
-  ((known   :accessor plan-known-finalizers   :initform (immortal-vector))
-   (pending :accessor plan-pending-finalizers :initform (immortal-vector))))
-\end{lstlisting}
+Finalizers are registered against objects. They run after the pause,
+never inside it.
 
-In the \code{epilogue} phase, dead objects with registered finalizers move from
-\code{known} to \code{pending}; finalizers run on a mutator after the collection
-pause, never inside it.
+The lifecycle has three sets.
+
+\begin{description}
+  \item[Known.] Objects with a registered finalizer.
+  \item[Pending.] Dead objects whose finalizer has not yet run.
+  \item[Freeze.] The collector-private snapshot of dead finalizers taken
+    in the weak phase.
+\end{description}
+
+The weak phase snapshots deadness into the freeze set, because reclaim
+and release clear the mark stratum before the epilogue. The snapshot is
+the last point at which liveness is readable. The epilogue moves the
+freeze set into pending and clears the freeze set. A mutator drains
+pending after the pause and runs each finalizer.
+
+If a copying trace forwarded a live object, the known set is rewritten
+to the new address before the old copy is released, so the finalizer is
+not attached to a dead address.
+
+\subsection{Deadness scope}
+
+A finalizer is judged dead only when the cycle has complete liveness
+data. A full or major collection has it. A minor or checkpoint does not
+reach mature objects, so a mature finalizer is kept in known and never
+speculatively moved.
+
+\section{Ordering with other phases}
+
+MMTk models weak, soft, final, and phantom closures as separate work
+stages \cite{mmtk}. This specification keeps weak and finalization as
+their own phase. The ordering is fixed.
+
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+Phase & Duty \\
+\midrule
+mark & transitive closure, weak referent excluded \\
+weak & resolve forwarding, judge liveness, clear dead referents \\
+reclaim/release & clear mark stratum, fold free storage \\
+epilogue & move freeze to pending \\
+after pause & run pending finalizers \\
+\bottomrule
+\end{tabular}
+\end{center}
 
 \section{Limitations}
 
-No soft/phantom hierarchy; no reference queues; no ordering guarantee between
-finalization and weak clearing; weak pointers move under compaction, so their
-identity (address) changes unless pinned.
+No soft or phantom hierarchy is specified. No reference queues are
+specified. No ordering is guaranteed between finalization and weak
+clearing. A weak pointer that moves under compaction changes address
+unless it is pinned.

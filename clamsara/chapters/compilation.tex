@@ -1,15 +1,42 @@
 \chapter{Compilation}
 \label{chap:compilation}
 
-The compiler turns the MOP-composed collector into plain functions at boot, so
-the hot path has no generic dispatch---mandatory on Mezzano supervisor threads.
+The compiler turns a MOP-composed collector into plain functions at
+boot. The reason is availability, not speed. Mezzano has no CLOS in
+supervisor threads, so generic dispatch on the collection path means the
+collector does not run there at all.
 
-\section{compile-to-functions}
+\section{Two-stage compilation}
+\label{sec:two-stage}
 
-Every component implements \code{compile-to-functions}.
+Compilation closes the boot-to-collection boundary in two stages.
 
-Its result is an alist. Each element has the form \code{(name . lambda-form)}.
-The \code{append} combination aggregates the inheritance chain.
+\begin{description}
+  \item[Stage one: the phase layer.] The phase machine resolves each
+    \code{gc-phase} method to its most-specific method function and
+    emits one compiled \code{plan-collect} body. This removes dispatch at
+    the plan loop level.
+  \item[Stage two: the inner fragments.] The emitted bodies call the VM
+    and space protocols below them: \code{vm-object-reference},
+    stratum accessors, \code{space-trace-object}, allocator operations,
+    and the tracer. Stage two splices those resolved methods into the
+    body as constants or inlined code, so the collection path carries no
+    generic dispatch.
+\end{description}
+
+Stage two is a requirement of this specification, not an optimisation.
+It removes every generic call below the phase layer. The completeness
+test is structural: after boot, no generic-function dispatch is reachable
+from \code{plan-collect} on the target. The staged build
+(\Cref{chap:bootstrap}) closes the boundary from the outside in. The test
+suite rejects any regression that reintroduces dispatch on the
+collection path (\Cref{chap:testing}).
+
+\section{\code{compile-to-functions}}
+
+Every component implements \code{compile-to-functions}. The result is an
+alist of \code{(name . lambda-form)} pairs. The \code{append} method
+combination aggregates the inheritance chain.
 
 \begin{lstlisting}[caption={Protocol and boot.}]
 (defgeneric compile-to-functions (component) (:method-combination append))
@@ -20,50 +47,31 @@ The \code{append} combination aggregates the inheritance chain.
             do (setf (gethash name table) (compile nil form))))))
 \end{lstlisting}
 
-\section{What gets compiled, and the axis resolutions}
+\section{Axis resolutions}
 
-Each axis choice (\Cref{chap:axes}) is resolved \emph{once}, at boot, into the
-emitted code:
+Each axis choice resolves once, at boot, into emitted code.
 
 \begin{itemize}
-  \item \textbf{Metadata location} (Axis 2): \code{vm-object-is-marked-p} and
-    friends expand to a stratum access, a header-bit access, a colour-bit test,
-    or an off-heap-table lookup---no run-time branch on location.
-  \item \textbf{Barrier set} (Axis 5): the barrier-rule list is fused into one
-    \code{barrier-note-write} / \code{barrier-note-read} body, VM-feature checks
-    folded away.
-  \item \textbf{Moving model / VM tier}: the load barrier emits the coloured-bit
-    test, the software-LVB test, or nothing (fault-driven), per the VM's tier.
-  \item \textbf{Publication strategy} (Axis 6): \code{publish} and its optional
-    read rule are inlined into the barrier.
-  \item \textbf{Reclamation policy} (Axis 3): \code{space-reclaim} resolves to
-    sweep, refcount, search, or a plan-defined hierarchical dispatcher such as
-    Claimore's selectable superblock/metablock/block actions.
-  \item \textbf{Plan loop}: \code{plan-collect} (including the minor/major
-    decision, \Cref{chap:plans}) is emitted as one function. One \code{gethash}
-    plus one \code{funcall} per cycle; zero dispatch per object.
+  \item Metadata location resolves to a stratum access, a header-bit
+    access, a colour-bit test, or an off-heap look-up. No branch on
+    location remains.
+  \item The barrier list fuses into one write and one read body, with
+    feature checks folded away.
+  \item The read barrier emits a typed slot check, a software tag test,
+    or a fault-driven path, per read site
+    (\Cref{sec:two-read-mechanisms}).
+  \item The publication strategy and its read rule inline into the
+    barrier.
+  \item \code{space-reclaim} resolves to sweep, reference counting,
+    search, or a hierarchical dispatcher.
+  \item \code{plan-collect}, including the minor/major decision, emits
+    as one function.
 \end{itemize}
-
-\section{The compilation boundary}
-
-The bullet list above is not the whole contract: it removes dispatch from the
-\emph{axis} layer, but the emitted bodies still \emph{call} the protocols
-below---\code{vm-object-reference}, stratum accessors, \code{space-trace-object},
-allocator operations, the tracer. Those calls are part of the same compilation
-boundary. Each protocol generic contributes its resolved method functions to
-\code{compile-to-functions} exactly like the axis fragments, and the emitted
-code embeds them as constants or inlines them; nothing generic survives between
-\code{plan-collect} and the raw \code{ref-u64}. The completeness test is
-structural, not empirical: after boot, no generic function dispatch is
-reachable from \code{plan-collect} on the target. The staged build
-(\Cref{chap:bootstrap}) closes this boundary from the outside in---the phase
-layer first, the component protocols next---and the test suite rejects any
-regression that reintroduces dispatch on the collection path
-(\Cref{chap:testing}).
 
 \section{Compile-time resolution}
 
-\code{typep} and \code{vm-has-feature-p} run once on the host at boot; the output
-lambdas contain no feature checks. Method functions are pre-resolved and embedded
-as constants. The result is that two collectors differing only on one axis differ
-only in the corresponding spliced fragment, with no shared run-time cost.
+\code{typep} and \code{vm-has-feature-p} run once on the host at boot.
+The emitted lambdas contain no feature checks. Method functions are
+pre-resolved and embedded. Two collectors that differ on one axis differ
+only in the corresponding spliced fragment. There is no shared run-time
+cost for an axis they do not both use.

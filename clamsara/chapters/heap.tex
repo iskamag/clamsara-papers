@@ -32,10 +32,22 @@ Each space owns its allocator; different spaces in a plan may differ.
    (immortal       :initarg :immortal       :initform nil)))
 \end{lstlisting}
 
-\code{policy} is one of \code{:trace}, \code{:refcount}, \code{:search}, or
-\code{:hierarchical}. \code{moving} is one of \code{:none}, \code{:stw-copy},
-\code{:sliding-ovc}, \code{:opportunistic}, or \code{:concurrent-relocate}.
-The space metaclass validates coherence (Section~7).
+\code{policy} names each region's reclamation predicate and its authority.
+It is one of \code{:trace},\allowbreak \code{:refcount},\allowbreak
+\code{:search},\allowbreak or \code{:hierarchical}.
+\code{moving} is one of \code{:none},\allowbreak \code{:map},\allowbreak
+\code{:stw-copy},\allowbreak \code{:sliding-ovc},\allowbreak
+\code{:opportunistic},\allowbreak or \code{:concurrent-relocate}. The space
+metaclass validates coherence (Section~7).
+
+Two predicates are distinct in this specification. A \emph{release}
+predicate says a whole region may be folded once reconciled. A
+\emph{liveness} predicate says an object is unreachable. Reference
+counting is a release predicate at its declared granularity. The precise
+trace is the liveness authority, and it also resolves cycles and any
+residual a count cannot see. A policy therefore names its granularity,
+its release predicate, and its liveness authority rather than a single
+"what is dead" fact.
 
 \begin{center}\small
 \begin{tabular}{@{}lllll@{}}
@@ -48,7 +60,7 @@ Space & Allocator & Policy & Moving & Scope \\
 \code{sliding-nursery}  & bump + slide& trace         & sliding-OVC      & thread \\
 \code{los-space}        & LOS         & trace         & none            & global \\
 \code{cons-space}       & 2-word      & trace         & stw-copy        & global \\
-\code{immortal-space}   & monotone    & ---           & none            & global \\
+\code{immortal-space}   & monotone    & none           & none            & global \\
 \code{superblock-space} & hierarchical & hierarchical & (mixed)         & global \\
 \bottomrule
 \end{tabular}
@@ -159,11 +171,9 @@ If recognised-dead bytes or the recognised-dead fraction meets the plan's
 configured threshold, Claimore runs MGC/coarse OVC and may compute the granule
 offset vector. If too little dead storage is recognisable, it runs precise OVC
 instead. Stale one bits reduce the recognised-dead result and therefore bias the
-decision toward OVC; they do not make a live node look dead. For the published
-$256	imes256$ prototype, closure takes hundreds of nanoseconds and the offset
-pass tens of nanoseconds \cite{mag2026remsets}; every target and candidate matrix
-size must be measured again. A low-latency checkpoint may request the same probe.
-Exactly how MGC reclaims recognised whole granules---sliding or mark/sweep---is
+decision toward OVC; they do not make a live node look dead. A low-latency
+checkpoint may request the same probe.
+Exactly how MGC reclaims recognised whole granules, sliding or mark/sweep, is
 also an experimental policy choice.
 
 An MGC result may let the nursery grow past its first probe boundary. Full OVC is
@@ -174,7 +184,7 @@ must either participate in the graph, be scanned as an external domain, or force
 OVC before a later MGC decision; it cannot be silently omitted.
 
 The nursery relation record is deliberately not the mature metablock record.
-The owning thread keeps an $N	imes N$ relation matrix, an $N$-bit occupancy
+The owning thread keeps an $N\times N$ relation matrix, an $N$-bit occupancy
 vector, and an $N$-bit \code{dirty-source-nodes} vector. New relations have
 already been added on the local write path; the dirty vector identifies rows
 from which overwritten relations may now be removable. During OVC, the precise
@@ -192,13 +202,14 @@ edge (\Cref{chap:locality}).
 \section{The superblock hierarchy}
 \label{sec:superblock}
 
-The superblock hierarchy is one space with a hierarchical policy: superblock
-RC, matrix-assisted candidate search, precise mature tracing/mark-sweep, and an
-optional Fine movement policy are composed at different granularities. RC,
-search, and trace are Axis~3 decisions; Fine relocation is Axis~4. The hierarchy
+The superblock hierarchy is one space with a hierarchical policy. Across
+its three granularities it composes superblock reference counting,
+matrix-assisted candidate search, precise mature tracing, map (remap
+compaction), and move (the rare hard tail). Reference counting, search,
+and tracing are Axis~3 decisions; map and move are Axis~4. The hierarchy
 exposes these choices without pretending they are one mandatory sequence.
 The 4~KiB/1~MiB/256~MiB sizes and 256-node matrices below are the current
-reference geometry. They define the accounting used by this version, but their
+reference geometry. They define the accounting in this specification, but their
 performance is not assumed optimal; alternate geometries must be benchmarked as
 listed in \code{chapters/experiments.tex} while preserving the same correctness
 invariants.
@@ -227,12 +238,15 @@ Metablock  & 1~MiB & Search. A per-superblock points-to matrix ($256 \times 256$
   bits) records which metablocks reference which others. Its closure is a
   coarse candidate filter for the mature trace; the precise trace remains the
   authority for object liveness. \\
-Block      & 4~KiB & Fine compaction experiment. Selected victims may use a
-  temporary old-offset $\rightarrow$ new-address table and a fault/LVB grace
-  period. Before any physical block identity is reused, movement must repair
-  outgoing source rows, incoming destination columns, parent relations, and
-  occupancy; old relation/forwarding state remains until readers quiesce.
-  \\
+Block      & 4~KiB & The map and move tiers. Map groups live blocks into
+  contiguous virtual ranges by rewriting page-table entries, then corrects
+  the few references that pointed at the old ranges; no block is copied.
+  Move runs rarely, on a major cycle only: a selected victim copies its
+  survivors into a new layout, then repairs outgoing source rows,
+  incoming destination columns, parent relations, and occupancy. A move
+  that crosses a superblock boundary also adjusts the cross-superblock
+  count, so the RC table stays exactly reconciled. Move reads raw old
+  objects only when map cannot restore a tidy heap. \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -254,13 +268,13 @@ Owner & Field & Size \\
 \midrule
 mature MB & \code{occupied-blocks[256]} & 32~B \\
 mature MB & \code{block-points-to[256][256]} & 8,192~B \\
-mature MB & \code{block-points-outside[256]} & 32~B \\
+mature MB & \code{block-points-to-foreign[256]} & 32~B \\
 mature MB & \code{block-points-forward[256]} & 32~B \\
 \midrule
 superblock & \code{occupied-metablocks[256]} & 32~B \\
 superblock & \code{fine-metablocks[256]} & 32~B \\
 superblock & \code{mb-points-to[256][256]} & 8,192~B \\
-superblock & \code{mb-points-outside[256]} & 32~B \\
+superblock & \code{mb-points-to-foreign[256]} & 32~B \\
 superblock & \code{mb-points-forward[256]} & 32~B \\
 RC table & 64-bit external count per superblock & 8~B \\
 \bottomrule
@@ -269,8 +283,8 @@ RC table & 64-bit external count per superblock & 8~B \\
 
 The permanent mature totals are 8,288~B per metablock and 8,328~B per
 superblock, separate from the per-metablock records. For the reference $N=256$ nursery, the probe's 256-bit
-possibly-live vector and MGC's granule offset vector are temporary results, as is a selected relocation victim's
-forwarding/epoch descriptor (\Cref{chap:memory}).
+possibly-live vector and MGC's granule offset vector are temporary results, as is a selected move victim's
+forwarding descriptor (\Cref{chap:memory}).
 
 With all 256 metablocks present, these records total 2,130,056~B per 256~MiB
 superblock (about 2.03~MiB, or 0.794\%). A mutation touches the relevant 32-byte
@@ -278,16 +292,18 @@ row/summary words, not the full metadata image.
 
 This baseline deliberately has no sparse rows, offset/ID remset, \code{row-nonzero},
 \code{pinned-blocks}, or permanent \code{live-words}. The representation and
-bit cost of deletion/invalidation tracking is still an open Claimore design
-choice; it must not be hidden behind an unspecified ``relation epoch.''
+bit cost of deletion/invalidation tracking is a Claimore design
+parameter; it must not be hidden behind an unspecified ``relation epoch.''
 
 \paragraph{Outbound summaries and occupancy.} The hierarchy does not encode
-allocation age. Per metablock, the two 256-bit source vectors summarize blocks
-whose edges leave the metablock and the subset whose outward target address is
-numerically higher. Per superblock, the analogous two 256-bit vectors summarize
-metablocks whose edges leave the superblock. Thus points-forward is a subset of
-points-outside at each level; neither is an incoming count. Cross-superblock
-incoming multiplicity belongs to the RC table.
+allocation age. Per metablock, two 256-bit source vectors summarize blocks.
+\code{block-points-to-foreign} names blocks whose edges leave the metablock.
+\code{block-points-forward} names blocks whose edges target a numerically
+higher region within the superblock. Per superblock the analogous two vectors
+summarize metablocks whose edges leave the superblock. All four are outgoing
+and source-local. Cross-superblock incoming multiplicity belongs to the RC
+table, and the entries there are numbers, not bits, because they are the one
+place a count is required rather than a bit.
 
 \code{occupied-blocks} and \code{occupied-metablocks} describe allocated
 storage, not references; the matrices cannot replace them. The Fine vector is
@@ -301,42 +317,108 @@ Leaving the old one bit set is correct and merely conservative.
 
 Permanent OR-only history is nevertheless unacceptable for Claimore's
 sparsity, bandwidth, and persistence goals: it eventually saturates. The exact
-deletion protocol---immediate source scan, a dirty-source/epoch rebuild, edge
-counts, or another lossless scheme---remains an explicit open design choice.
+deletion protocol, immediate source scan, a dirty-source rebuild, edge
+counts, or another lossless scheme, is a Claimore design parameter.
 Until it is selected, the paper does not assign it invented fields or bit costs.
 Percival snapshots whichever valid/conservative state exists; checkpointing does
 not force a matrix rebuild.
 
-\paragraph{Scheduling and locality.} Whole-superblock release is cheap once its
-RC entry is reconciled; matrix closure is a cheap candidate query; mature
-mark/sweep reads payload; Fine compaction is rare and expensive. These are a
-cost gradient, not a mandatory RC$\rightarrow$matrix$\rightarrow$trace$\rightarrow$move pipeline.
-The scheduler chooses among them from allocation/storage pressure and avoids a
-superblock with an active allocation reservation when possible. That avoidance
-reduces synchronization but confers no CPU ownership.
+\paragraph{Three reclamation operations.}
+Mature GC is one shape run at three budgets. They share a triage input:
+the block metadata, occupancy bits, matrices, and escape bits. No operation
+reads payload until the triage has bounded where it must.
 
-\begin{lstlisting}[caption={Superblock space (sketch).}]
+\begin{description}
+  \item[Mark.] The minimal scan. It reads only the block metadata and the
+    liveness bitmap, and marks dead blocks. It reads no payload and moves
+    nothing. This is the cheapest pass and runs most often.
+  \item[Map.] Compaction by remapping. Live blocks are grouped into
+    contiguous virtual ranges by rewriting page-table entries, freeing
+    whole metablocks with no object copy. The triage selects the blocks;
+    the grouped survivor sets are then probed at word or line granularity
+    to correct the references that now point at their old addresses. The
+    Mapping Collector's operation \cite{wegiel2008mc}, made native on a VM
+    that owns its page tables. It is the common case.
+  \item[Move.] Hard compaction. It copies the survivors of an old, raw
+    region into a new layout, then corrects references. This is the C4 fault
+    and forwarding path \cite{c4-2011}. It runs only when map cannot restore
+    a tidy heap. A move across a superblock boundary also reconciles the RC
+    table before the old block is reused.
+\end{description}
+
+The three operations are not a fixed pipeline. A triage may stop at mark,
+choose map, or escalate to move. The selection is a scheduling policy over
+allocation pressure, idleness, and the current distribution of dead blocks.
+The policy is a benchmark parameter tracked in
+\code{chapters/experiments.tex}, and the collector schedules itself to stay
+non-intrusive. No reclamation action runs at a hard phase; the only global
+fence in \claimore{} is the checkpoint (\Cref{chap:persistence}).
+
+\begin{lstlisting}[caption={Superblock space.}]
 (defclass superblock-space (space)
-  ((sb-refcounts          :reader sb-refcounts)          ; 64-bit table entries
-   (mb-points-to          :reader mb-points-to)          ; 8 KiB per SB
-   (block-points-to       :reader block-points-to)       ; 8 KiB per MB
-   (mb-occupancy          :reader mb-occupancy)          ; 256 bits per SB
-   (block-occupancy       :reader block-occupancy)       ; 256 bits per MB
-   (fine-metablocks       :reader fine-metablocks)       ; 256 bits per SB
-   (mb-points-outside     :reader mb-points-outside)     ; 256 bits per SB
-   (mb-points-forward     :reader mb-points-forward)     ; 256 bits per SB
-   (block-points-outside  :reader block-points-outside)  ; 256 bits per MB
-   (block-points-forward  :reader block-points-forward)) ; 256 bits per MB
+  ((sb-refcounts     :reader sb-refcounts)     ; 64-bit entry per SB
+   (block-words      :reader sb-block-words)   ; 4 KiB by default
+   (blocks-per-metablock :reader sb-blocks-per-metablock)   ; 256
+   (metablocks-per-superblock :reader sb-mbs-per-superblock) ; 256
+   (mb-matrices      :accessor sb-mb-matrices)   ; per-SB points-to
+   (block-matrices   :accessor sb-block-matrices); per-MB points-to
+   (mb-root-bits     :accessor sb-mb-root-bits)  ; closure seed bits
+   (reached-mbs      :accessor sb-reached-mbs)   ; closure result
+   (pinned           :accessor sb-pinned))       ; whole-SB release veto
+  (:default-initargs :policy :hierarchical :moving :none)
   (:metaclass space-metaclass))
 \end{lstlisting}
 
-\paragraph{Reclamation dispatch.} The space's \code{space-reclaim} dispatches
-the selected action: reconciled whole-superblock release, coarse matrix query,
-concurrent mature mark/sweep, or rare Fine relocation. A matrix query can end
-with a coarse result; if object reclamation is requested, a precise trace is the
-liveness authority. Superblock cycles likewise require precise tracing. The
-relative scheduling of these actions is policy, not a fixed algorithm hidden in
-the hierarchy.
+The block-granularity escape information is a stratum registered on the VM,
+not a class slot. Each block carries two outgoing, source-local bits.
+
+\begin{itemize}
+  \item \code{points-to-foreign}: the source block references a block in a
+    different superblock.
+  \item \code{points-forward}: the source block references a numerically
+    higher region within the same superblock.
+\end{itemize}
+
+The write barrier sets these bits on a store whose source is mature and
+whose destination is another mature region, so they are mature-to-mature
+only. Publication and OVC own the young-to-anything and old-to-young
+paths, so the common local case sets neither bit. Both bits are written by
+the source block, never by a distant target, which is what preserves
+locality.
+
+No block-level or metablock-level bit is pointed-by. The only pointed-by
+fact in the hierarchy is the superblock reference-count table. A block
+reached only from outside its superblock therefore has no local incoming
+witness. The search treats such a block as undiscovered, and undiscovered
+is not dead; the precise trace, not the closure, is the authority.
+
+\paragraph{Reclamation dispatch.}
+\code{space-reclaim} runs the three operations in cost order. Each stage is
+a separate function, and a later stage reads only the state an earlier one
+produced.
+
+\begin{enumerate}
+  \item \code{superblock-release-zero-count}. A superblock whose
+    cross-superblock count is exactly zero and that is not pinned returns
+    every block to the free list and forgets object identity.
+  \item \code{superblock-search}. Metablock-granularity closure from
+    local roots bounds the candidate set. This is the triage that decides
+    between map and mark.
+  \item \code{superblock-sweep}. The precise trace is the liveness
+    authority. Only reached metablocks are examined, except superblock~0,
+    which sweeps every metablock so cycle garbage beside the persistent
+    root set is reclaimable.
+  \item \code{superblock-compact}. Move runs rarely and on a major cycle
+    only, copying selected victims and repairing relations afterward
+    (\Cref{chap:execution}).
+\end{enumerate}
+
+The cost gradient is real, not a hidden pipeline. A stage can stop with a
+coarse result. Object reclamation always falls through to the precise trace,
+which is the only object-liveness authority. Map remaps through the
+space's page-table backend and then corrects the references the triage
+located; free is expressed by setting bitmap bits. Neither is a distinct
+function in this listing; both are scheduling outcomes of the triage.
 
 \section{Metaclass validation}
 
@@ -348,6 +430,8 @@ the hierarchy.
     allocator.
   \item \code{moving = :concurrent-relocate} implies an off-heap forwarding
     table and a load barrier in the plan.
+  \item \code{moving = :map} implies a T2 VM (\Cref{chap:vm-cap}), since
+    remapping live blocks writes page tables.
   \item \code{policy = :refcount} implies the RC write barrier.
   \item \code{policy = :hierarchical} implies the per-region relation tables,
     occupancy and Fine vectors, outbound summaries, and the off-heap RC table.

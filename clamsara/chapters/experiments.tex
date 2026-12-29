@@ -1,10 +1,10 @@
 % NON-NORMATIVE WORKING CHAPTER.
-% Deliberately not included by clamsara-v8.tex.
+% Deliberately not included by clamsara-v9.tex.
 % It is a register of hypotheses and measurements, not part of the collector spec.
 \chapter{Experimental Parameter Register}
 \label{chap:experiments}
 
-\noindent\textbf{Status: non-normative and excluded from the normal PDF build.}
+\noindent\textbf{Non-normative and excluded from the normal PDF build.}
 The main specification states correctness invariants and the available mechanisms.
 This chapter records numeric candidates, experiment controls, and promotion criteria.
 A reference value is not a claim that it is optimal.  A value becomes normative only
@@ -87,6 +87,14 @@ fraction is not by itself a loss if the larger domain reclaims more bytes and av
 more collections.  Conversely, metadata savings do not justify materially more OVC
 work or worse owner-pause tails.
 
+\paragraph{Provenance.}
+The 1-bit remembered-set work on which this matrix is based is benchmarked in
+C \cite{mag2026remsets}. At the reference geometry its closure cost was on the
+order of hundreds of nanoseconds and its offset pass on the order of tens of
+nanoseconds. That datum is a C measurement, not a Lisp or simulation result.
+Every target and candidate matrix size must be re-measured before it is
+promoted from this register.
+
 \section{Nursery policy constants}
 
 The following are plan parameters and require independent sweeps.  Thresholds are
@@ -146,6 +154,61 @@ The mature experiment register includes:
     rate, repair bandwidth, and writer/collector races.
 \end{itemize}
 
+\subsection{Mark, map, and move scheduling}
+
+The three reclamation operations of \Cref{sec:superblock} share one triage
+input. The selection policy — which pressure and idleness signals select
+mark, map, or move, and with what hysteresis — is set by experiment.
+
+\begin{itemize}
+  \item \textbf{Triage cost.} Rows and summary words read per pass, payload
+    bytes avoided, and closure passes performed.
+  \item \textbf{Map yield.} Metablock fill rate restored per remap batch,
+    page-table update count, TLB flush cost, and bytes freed without a copy.
+  \item \textbf{Move cost.} Root and slot corrections, forwarding-table
+    lifetime, stale faults serviced, and old raw bytes read.
+  \item \textbf{Non-intrusiveness.} Latency tail of each operation while
+    mutators run, and the interference of each choice under heavy
+    allocation.
+  \item \textbf{Pressure and idleness signals.} Fragmentation, dead-block
+    density, allocation rate, and idle time, each swept as a trigger with
+    hysteresis.
+\end{itemize}
+
+The selection function that passes these signals to the three operations is a
+benchmark parameter. No operation is required to run at a hard phase.
+
+\subsection{Line-granularity metadata}
+
+The relation and occupancy summaries are currently block-granular: 256
+units per metablock. Finer line granularity is a candidate, not a change
+to correctness.
+
+\begin{itemize}
+  \item \textbf{Candidates.} 128-byte lines (8 per block, 2048 per
+    metablock) and 256-byte lines (4 per block, 1024 per metablock).
+  \item \textbf{Cost.} A single line bitmap is 128 to 256 bytes per
+    metablock, the same order as the existing summary vectors, and it is
+    dense and source-local, never a stored-index sparse structure.
+  \item \textbf{Invalidation win.} A line-granular relation and dirty
+    record lets an overwrite invalidate one line instead of one block. The
+    rescan that reconciles a dirty row then reads one line, not the whole
+    block, so write-side invalidation stays cheap and local.
+  \item \textbf{Partial-reclaim win.} A half-dead block whose death is
+    clustered touches fewer lines during mark and move, so payload reads
+    drop in proportion to the clustering. The win lands only in the
+    partially-dead tail, since cleanly dead blocks are already handled by
+    map.
+  \item \textbf{Decisive measurement.} Over a representative mature-graph
+    trace, record the fraction of blocks partially dead at triage time and
+    the payload bytes the collector reads that a line bitmap would let it
+    skip. That one number decides whether lines earn their 128 to 256
+    bytes per metablock.
+\end{itemize}
+
+A larger candidate wins only on measured total cost. This register is the
+sole home for these numbers until one is promoted.
+
 A large mature scheduling or evacuation region must not silently become the only
 object-liveness or reuse unit.  Coarse candidate selection is always checked by the
 precise action that consumes it.
@@ -159,7 +222,7 @@ records reserved, transitive publication work, faults/traps, queue pressure, and
 shared-cache traffic.
 
 Percival experiments independently vary fence work budget, page-protection batch,
-asynchronous commit batch, dirty-page clustering, relocation grace condition, and
+asynchronous commit batch, dirty-page clustering, move retirement, and
 log/checksum cadence.  Report fence and commit distributions separately.  A larger
 logical MGC granule must not be credited with larger-page TLB or COW behaviour unless
 the backing mapping and persistence record actually use that larger unit.

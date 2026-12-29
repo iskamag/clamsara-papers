@@ -1,37 +1,40 @@
 \chapter{Memory Model and Metadata Locations}
 \label{chap:memory}
 
+This chapter defines what an object is, where collector metadata lives,
+and the two interfaces every later chapter calls. The forwarding-table
+layout is a consequence of the lifecycle in \Cref{sec:forwarding-lifecycle}.
+
 \section{Objects}
 
-An object is a contiguous range of words. Word~0 is the header; words~1..$N$ are
-slots. Total size is $1 + \text{slot count}$. The header layout is VM-defined;
-the simulator uses one 64-bit word:
+An object is a contiguous run of words. Word~0 is the header. Words
+$1..N$ are slots. Total size is one header word plus the slot count. The
+header layout is VM-defined. The simulator uses one 64-bit word:
+
 $$\underbrace{\texttt{size}}_{24}\,|\,\underbrace{\texttt{type-tag}}_{8}\,|\,
 \underbrace{\texttt{gc-flags}}_{16}\,|\,\underbrace{\texttt{spare}}_{16}$$
 
-Type tags: 0 object, 1 cons, 2 array, 3 function, 4 hash-table, 5 struct. The
-\code{gc-flags} field holds only \emph{convenience mirrors}; correctness never
-depends on them. Authoritative metadata lives wherever its \emph{location}
-(below) says it does.
+Type tags are 0 object, 1 cons, 2 array, 3 function, 4 hash-table, and 5
+struct. The \code{gc-flags} field holds convenience mirrors only.
+Correctness never depends on them. Authoritative metadata lives where its
+\emph{location} says it does.
 
 \subsection{Headerless cons}
 
-When a plan uses a cons space, cons cells are exactly two words---CAR at word~0,
-CDR at word~1, no header---identified by address range. This is a Mezzano
-memory-saving representation. The tracer reads CAR and CDR directly. Forwarding a
-cons is \emph{not} done by overwriting CAR: plans that move cons cells use an
-off-heap forwarding table (\Cref{sec:locations}), so the two words always hold
-live values. Stop-the-world cons copying on a VM without colour bits uses the
-address range plus the from/to-space distinction to interpret the cell, exactly
-as Mezzano does.
+When a plan uses a cons space, a cons cell is two words with no header.
+CAR is word~0 and CDR is word~1. The cell is identified by its address
+range. The tracer reads CAR and CDR directly. A moving plan does not
+overwrite CAR to forward the cell. It uses the off-heap forwarding table
+(\Cref{sec:forwarding-lifecycle}), so the two words always hold live
+values.
 
 \section{Metadata locations}
 \label{sec:locations}
 
-This is Axis~2 of \Cref{chap:axes}, made concrete. Every metadatum declares one
-location; the boot compiler emits the corresponding access. The collector code is
-written against the logical accessor (\code{vm-object-is-marked-p}, etc.) and is
-unchanged by where the bit actually lives.
+This is Axis~2 of \Cref{chap:axes}. Every metadatum declares one
+location. The boot compiler emits the matching access. Collector code is
+written against logical accessors such as
+\code{vm-object-is-marked-p} and is unchanged when the bit moves.
 
 \begin{center}
 \begin{tabular}{@{}l>{\raggedright\arraybackslash}p{5.4cm}
@@ -43,79 +46,123 @@ side (stratum)  & mark, log, card, line, age, pin, public, object-start &
   \Cref{chap:strata} \\
 in-header       & type tag, size, STW forwarding pointer &
   header word, VM-defined \\
-in-pointer      & C4/ZGC colour (marked/remapped/finalizable) &
+in-pointer      & C4/ZGC colour (marked, remapped, finalizable) &
   \code{ref-colour} (\Cref{chap:vm-cap}) \\
 off-heap table  & concurrent forwarding, reference counts &
-  hash/array keyed by from-address \\
+  keyed by the unit's address \\
 \bottomrule
 \end{tabular}
 \end{center}
 
-\subsection{Per-object data is a side stratum addressed by object start}
+The test of the axis stands. A plan can move forwarding from in-header to
+off-heap without changing its marking code.
 
-Per-object metadata (mark bit, age, log bit, public bit, reference count) is
-stored as a side stratum at the VM's \emph{minimum object alignment}
-granularity, indexed by the object's start address. The VM object model declares
-that minimum alignment; it sets the finest meaningful granularity, and each
-stratum then declares its own width. This is how MMTk \cite{mmtk} stores
-per-object side metadata, and it avoids both wasting per-word bits on large
-objects and needing an object$\to$index map.
+\subsection{Per-object data is a side stratum}
+
+Per-object data such as a mark bit, age, log bit, or public bit is stored
+in a side stratum at the object-model's minimum alignment, indexed by the
+object's start address. The object model declares that alignment. Each
+stratum then declares its own cell width. This follows MMTk \cite{mmtk}
+and avoids per-word bits on large objects and any object-to-index map.
+
+\subsection{Reference counts}
+
+Reference counts live off-heap. The unit they count determines the
+granularity.
+
+\begin{itemize}
+  \item A generic reference-counting plan counts incoming pointer slots
+    per object, keyed by the object's address.
+  \item \claimore{} counts incoming cross-superblock pointer slots per
+    superblock, keyed by the superblock index.
+\end{itemize}
+
+A count is a release predicate, not a liveness bit. It says what may be
+released once reconciled. The trace says what is dead. The two predicates
+have different granularity and different authority
+(\Cref{sec:events}).
 
 \subsection{Forwarding has two locations}
 
-\begin{itemize}
-  \item \textbf{In-header} (stop-the-world copying): the dead object's first word
-    is overwritten with a tagged forwarding address. Cheap, but only valid while
-    mutators are stopped and only for headered objects.
-  \item \textbf{Off-heap victim table} (Fine relocation, concurrent relocation,
-    and headerless cons): a selected victim descriptor owns a temporary table
-    whose logical entry is a 16-bit old word offset within the 4~KiB victim and
-    a 64-bit new address (physical padding is implementation-defined). Only moved
-    live object starts have entries. The table is published with the relocation
-    epoch and retained until stale readers and writers can no longer access the
-    victim. The load/store fault or LVB (\Cref{chap:barriers}) resolves and heals
-    stale references.
-\end{itemize}
+In-header forwarding stores a tagged new address in the dead object's
+first word. It is cheap and correct only while mutators are stopped and
+only for headered objects.
 
-A forwarding table is relocation metadata, not a relation matrix or a
-publication stand-in. Its lifetime is governed by the relocation epoch: the old
-mapping and protected/remapped victim remain available until the plan's grace
-condition is satisfied.
+Off-heap forwarding stores the mapping in a victim table. A selected
+victim descriptor owns the table. The table is an array indexed by the
+old word offset inside the victim. Each live moved object start has one
+entry whose value is the 64-bit new address. Headerless cons cells use
+the same table. The table is relocation metadata, not a relation matrix
+and not a publication record.
+
+The table stays live until the move's correction closes. A stale
+reference resolves through the read rules of
+\Cref{sec:forwarding-lifecycle}, not through the object header.
+
+\section{Typed slot access is the load barrier}
+
+On a target with typed slot access, reading a reference through the
+object model dispatches on the type tag. That dispatch is the load-value
+barrier for publication and relocation. A poisoned or stale reference
+carries a distinct tag. A checked access signals, the handler follows the
+forwarding entry, and the slot heals. Java cannot do this because its
+field reads are open-coded. Lisp can because slot access is a function of
+the object's type, not an open-coded load.
+
+The simulator has a raw word-array heap, so the same dispatch is written
+out as an explicit tag test. It is one mechanism in two clothes, not two
+mechanisms.
+
+\code{(safety 0)} code may elide the checked access on reads. The write
+barrier still runs, because it is reference-store semantics, not a safety
+check. A mutator that skips read checks answers for its own stale reads.
+The collector never depends on the mutator's checks. It reads through the
+object model directly, using headers and slot maps.
 
 \section{Object-model protocol}
 
-\begin{lstlisting}[caption={Object model generics (VM-implemented).}]
+\begin{lstlisting}[caption={Object model generics, VM-implemented.}]
 (defgeneric vm-object-header (vm address))
 (defgeneric (setf vm-object-header) (new vm address))
 (defgeneric vm-object-reference (vm address slot))
 (defgeneric (setf vm-object-reference) (new vm address slot))
-(defgeneric vm-object-reference-count (vm address))   ; slot count
+(defgeneric vm-object-reference-count (vm address))
 (defgeneric vm-object-total-words (vm address))
 (defgeneric vm-object-type-tag (vm address))
 (defgeneric vm-object-start-p (vm address))
-(defgeneric vm-object-copy (vm src dst))              ; payload + side metadata
+(defgeneric vm-object-copy (vm src dst))
 (defgeneric vm-object-has-children-p (vm address))
-(defgeneric vm-min-alignment-words (vm))             ; finest stratum granularity
+(defgeneric vm-min-alignment-words (vm))
 \end{lstlisting}
 
-\code{vm-object-copy} copies payload and preserves side metadata at the
-destination; what ``preserve'' means is the VM's choice given its metadata
-representation.
+\code{vm-object-copy} copies the payload and preserves side metadata at
+the destination. What preserve means is the VM's choice given its
+representation. A copy of a marked object is itself marked. A copy of a
+public object stays public. A copy of a weak pointer stays weak.
+
+\subsection{Reference slots}
+\label{sec:reference-slots}
+
+The object model also names which slots hold references. A declared
+per-type layout lists reference slots. Where no layout is declared, every
+payload slot is scanned conservatively. The tracer and every heal site
+route through this single seam, never through object layout directly.
 
 \section{Logical metadata accessors}
 
-These are the names collector code uses; each resolves to a location at boot.
+Collector code uses these names. Each resolves to a declared location at
+boot.
 
 \begin{lstlisting}[caption={Logical metadata accessors.}]
 (defgeneric vm-object-is-marked-p (vm address))
 (defgeneric (setf vm-object-is-marked-p) (new vm address))
 (defgeneric vm-object-is-logged-p (vm address))
 (defgeneric (setf vm-object-is-logged-p) (new vm address))
-(defgeneric vm-object-is-public-p (vm address))        ; Axis 6 / locality
+(defgeneric vm-object-is-public-p (vm address))
 (defgeneric (setf vm-object-is-public-p) (new vm address))
 (defgeneric vm-object-age (vm address))
 (defgeneric (setf vm-object-age) (age vm address))
-(defgeneric vm-object-rc (vm address))                 ; reference count
+(defgeneric vm-object-rc (vm address))
 (defgeneric (setf vm-object-rc) (n vm address))
 (defgeneric vm-object-is-forwarded-p (vm address))
 (defgeneric vm-object-forwarding-pointer (vm address))

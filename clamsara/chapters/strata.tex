@@ -162,7 +162,7 @@ remain benchmarked layout constants. These are not global strata; they use the s
 operations but differ in storage. The ``same protocol, different storage''
 principle applies exactly as it does for contiguous versus two-level.
 
-\subsection{Nursery repair and mature deletion (open)}
+\subsection{Nursery repair and mature deletion}
 \label{sec:relation-epochs}
 
 A set cell is existential. Creating a nursery edge adds its bit on the
@@ -173,31 +173,38 @@ ones recognise fewer dead blocks and steer the policy toward OVC. OVC scans the
 dirty source blocks precisely, removes relations no longer present, and rebuilds
 physical indices affected by sliding. Clean source rows need no deletion scan.
 
-Mature storage does not receive this periodic OVC reset. Its performance problem
-is long-term saturation, not correctness of stale ones. Claimore has not yet
-selected immediate source rescans, dirty-source epochs, edge counts, or another
-lossless mature deletion protocol. Whatever is selected must define bit cost,
-seal/clear races, writers, and consumers, while preserving the rule that a
-missing edge never justifies reclamation. Percival persists the resulting state
+Mature storage reuses the same dirty-source mechanism over shared matrices. A
+store marks the source row dirty. A later rescan reads only dirty rows and
+removes relations that no longer hold. The trigger for that rescan is a
+scheduling policy in the experiments register
+(\Cref{sec:superblock}); it is not a hard phase and not a correctness rule.
+A missing edge never justifies reclamation, so saturation is a bandwidth and
+filtering concern, never a soundness one. Percival persists the resulting state
 in place and imposes no checkpoint-time rebuild.
 
 \subsection{Direction and escape bits}
 
-The dense Claimore baseline keeps outbound summary bits at both hierarchy
-levels alongside the matrices:
+The dense Claimore baseline keeps two outbound summary bits per row, at
+block and metablock granularity, alongside the matrices.
 
 \begin{itemize}
-  \item \textbf{points-outside}: the source has an edge outside its containing
-    parent (a block outside its metablock, or a metablock outside its
-    superblock).
-  \item \textbf{points-forward}: the source has such an outside edge whose
-    destination address is numerically higher. Thus
-    $\textit{points-forward} \subseteq \textit{points-outside}$.
+  \item \textbf{points-to-foreign}: the source has an edge outside its
+    containing parent. At block granularity this is a block referencing
+    outside its metablock. At metablock granularity this is a metablock
+    referencing outside its superblock.
+  \item \textbf{points-forward}: the source has an edge to a numerically
+    higher destination region within the same superblock.
 \end{itemize}
 
-These are outbound summaries, not incoming RC counts and not allocation-age
-metadata. They are hints for deciding which source regions need the relation
-protocol; the matrices and precise trace remain authoritative.
+Both are outgoing and source-local. A store writes only the source row,
+never a distant target, which is what preserves locality. Both are
+mature-to-mature only; publication and OVC own the young and mixed paths.
+
+No bit is pointed-by at block or metablock granularity. The only
+pointed-by fact in the whole hierarchy is the superblock reference-count
+table. A row reached only from outside its parent therefore has no local
+incoming witness, and the closure must treat it as undiscovered rather
+than dead. Undiscovered is not dead.
 
 \section{Concurrency}
 \label{sec:strata-conc}

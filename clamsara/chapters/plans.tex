@@ -2,8 +2,9 @@
 \label{chap:plans}
 
 A plan binds spaces, allocators, barriers, a publication strategy, and a
-concurrency model into a complete collector. It is the object that names a point
-in the axis space (\Cref{chap:axes}).
+concurrency model into a complete collector. Its spaces are points in the
+axis space (\Cref{chap:axes}). The plan composes them and carries the
+whole-collector constraints.
 
 \section{Plan and constraints}
 
@@ -44,7 +45,7 @@ page dirtiness, and a selected concurrent-marking rule) or several read rules
 (Claimore composes the relocation LVB with the publication strategy's optional
 read/trap rule, in that order). The plan metaclass validates the constraints against the
 chosen spaces and the VM's capability tier at
-\code{finalize-inheritance}---e.g.\ \code{concurrency = :concurrent-relocate}
+\code{finalize-inheritance}. For example, \code{concurrency = :concurrent-relocate}
 requires \code{forwarding = :off-heap}, an LVB read rule, and either coloured
 pointers or the software-LVB path (T0 suffices; T1 adds multi-mapped colour
 views, T2 the fault-driven variant, \Cref{chap:vm-cap}); \code{scope $\neq$
@@ -68,13 +69,13 @@ exceed the VM's tier.
 \section{Phases}
 
 Collection proceeds through ordered phases via the \code{gc-phase} method
-combination: \code{prologue}, \code{mark}, \code{reclaim}, \code{compact},
-\code{checkpoint}, \code{release}, \code{epilogue}. A plan defines the phases it
-uses; the combination assembles the most-specific method per phase, wrapped by
-any \code{:around}. Note \code{reclaim} (not \code{sweep}): it dispatches to the
-space's policy (sweep, refcount-collect, or metadata search,
-\Cref{chap:heap}), so the plan loop is policy-agnostic. \code{checkpoint} is the
-persistence hook (\Cref{chap:persistence}).
+combination: \code{prologue}, \code{mark}, \code{weak}, \code{reclaim},
+\code{compact}, \code{checkpoint}, \code{release}, \code{epilogue}. A plan
+defines the phases it uses. The combination assembles the most-specific
+method per phase, wrapped by any \code{:around}. \code{reclaim} dispatches
+to the space's policy, so the plan loop is policy-agnostic. \code{weak}
+judges weak referents between mark and reclaim (\Cref{chap:weak}).
+\code{checkpoint} is the persistence hook (\Cref{chap:persistence}).
 
 \begin{lstlisting}[caption={Phase example (Immix).}]
 (defmethod plan-collect-phase :prologue ((p immix-plan) k)
@@ -87,17 +88,16 @@ persistence hook (\Cref{chap:persistence}).
     (record-gc-time (plan-stats p) (- (get-internal-run-time) t0))))
 \end{lstlisting}
 
-\section{The minor/major decision survives compilation}
+\section{The minor/major decision is compiled}
 
-Version~7 placed the minor-versus-major choice in an \code{:around} on
-\code{plan-collect}, which the compiled function-table dispatch bypassed. In
-Version~8 the decision is part of the \emph{compiled} \code{plan-collect} body
-itself, emitted by \code{compile-to-functions} (\Cref{chap:compilation}), so it
-holds before and after boot. The generational decision (minor count cap, nursery
-occupancy, mature-dead ratio) is computed from counters and stratum popcounts; in
-particular the mature-dead ratio is read from the block-live stratum
-(\code{s-fold popcount}), which exists \emph{without} a mature sweep---closing the
-Version~7 circularity where the trigger needed a count it refused to compute.
+The minor-versus-major choice is part of the compiled \code{plan-collect}
+body, emitted by \code{compile-to-functions} (\Cref{chap:compilation}), so it
+holds before and after boot. It must not live in a phase wrapper that the
+compiled dispatch can bypass. The generational decision (minor count cap,
+nursery occupancy, mature-dead ratio) is computed from counters and stratum
+popcounts. The mature-dead ratio is read from the block-live stratum
+(\code{s-fold popcount}), which exists without a mature sweep. The trigger
+does not need a count it has refused to compute.
 
 \section{Allocation-failure escalation}
 
@@ -115,7 +115,7 @@ so a private collection cannot loop into itself.
 \section{Mutator context and TLAB}
 
 Each thread has a \code{mutator-context} holding its TLAB cursor/limit, its
-allocators, its barrier, and---for thread-local plans---its private space.
+allocators, its barrier, and, for thread-local plans, its private space.
 Allocation is an inlined bump of the TLAB cursor; on exhaustion the slow path
 refills from the shared allocator (CAS on T0-with-CAS, lock otherwise). The tracer
 work queue is pre-sized and \emph{spills to immortal storage} on overflow rather

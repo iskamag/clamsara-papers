@@ -1,19 +1,17 @@
 \chapter{The Collectors}
 \label{chap:collectors}
 
-Each collector below is presented as a point in the axis space
-(\Cref{chap:axes}): its coordinates, then what is distinctive. The textbook
-collectors are deliberately terse---they are the degenerate corner---so that Iso,
-the C4/ZGC-style collector, and \claimore{} get the space they need.
+Each collector below is presented through its spaces, each a point in the
+axis space (\Cref{chap:axes}): its coordinates, then what is distinctive. The
+textbook collectors are deliberately terse. They are the degenerate corner.
+Iso, the C4/ZGC-style collector, and \claimore{} get the space they need.
 
 \section{The marking core (shared)}
 
 All tracing collectors share one work-queue marking loop, written once. The
-queue is a ring buffer in immortal storage; \textbf{on overflow it links a fresh
-immortal chunk or signals \code{heap-exhausted}---in no case does it drop a
-reference}. This closes the Version~7
-soundness hole, where \code{tracer-enqueue} merely warned and discarded live
-references, which could free reachable objects.
+queue is a ring buffer in immortal storage; on overflow it links a fresh
+immortal chunk or signals \code{heap-exhausted}. It never drops a
+reference, which would let a live object be reclaimed.
 
 \begin{lstlisting}[caption={Enqueue with immortal spill (no silent loss).}]
 (defun tracer-enqueue (tr ref)
@@ -31,7 +29,7 @@ individual object dead.
 \section{Textbook collectors}
 
 \begin{description}
-  \item[NoGC] contiguous / ---/ non-moving / global / STW. Bump-allocate; the
+  \item[NoGC] contiguous / none / non-moving / global / STW. Bump-allocate; the
     \code{prologue} signals \code{heap-exhausted}.
   \item[SemiSpace] contiguous / trace / STW-copy / global / STW. Cheney
     \cite{Cheney:1970:NML}; in-header forwarding; \code{release} swaps spaces.
@@ -81,31 +79,34 @@ first concrete build.
 
 \section{A C4/ZGC-style collector}
 
-\textbf{Coordinates:} mark-region / trace / concurrent-relocate / SATB write +
-LVB read / global / concurrent.
+\textbf{Coordinates:} mark-region / trace / concurrent-relocate /
+incremental-update mark through the LVB / global / concurrent.
 
-Concurrent compaction \cite{c4-2011,zgc}: mark concurrently with an SATB barrier
-(C4's own barrier is a Yuasa-style deletion log, SATB's immediate ancestor; the
-framework treats both as the same pre-write logging rule); relocate concurrently
-using an off-heap forwarding table and a self-healing load barrier
-(\Cref{chap:barriers}); colour bits carry mark/relocate state when the VM
-is a coloured-pointer VM, else side strata plus a software LVB. On a T1 VM it
-multi-maps colour views (\code{vm-map-alias}); on a T0 VM it runs the pure
-software-LVB path. All paths simulate against the software MMU.
+Concurrent compaction \cite{c4-2011,zgc} marks through the load-value
+barrier with incremental update. It does not use SATB. It relocates
+concurrently with an off-heap forwarding table and a self-healing load
+barrier (\Cref{chap:barriers}). Colour bits carry mark and relocate
+state on a coloured-pointer VM. A bare-pointer VM uses side strata and a
+software tag test. On a T1 VM it multi-maps colour views
+(\code{vm-map-alias}). On a T0 VM it runs the pure software path. All
+paths simulate against the software MMU.
 
 \begin{lstlisting}[caption={ZGC-style as configuration.}]
 (defplan zgcish
   :spaces (list (immix-space :name :default :moving :concurrent-relocate))
-  :constraints (write-barrier :satb  read-barrier :lvb
+  :constraints (read-barrier :lvb
                 forwarding :off-heap  concurrency :concurrent-relocate))
 \end{lstlisting}
+
+The marking is incremental update, so no marking write rule appears in
+the configuration. Generational C4 and ZGC add a store barrier only to
+track cross-generation references. SATB belongs to LXR (\Cref{chap:barriers}).
 
 \section{\claimore{}}
 
 \textbf{Coordinates:} sliding/OVC nursery + superblock hierarchy / mature
-mark/sweep with RC and matrix acceleration / rare concurrent Fine relocation /
-fused publication and metadata barrier / thread-owned nursery + shared mature /
-concurrent mature.
+mark-map-move with RC and matrix acceleration / fused publication and
+metadata barrier / thread-owned nursery + shared mature / concurrent mature.
 
 \claimore{} composes nearly every primitive in the framework:
 
@@ -122,22 +123,23 @@ concurrent mature.
     indices; mature relation metadata is separate. Publication resolves exact
     transitive private dependencies independently of the matrices.
   \item \textbf{Mature/Fine:} a write clears the metablock's Fine bit before the
-    store, after which mature GC considers it. Mature collection is concurrent
-    and normally non-moving; its matrix pass is optional. The allocator/collector
-    scheduler avoids a superblock with an active allocation reservation when
-    possible, without giving CPUs semantic ownership. Superblock RC is lazy but
-    reconciled exactly before release. Rare Fine compaction may relocate selected
-    victims with an off-heap table and fault/LVB grace period.
+    store, after which mature GC considers it. Mature reclamation runs mark,
+    map, and move in cost order (\Cref{sec:superblock}). Map is the common
+    case: it consolidates live blocks by page remapping with no copy, then
+    corrects the references the triage located. Move is the rare tail that
+    reads raw old objects and corrects references eagerly. Fine is survival
+    state, not a relocation target. Superblock RC is lazy but reconciled
+    exactly before release.
   \item \textbf{Persistence:} Percival snapshots the image directly with COW;
     its fence targets microseconds and page commits complete asynchronously over
     milliseconds. It never serializes the object graph or forces relation cleanup.
   \item \textbf{Concurrency:} ordinary nursery collection pauses its owning
-    thread. A concurrent mature trace must explicitly select SATB or incremental
-    update; this choice, the publication strategy, and the MGC physical action
-    remain experimental parameters.
+    thread. A concurrent mature trace must explicitly select snapshot or
+    incremental update. That choice, the publication strategy, and the
+    MGC physical action remain experimental parameters.
 \end{itemize}
 
-\begin{lstlisting}[caption={\claimore{} as configuration (open choices shown).}]
+\begin{lstlisting}[caption={\claimore{} as configuration.}]
 (defplan claimore
   :spaces (list (sliding-nursery  :name :nursery :scope :thread :moving :sliding-ovc)
                 (superblock-space :name :mature))
@@ -151,13 +153,14 @@ concurrent mature.
   :requires-tier :t2)
 \end{lstlisting}
 
-\claimore{} is the stress test for the whole framework: if every line above is
-pure configuration over swappable primitives---and it is, by construction of the
-preceding chapters---then the axes hold.
+\claimore{} is the stress test for the whole framework. If every line above is
+pure configuration over swappable primitives, and it is by construction, then
+the axes hold.
 
 \section{What proves the framework general}
 
 The same marking core, the same stratum operations, the same barrier compiler,
-and the same publication protocol serve NoGC and \claimore{} alike. No collector
-above introduces a mechanism the others cannot name. That is the concrete,
-checkable meaning of ``general and extensible'' for \clamsara{}.
+and the same publication protocol serve NoGC and \claimore{} alike. The
+worked examples are configurations over those shared parts, not separate
+implementations. That is the concrete meaning of ``general and extensible''
+for \clamsara{}.

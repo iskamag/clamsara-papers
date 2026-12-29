@@ -6,7 +6,7 @@ nothing special. C4/ZGC needs userspace virtual memory: multiple virtual
 mappings of one physical page, and the ability to protect pages. \claimore{} is
 built around ring-0 access: it installs page-fault handlers and rewrites page
 tables directly. The problem this chapter solves is how to admit all three
-\emph{cleanly}, and---crucially---how to keep every one of them
+\emph{cleanly}, and, crucially, how to keep every one of them
 \emph{simulatable}.
 
 \section{The principle}
@@ -111,7 +111,7 @@ acceptable in a simulator):
 \end{lstlisting}
 
 \code{vm-map-alias} inserts a second virtual page pointing at the same physical
-page---so a ZGC ``remapped view'' and a ``marked view'' of the same object are
+page, so a ZGC ``remapped view'' and a ``marked view'' of the same object are
 two virtual addresses translating to one cell. \code{vm-remap} repoints a virtual
 page at a freshly compacted physical page. \code{vm-install-fault-handler} sets
 \code{mmu-handler}. The collector code is byte-for-byte the same as on Mezzano;
@@ -203,17 +203,22 @@ stop-the-world or concurrent:
 \toprule
 Phase & Mode & Action \\
 \midrule
-\code{:initial-mark} & STW & Install the snapshot (SATB barriers armed), scan
-  roots into the mark queue. \\
+\code{:initial-mark} & STW & Arm the marking rule, scan roots into the mark
+  queue. \\
 \code{:concurrent-mark} & concurrent & Drain the mark queue while mutators run;
-  the SATB barrier captures overwritten references. \\
-\code{:remark} & STW & Drain the SATB queue, finish marking. \\
+  the marking rule captures mutation. \\
+\code{:remark} & STW & Drain the captured mutation, finish marking. \\
 \code{:relocate} & concurrent & Copy live objects, install forwarding, recolour
   or protect from-space. \\
 \code{:remap} & concurrent & Update stale references through the load barrier. \\
 \bottomrule
 \end{tabular}
 \end{center}
+
+The marking rule is plan-declared. A snapshot rule is a pre-write log. An
+incremental-update rule marks through the load barrier. Both appear in the
+same phase machine position. C4 and ZGC select incremental update; LXR
+selects snapshot (\Cref{chap:barriers}).
 
 The phase list is plan-declared; a stop-the-world collector uses only the STW
 phases. Every transition between concurrent and STW occurs at a safepoint, so
@@ -222,7 +227,7 @@ is collector-owned; the VM provides only the safepoint that gates transitions.
 
 \subsection{Work packets and the scheduler}
 
-The unit of parallel GC work is a \emph{work packet}: a preallocated record---a
+The unit of parallel GC work is a \emph{work packet}: a preallocated record, a
 function designator plus a description of the region it touches. The scheduler
 distributes packets to workers; idle workers steal from busy ones. Work packets
 come from a pre-sized pool in immortal storage, never from the Lisp heap (a
@@ -246,10 +251,11 @@ are the soundness conditions for concurrent collection and persistence; the
 simulator's sanity checker asserts them at every phase and fence boundary.
 
 \begin{description}
-  \item[SATB snapshot.] Before the concurrent marker reads the heap, the SATB
-    barrier is installed on every mutator. A reference overwritten during
-    concurrent marking is enqueued and traced. No object reachable at the
-    snapshot is missed.
+  \item[Snapshot preservation.] For a snapshot-marking plan, the pre-write
+    barrier is installed on every mutator before the concurrent marker reads
+    the heap. A reference overwritten during marking is enqueued and traced.
+    No object reachable at the snapshot is missed. An incremental-update plan
+    preserves the strong tricolour invariant instead, through the load barrier.
 
   \item[Relocate-vs-mutate ordering.] During concurrent relocation, a mutator
     reading a reference sees the new copy or is healed. On a coloured-pointer VM,
@@ -263,11 +269,13 @@ simulator's sanity checker asserts them at every phase and fence boundary.
     read-guarded DLG for the lazy strategy and trap Variant~B (every
     public-to-private edge is registered/pinned before exposure and intercepted
     by the read rule or a trapping stand-in (\Cref{chap:locality}). Before
-    private reclaim, the owner seals and drains the active publication epoch;
-    racing publications join that epoch, wait, or publish directly to shared
-    storage. From-space is not released until this closing handshake finishes.
-    At every safepoint the declared form holds,
-    so a private region can be collected independently.
+    private reclaim, the owner seals the epoch, full-fences, waits for the
+    active-publisher count to reach zero, and drains the published-roots
+    set. A publisher that observes the seal copies the single object into
+    owner-owned evacuation storage. The
+    handshake is \Cref{sec:publication-handshake}; there is no drain-twice.
+    At every safepoint the declared form holds, so a private region can be
+    collected independently.
 
   \item[Snapshot fence.] At the checkpoint safepoint, the heap's reference state
     is consistent: in-flight relocation is quiesced (drained or exposed), and all
@@ -293,7 +301,7 @@ On a coloured-pointer VM, \code{ref-strip} yields the bare address and the
 colour bits carry marking/relocation state; the simulator models colour as high
 bits of the word index, masked by \code{ref-strip}. On a VM without coloured
 pointers, a plan that wants colour must fall back to side strata
-(\Cref{chap:strata}) plus a software load barrier---again, the plan declares both
+(\Cref{chap:strata}) plus a software load barrier. Again, the plan declares both
 and the compiler chooses.
 
 \section{Mezzano backing}

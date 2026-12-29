@@ -62,7 +62,7 @@
 
 \title{\textbf{\clamsara{}}: A Composable, MOP-Based\\
 Garbage Collection Framework for Common Lisp\\
-\large (Version~8)}
+\large (Version~9)}
 \author{Iska Mag}
 \date{\today}
 
@@ -74,13 +74,15 @@ Garbage Collection Framework for Common Lisp\\
 \noindent
 \clamsara{} is a composable garbage-collection framework for Common Lisp. Like
 MMTk, it decomposes collectors into interchangeable parts so that many algorithms can
-be built, simulated, compared, and deployed from shared components. Version~8
-reorganises the framework around an explicit set of \emph{design axes} and widens
+be built, simulated, compared, and deployed from shared components. This
+specification organises the framework around an explicit set of \emph{design
+axes} and widens
 its target set: in addition to the textbook collectors, it must express
 request-private collection (Iso), concurrent compaction with a load barrier
-(C4/ZGC), and \claimore{}---a thread-local, persistence-first collector for
+(C4/ZGC), and \claimore{}, a thread-local, persistence-first collector for
 Mezzano with a reference-counted superblock hierarchy. The unifying claim is
-that each of these is a \emph{point} in the axis space, and that every axis is a
+that each collected region is a \emph{point} in the axis space, and that every
+axis is a
 swappable primitive a developer may branch through the metaobject protocol. A
 software-emulated virtual-memory layer keeps even the most hardware-dependent
 collector fully simulatable.
@@ -94,7 +96,8 @@ collector fully simulatable.
 \input{chapters/axes}
 \input{chapters/philosophy}
 
-%% --- Part II: The substrate ---
+%% --- Part II: The execution model and substrate ---
+\input{chapters/execution-model}
 \input{chapters/vm-capabilities}
 \input{chapters/memory}
 \input{chapters/strata}
@@ -120,6 +123,7 @@ collector fully simulatable.
 \input{chapters/weak}
 \input{chapters/testing}
 \input{chapters/related}
+\input{chapters/coverage}
 \input{chapters/glossary}
 
 \bibliographystyle{alpha}

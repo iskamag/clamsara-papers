@@ -17,10 +17,21 @@ for \Cref{chap:locality}. The lazy read-barrier publication lineage
 framework makes swappable.
 
 \section{C4, ZGC, and LXR}
-C4 \cite{c4-2011} and ZGC \cite{zgc} contribute the load-value barrier, coloured
-pointers, and concurrent relocation, which drive the in-pointer metadata location
-and the read-barrier axis. LXR \cite{lxr2022} informs the reference-counting
-policy and its backup trace, used by the \claimore{} superblock level.
+C4 \cite{c4-2011} and ZGC \cite{zgc} contribute the load-value barrier,
+coloured pointers, and concurrent relocation. Their marking is incremental
+update through the load barrier, not a snapshot write log. LXR \cite{lxr2022}
+contributes snapshot-at-the-beginning reasoning for a reclaiming trace and a
+reference-counting policy with a backup trace. \claimore{} borrows both the
+incremental-update load barrier and the count-plus-trace division.
+
+\section{Remapping compaction}
+The Mapping Collector \cite{wegiel2008mc} reclaims and consolidates free
+space by virtual page remapping, avoiding object copies, and reports that
+dead clusters make page-granular reclamation practical. \clamsara{} keeps the
+no-copy property: it remaps live blocks into contiguous ranges and corrects
+the references into them, so no object is copied during map. The VM owns page
+tables natively and free is expressed by setting bitmap bits. Hard moves
+follow the C4 path and run only when remapping cannot restore a tidy heap.
 
 \section{Persistence}
 TreeSLS \cite{treesls2023} motivates coupling persistence to the components that

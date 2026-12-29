@@ -1,10 +1,10 @@
 \chapter{Design Axes}
 \label{chap:axes}
 
-This chapter is the spine of Version~8. A collector in \clamsara{} is not a
-bespoke class; it is a \emph{point} in a space of seven axes. Each axis is a
-small set of primitives, and a concrete collector chooses one (or, per space, a
-few) primitives on each axis. The axes are not formally orthogonal: a moving
+This chapter is the spine of \clamsara{}. A collected region is not a
+bespoke class; it is a \emph{point} in a space of seven axes. A plan composes
+points. Each axis is a small set of primitives, and a region chooses one
+primitive on each axis. The axes are not formally orthogonal: a moving
 model selects the barriers and forwarding location it requires, and a
 concurrency model constrains both. They are, however, \emph{independently
 declarable, jointly constrained}: the validation machinery
@@ -42,10 +42,10 @@ superblock   & hierarchical    & Claimore mature space \\
 \end{center}
 
 Mark-region remains the substrate for Immix, Iso, and ZGC-like plans. Claimore's
-nursery is different: it is a thread-private sliding/OVC space, grown in
-metablock units. Its mature space is the independent hierarchy
-(superblock $\supset$ metablock $\supset$ block), detailed in
-\Cref{chap:heap}.
+nursery is different: it is a thread-private sliding space collected by
+offset-vector compaction (OVC), grown in metablock units. Its mature space is
+the independent hierarchy (superblock $\supset$ metablock $\supset$ block),
+detailed in \Cref{chap:heap}.
 
 \subsection{Axis 2: Metadata location}
 
@@ -84,12 +84,17 @@ How a space decides what is dead. Per space, not per plan.
   \item \textbf{Metadata-assisted search}: Claimore's matrices are an optional
   coarse accelerator. They produce a candidate live-block/metablock set; the
   precise nursery OVC or mature trace remains the authority for object liveness.
+  \item \textbf{Hierarchical}: the superblock hierarchy composes trace,
+    reference counting, and search at three region granularities
+    (\Cref{chap:heap}). Each level names its own release predicate and the
+    precise trace remains the liveness authority.
   \item \textbf{Generational discrimination} is a \emph{modifier} on tracing
     (a log bit splits young from old), not a separate policy.
 \end{itemize}
 
-Version~7 assumed tracing everywhere. Making reclamation an explicit axis is what
-admits \claimore{}'s mixed hierarchy, where different levels reclaim differently
+Every reclamation policy is explicit, so a space can be traced at one
+granularity and reference-counted at another. This is what admits
+\claimore{}'s mixed hierarchy, where different levels reclaim differently
 (\Cref{chap:heap}).
 
 \subsection{Axis 4: Moving model}
@@ -97,18 +102,21 @@ admits \claimore{}'s mixed hierarchy, where different levels reclaim differently
 Whether and how objects relocate. Per space, and possibly per cycle.
 
 \begin{itemize}
-  \item \textbf{Non-moving}: MarkSweep, \claimore{} mature objects, the ZGC mark
-    phase.
+  \item \textbf{Non-moving}: MarkSweep, the ZGC mark phase.
+  \item \textbf{Map}: remap compaction consolidates live blocks by
+    repointing page tables, freeing whole metablocks with no copy, then
+    corrects the references the triage located.
   \item \textbf{Stop-the-world copy}: SemiSpace (Cheney), copying nurseries.
+  \item \textbf{Opportunistic copying}: moving objects when convenient and
+    leaving them in place otherwise, on a mark-region heap (Immix, Iso).
   \item \textbf{Sliding/OVC}: Claimore first probes the nursery matrix. Enough
   recognised-dead storage selects MGC and its optional granule offset vector; too
   little selects precise OVC and object offsets. Capacity, granule, graph dimension,
   probe boundary, and threshold are benchmark parameters. OVC also refreshes nursery
   relation metadata invalidated by mutation or physical renumbering.
-  \item \textbf{Concurrent relocate}: C4/ZGC---off-heap forwarding plus a
-  self-healing load barrier; mutators run during relocation. Claimore's Fine
-  collector may use this protocol for selected victims; this is distinct from
-  the Fine/Mature persistence-state bit.
+  \item \textbf{Move}: C4/ZGC uses off-heap forwarding plus a self-healing load
+  barrier, and mutators run during relocation. Claimore runs this only as the
+  rare hard tail, distinct from the Fine/Mature persistence-state bit.
 \end{itemize}
 
 The moving model \emph{selects} which barriers (Axis~5) and which forwarding
@@ -124,7 +132,8 @@ A barrier is a triple \code{(metadatum, trigger, transfer)}; a plan declares a
 \paragraph{Write barriers.}
 \code{none} (SemiSpace, MarkSweep, Immix);
 \code{card} / points-to-younger (generational);
-\code{SATB} or incremental-update logging (concurrent marking);
+\code{SATB} (LXR-style pre-write log) or incremental-update (C4/ZGC-style,
+mark through the load barrier) for concurrent marking;
 \code{field-log/RC} delta buffers (generic object RC);
 \code{publication} (Iso and Claimore, see Axis~6); and Claimore's fused
 Fine-demotion, relation, lazy-superblock-RC, and page-dirty rule. Under DLG-r,
@@ -145,21 +154,20 @@ Who may collect a region and who may touch it.
   \item \textbf{Thread-local / request-private}: Iso and the \claimore{}
     nursery. A private region collects without a global pause, which requires a
     \emph{publication invariant}: no \emph{unguarded} public-to-private
-    reference---strong DLG, or its read-guarded form
+    reference: strong DLG, or its read-guarded form
     (\Cref{chap:locality}). The invariant is maintained by a publication
     strategy (\Cref{chap:locality}), of which several exist and which
     \claimore{} treats as an experimental parameter.
 \end{itemize}
 
-This axis is absent from Version~7 and is the core of the thread-local-pause goal
-shared by Iso and \claimore{}.
+This axis is the core of the thread-local-pause goal shared by Iso and
+\claimore{}.
 
 \subsection{Axis 7: Concurrency / pause model}
 
-\code{stop-the-world}; \code{concurrent-mark} (SATB-based);
-\code{concurrent-relocate} (C4/ZGC, load barrier plus remap). The safepoint
-mechanism is a VM concern (\Cref{chap:vm-cap}); the plan declares which polls and
-barriers it needs.
+\code{stop-the-world}; \code{concurrent-mark}; \code{concurrent-relocate}
+(C4/ZGC, load barrier plus remap). The safepoint mechanism is a VM concern
+(\Cref{chap:vm-cap}); the plan declares which polls and barriers it needs.
 
 \section{Target collectors as points in the space}
 
@@ -183,8 +191,8 @@ MarkSweep & free-list & trace & non-moving & none & global & STW \\
 Immix & mark-region & trace & opportunistic & none & global & STW \\
 GenImmix & mark-region & trace+gen & oppo.\ (nursery) & card & global & STW \\
 \textbf{Iso} & mark-region & trace & opportunistic & publication & private & STW-local \\
-\textbf{C4/ZGC} & mark-region & trace & conc.\ relocate & SATB & global & concurrent \\
-\textbf{\claimore{}} & sliding nursery + superblock & RC / search / trace & OVC + rare Fine relocate & publication + metadata & thread nursery, shared mature & concurrent mature \\
+\textbf{C4/ZGC} & mark-region & trace & conc.\ relocate & none & global & concurrent \\
+\textbf{\claimore{}} & sliding nursery + superblock & RC / search / trace & sliding + map + rare move & publication + metadata & thread nursery, shared mature & concurrent mature \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -193,9 +201,9 @@ The table elides Axis~2 (metadata location) and the read-barrier component of
 Axis~5 for space; both follow from the moving model and are specified per
 collector in \Cref{chap:collectors}.
 
-The framework is ``done'' when each column is a real, swappable primitive and the
-rows above are pure configuration. That is the operational definition of generality
-for this project, and the rest of the document builds the columns.
+The framework is satisfied when each column is a real, swappable primitive and
+the rows above are pure configuration. That is the operational definition of
+generality for this project, and the rest of the document builds the columns.
 
 \section{Consequences carried into the rest of the spec}
 

@@ -12,12 +12,12 @@ hot path progressively replaced by generated code.
     classes on any conforming CL host. Ordinary CLOS.
   \item[2. Simulator development.] Run the suite against the simulator VM, whose
     heap and strata are host vectors and whose virtual memory is the software MMU
-    (\Cref{chap:vm-cap}). Every collector---including ring-0 \claimore{}---runs
+    (\Cref{chap:vm-cap}). Every collector, including ring-0 \claimore{}, runs
     here.
   \item[3. Boot compilation.] \code{boot-gc} resolves the axes and emits the
-    function table (\Cref{chap:compilation}). After this, collection runs without
-    CLOS dispatch, to the compilation boundary defined in
-    \Cref{chap:compilation}.
+    function table (\Cref{chap:compilation}). Stage one removes dispatch at the
+    phase layer. Stage two splices the inner fragments and closes the boundary
+    to \code{ref-u64}.
   \item[4. Bridge.] The target loader creates bridge classes representing target
     MOP classes; the framework dispatches on them while still running on the host.
   \item[5. Target memory.] \code{ref-u64} switches from vector access to raw
@@ -48,9 +48,8 @@ simulator boots on Mezzano if Mezzano's tier is sufficient; the metaclass check
 
 \section{The Maclina simulator}
 
-The existing Maclina VM integration (the bytecode simulator under \code{src/vm})
-is the one component carried forward from earlier \clamsara{} code. It provides a
-real Lisp object graph to collect, driving the framework with realistic
+The Maclina VM integration, the bytecode simulator under \code{src/vm},
+drives the framework with a real Lisp object graph, so workloads use realistic
 allocation and mutation rather than synthetic traces.
 
 \section{Non-CL targets}

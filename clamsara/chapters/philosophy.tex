@@ -3,24 +3,26 @@
 
 \section{MOP for structure, compilation for the hot path}
 
-The metaobject protocol is used to \emph{describe} collectors and to
-\emph{branch} primitives: metaclasses validate invariants at
-class-finalization time, method combinations express collection phases, and
-mixins select primitive implementations on each axis (\Cref{chap:axes}). None of
-this dispatch survives into the collection hot path. At boot time, each component
-contributes lambda forms through \code{compile-to-functions}; the plan aggregates
-and compiles them (\Cref{chap:compilation}). After boot, collection is plain
-compiled calls---which is mandatory on Mezzano, where CLOS is unavailable in
-supervisor threads.
+The metaobject protocol describes collectors and branches primitives.
+Metaclasses validate invariants at class-finalization time. Method
+combinations express collection phases. Mixins select primitive
+implementations on each axis (\Cref{chap:axes}). None of this dispatch
+survives into the collection path.
 
-The slogan: \emph{the MOP composes the collector once; the compiler runs it many
-times.}
+This is the two-world rule of \Cref{sec:worlds}. At boot each component
+contributes lambda forms through \code{compile-to-functions}. The plan
+aggregates and compiles them (\Cref{chap:compilation}). After boot,
+collection is plain function calls. Mezzano has no CLOS in supervisor
+threads, so this is availability, not optimisation.
+
+The slogan: the MOP composes the collector once. The compiler runs it
+many times.
 
 \section{Primitives are branched, not hardcoded}
 
 Each axis in \Cref{chap:axes} is realised as a small protocol plus a set of mixin
-classes. A new primitive---a new publication strategy, a new metadata location, a
-new space structure---is a new class that implements the protocol and is selected
+classes. A new primitive, a new publication strategy, a new metadata location, a
+new space structure, is a new class that implements the protocol and is selected
 by composition. The validation machinery (metaclasses) checks that the
 combination is coherent before any code is generated. This is how the framework
 stays extensible without a privileged set of ``blessed'' collectors.
@@ -56,7 +58,7 @@ behaviour, barrier set, forwarding requirements, scope) are \emph{plan}
 constraints, while properties of a single region (does it move objects, does it
 accept copies, is it mixed-age, what is its reclamation policy) are \emph{space}
 constraints. The separation lets one plan compose spaces with independent
-behaviours---a copying nursery beside a non-moving mature space---without special
+behaviours, a copying nursery beside a non-moving mature space, without special
 cases.
 
 \section{Metaclasses}

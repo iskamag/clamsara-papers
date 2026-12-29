@@ -1,55 +1,59 @@
 \chapter{Barriers}
 \label{chap:barriers}
 
-A barrier observes (and sometimes redirects) mutator memory operations. This is
-Axis~5 of \Cref{chap:axes}. Version~8 treats a barrier as data: a triple
-\code{(metadatum, trigger, transfer)}. A plan declares a \emph{list} of triples;
-the boot compiler fuses them into one straight-line sequence with no generic
-dispatch on the hot path (\Cref{chap:compilation}).
+A barrier observes a mutator memory operation. Sometimes it redirects the
+operation. This is Axis~5 of \Cref{chap:axes}. A barrier is data: a
+triple \code{(metadatum, trigger, transfer)}. A plan declares a list of
+triples. The boot compiler fuses them into one straight-line sequence
+with no generic dispatch on the hot path (\Cref{chap:compilation}).
 
 \begin{lstlisting}[caption={Barrier as configuration.}]
 (defstruct barrier-rule
-  metadatum   ; which stratum / location the rule touches
+  metadatum   ; which stratum or location the rule touches
   trigger     ; :ref-write :ref-read :alloc
-  transfer)   ; a lambda-form spliced into the compiled barrier
+  transfer)   ; a lambda form spliced into the compiled barrier
 \end{lstlisting}
 
 \section{Write barriers}
 
-Invoked on a reference store, the fused barrier reads the pre-store value,
-reserves lossless capacity for every rule that may emit a record, resolves or
-publishes the candidate replacement, fills the reserved records, and performs
-one release store. Reservation failure spills, forces a handshake/rescan, or
-fails the allocation; it never drops an edge. Publication therefore installs
-its replacement once, and marking/RC rules see the correct old and replacement
-values.
+A write barrier runs on a reference store. The fused sequence reads the
+pre-store value, reserves lossless capacity for every rule that may emit
+a record, resolves or publishes the replacement, fills the reserved
+records, and performs one release store. Reserve failure spills, forces a
+handshake, or fails the allocation. It never drops an edge. Publication
+installs its replacement once, and the marking and RC rules see the
+correct old and replacement values.
 
-Collector-internal stores may bypass this path only when the copying/relocation
-phase explicitly establishes the corresponding publication, RC, relation,
-occupancy, Fine/Mature, and dirty-page metadata before exposing the copy.
+Collector-internal stores may bypass this path only when the relocation
+phase has already established publication, RC, relation, occupancy,
+Fine/Mature, and dirty-page state for the copy before it is exposed.
 
 \subsection{None}
-SemiSpace, MarkSweep, Immix, NoGC. No rule.
 
-\subsection{Card / points-to-younger}
-Generational plans. Marks the source's card
-(or block) dirty when an old object is made to point at a young one. (The
-\claimore{} nursery's inbound remembered set is the \emph{published-roots set}
-of \Cref{chap:locality}, not a card stratum.)
+SemiSpace, MarkSweep, Immix, and NoGC install no rule.
+
+\subsection{Card}
+
+Generational plans mark the source card when an old object is made to
+point at a young one. The \claimore{} nursery inbound set is the
+published-roots set of \Cref{chap:locality}, not a card stratum.
 
 \begin{lstlisting}[caption={Card rule transfer.}]
 (when (and (vm-object-old-p vm src) (vm-object-young-p vm new))
   (s-set-bit card-stratum src))
 \end{lstlisting}
 
-Card scanning iterates set cells (\code{s-for-set-cells}), finds object starts,
-and reports slots pointing into the collected generation. Dirty-page derivation
-for persistence is \code{s-project} from the card stratum to the page stratum
+Card scanning iterates set cells, finds object starts, and reports slots
+into the collected generation. Persistence derives its dirty page set by
+\code{s-project} from the card stratum to the page stratum
 (\Cref{chap:persistence}).
 
-\subsection{SATB (snapshot-at-the-beginning)}
-Concurrent marking \cite{Dijkstra:1976:ODP}. Captures the pre-write value so the
-marker sees the graph as it was when marking began.
+\subsection{Snapshot-at-the-beginning}
+
+Snapshot-at-the-beginning (SATB) is a pre-write log. On a store it
+records the overwritten value. The marker then sees the graph as it was
+when marking began. This is the Yuasa lineage that LXR uses for its
+reclaiming trace \cite{lxr2022}, and it is a plan-visible choice here.
 
 \begin{lstlisting}[caption={SATB rule transfer.}]
 (let ((prev (vm-object-reference vm src slot)))
@@ -57,122 +61,157 @@ marker sees the graph as it was when marking began.
     (satb-enqueue barrier prev)))
 \end{lstlisting}
 
-\subsection{Field-log / superblock RC}
+SATB is not what C4 or ZGC do. C4 and ZGC mark through their load
+barrier and use incremental update, not a write log. See
+\Cref{sec:load-barriers}.
 
-A generic object-RC plan may log exact old/new referents. Claimore does not run
-that rule on every field: its RC unit is a cross-superblock pointer slot. A new
-cross-superblock target is accounted before the pointer is exposed (or release
-of the target is inhibited); decrements may be deferred so the table is
-conservatively high. Before releasing a zero-count candidate, Claimore seals
-pending source changes and reconciles the exact cross-superblock indegree.
-Matrix and summary bits cannot substitute for this multiplicity check, and the
-precise mature trace handles cycles. This is the lazy superblock rule, not a
-per-object integer-delta remset.
+\subsection{Superblock reference counting}
+
+\claimore{} does not run a per-field object reference-count rule. Its
+counting unit is a cross-superblock pointer slot. A new cross-superblock
+target is accounted before the pointer is exposed, or the target's
+release is inhibited. Decrements may be deferred, so the table is
+conservatively high. Before a zero-count release, \claimore{} seals
+pending source changes and reconciles the exact cross-superblock
+in-degree.
+
+The count is a release predicate. It says a superblock may be folded
+once reconciled. It does not prove any object dead. The precise mature
+trace is the liveness authority, and it also handles cycles.
 
 \subsection{Publication}
-Iso and \claimore{}. Maintains the invariant that no public object references a
-private one. Fires when a private object is about to become reachable from a
-public source. The \emph{strategy} that responds---eager closure, lazy read
-barrier, or trap/error-copy---is pluggable and is the subject of
-\Cref{chap:locality}; here we only note the trigger.
+
+Iso and \claimore{} maintain the invariant that no public object
+references a private one. The rule fires when a private object is about
+to become reachable from a public source. The responding strategy is
+pluggable and is specified in \Cref{chap:locality}. Here we note only
+the trigger.
 
 \begin{lstlisting}[caption={Publication trigger.}]
 (when (and (vm-public-source-p vm src) ; public object or public root
            (not (vm-object-is-public-p vm new)))
-  (publish barrier new))   ; returns the replacement the store will write:
-                           ; the public copy (trap A), the stand-in (trap B),
-                           ; or NEW itself (eager, lazy)
+  (publish barrier new))   ; returns the replacement the store writes
 \end{lstlisting}
 
-The rule does not write the slot. The fused sequence accounts for the final
-replacement and stores it once. Claimore composes publication with Fine demotion,
-relation/occupancy maintenance, lazy superblock RC, dirty-page notification, and
-the mature marking protocol; the publication strategy and SATB-versus-
-incremental-update choice remain plan parameters rather than being hidden by a
-single \code{:rc} field log.
+The rule does not write the slot. The fused sequence accounts for the
+final replacement and stores it once.
 
-Under a read-guarded strategy (\Cref{chap:locality}), the rule additionally
-records the published object and its guarded outgoing slots in the private
-space's \emph{published-roots set}, the per-thread remembered set of guarded
-inbound edges that the private collection scans.
+Under a read-guarded strategy the rule also records the published object
+and its guarded outgoing slots in the owner's published-roots set. That
+set is the owner's remembered set of guarded inbound edges
+(\Cref{chap:locality}).
 
-\subsection{Claimore metadata maintenance}
+\subsection{\claimore{} metadata maintenance}
 
-A private nursery source uses owner-local metadata: it adds the new relation bit
-before the pointer store, marks the configured source graph node dirty when an old
-relation may have disappeared, and independently marks the physical page dirty for
-Percival. The logical graph granule is a benchmark parameter and may cover several
-pages. No shared RC, Fine bit, or mature invalidation epoch is involved. The matrix
-probe consumes the resulting conservative graph; OVC later refreshes dirty rows and
-relations whose physical indices changed during sliding.
+A private nursery store uses owner-local metadata. It adds the relation
+bit before the pointer store, marks the source graph node dirty when an
+old relation may have vanished, and marks the physical page dirty for
+Percival. No shared RC, Fine bit, or mature invalidation epoch is
+involved.
 
-Before exposing a write into shared Claimore storage, the fused rule:
+A store that exposes a write into shared \claimore{} storage runs four
+steps in the fused rule.
 
 \begin{enumerate}
-  \item clears the source metablock's Fine bit if set and marks the page dirty;
-  \item accounts for a new cross-superblock target or inhibits its release;
-  \item sets every newly required mature block/metablock relation and outbound
-    summary, or marks the relation conservatively unknown; and
-  \item publishes the final pointer with one release store.
+  \item Clear the source metablock's Fine bit if set, and mark the page
+    dirty.
+  \item Account for a new cross-superblock target or inhibit its
+    release.
+  \item Set each newly required mature block and metablock relation and
+    outbound summary, or mark the relation conservatively unknown.
+  \item Publish the final pointer with one release store.
 \end{enumerate}
 
-A write cannot directly clear an overwritten matrix bit. Its stale one is safe,
-while a missing new bit is not. Nursery OVC provides periodic deletion repair;
-the lossless long-lived mature deletion/saturation protocol remains open
-(\Cref{sec:relation-epochs}). A concurrent precise mature trace separately
-selects SATB or incremental-update semantics before object reclamation.
+A write cannot clear an overwritten matrix bit. Its stale bit is safe. A
+missing new bit is not. Nursery OVC supplies the periodic deletion
+repair. The mature deletion protocol is a Claimore design parameter
+(\Cref{sec:relation-epochs}). A concurrent precise mature trace selects
+snapshot or incremental-update semantics before it reclaims.
 
-\section{Read / load barriers}
+\section{Read and load barriers}
+\label{sec:load-barriers}
 
-Most plans have no read barrier; Iso \emph{deliberately} avoids one because read
-barriers are costly in Java \cite{iso2025}. C4/ZGC \cite{c4-2011,zgc} depend on
-one: the \emph{load-value barrier} (LVB), which is self-healing.
+Most plans install no read barrier. Iso avoids one on purpose
+\cite{iso2025}.
 
-\begin{lstlisting}[caption={LVB rule transfer (self-healing).}]
+C4 and ZGC depend on the load-value barrier (LVB)
+\cite{c4-2011,zgc}. The LVB is self-healing. On load it checks the
+reference. If the reference is stale it heals the value.
+
+\begin{lstlisting}[caption={LVB rule transfer.}]
 (defun lvb (vm slot-addr reference)
   (if (ref-good-colour-p vm reference)
       reference
-      (let ((healed (heal vm reference)))        ; consult forwarding table,
-        (setf (ref-u64 vm slot-addr) healed)     ; update the slot in place,
-        healed)))                                ; and return the good reference
+      (let ((healed (heal vm reference)))        ; forwarding table
+        (setf (ref-u64 vm slot-addr) healed)     ; heal the writable slot
+        healed)))                                ; return the good value
 \end{lstlisting}
 
-On a coloured-pointer VM (\Cref{chap:vm-cap}) \code{ref-good-colour-p} is a cheap
-bit test; \code{heal} follows the off-heap forwarding table and recolours.
-\code{heal} is idempotent, so concurrent healing of the same slot is safe. On a
-VM without colour bits, the same rule compiles to a software test against a side
-stratum plus a forwarding-table lookup---slower, but functionally identical and
-fully simulatable.
+\code{heal} follows the forwarding table and is idempotent. Concurrent
+heal of the same slot is therefore safe.
 
-\paragraph{Fault-driven variant (T2).} A selected victim page may be
-protected so stale reads and writes fault and heal through its forwarding table.
-Healing one reference does \emph{not} unprotect the old page: other stale
-references may remain. The page stays protected (or is safely remapped) and the
-victim table remains live until the relocation epoch's grace condition closes.
-Claimore's concurrent Fine experiment declares both this fault path and a full
-software-LVB fallback.
+The corrected value does not depend on the slot write. A reference held
+in a register or stack slot cannot be healed in place. The rule returns
+a corrected value and, where the slot is writable and atomic, heals the
+slot too. Correctness of the returned value never waits on the slot
+write.
+
+\subsection{Where each read mechanism lives}
+\label{sec:two-read-mechanisms}
+
+A trap and a checked load are different mechanisms, and they live in
+different places.
+
+\begin{description}
+  \item[Typed slot access.] Public loads on a DLG plan run through the
+    type system. Reading a reference slot dispatches on the object's
+    tag. A stale or poisoned reference carries a distinct tag, so a
+    checked access signals, the handler follows the forwarding entry,
+    and the slot heals. On the simulator the same test is written out as
+    a tag check, because the host heap has no type dispatch.
+  \item[Fault backstop.] The nursery uses a trap for the rare foreign
+    read of a slid object. A stale read faults, the handler heals the
+    slot, and the mutator resumes. The event is rare, so the trap is
+    cheap in aggregate.
+\end{description}
+
+Mature relocation does proper correction instead of a lazy trap.
+A move rewrites references eagerly, so no mature read needs a fault.
+The trap is the private nursery's backstop, not a per-site public-load
+choice. Map corrects every remapped reference before the old range is
+reused, so it needs no read rule or trap.
+
+C4 and ZGC mark through the LVB. Their marking is incremental update.
+A mutator load can install a white reference behind the mark frontier,
+so the LVB colours or marks the loaded object before the mutator uses
+it. There is no marking write log. Generational C4 and ZGC add a store
+barrier only to track cross-generation references, not to snapshot the
+graph. This correction matters: SATB is LXR's mechanism, not theirs.
 
 \section{Barrier compilation and per-mutator state}
+\label{sec:barrier-compilation}
 
-Each \code{mutator-context} (\Cref{chap:plans}) holds the plan's barrier. At
-boot, \code{compile-to-functions} emits the fused \code{barrier-note-write} and
-\code{barrier-note-read} bodies. It resolves VM-feature checks at compile time,
-so no feature test remains at run time. Rules of
-the same trigger compose in declaration order; in particular the relocation LVB
-(or its fault-driven replacement, \Cref{chap:vm-cap}) runs \emph{before} a
-publication read rule, so a stale reference is healed before the rule tests it.
-SATB and RC log buffers are pre-allocated in immortal storage and spill there on
-overflow (never silently dropped---contrast the Version~7 work-queue defect,
-\Cref{chap:collectors}).
+Each \code{mutator-context} holds the plan's barrier. At boot the
+compiler emits the fused \code{barrier-note-write} and
+\code{barrier-note-read} bodies. Rules of the same trigger compose in
+declaration order. The relocation LVB, or its fault-driven replacement,
+runs before a publication read rule, so a stale reference is healed
+before the rule tests it.
+
+SATB and RC buffers are pre-allocated in immortal storage and spill
+there on overflow. They are never silently dropped
+(\Cref{chap:collectors}).
 
 \section{Metaclass validation}
 
-\code{barrier-metaclass} checks that the rule list is consistent with the plan:
-an LVB read rule requires a forwarding-table location and a moving model that
-uses it (\code{:concurrent-relocate}, or a \code{:hierarchical} policy with
-block compaction); a publication rule requires a non-global scope and a chosen
-publication strategy; an RC rule requires a space whose policy admits reference
-counting (\code{:refcount} or \code{:hierarchical}, whose superblock level is
-refcounted); a \code{:trap} read-rule entry requires a publication strategy and
-denotes its trap mechanism---the strategy's own \code{publication-read-rule},
-when non-NIL, is fused ahead of the trap test.
+\code{barrier-metaclass} checks that the rule list is consistent with the
+plan.
+
+\begin{itemize}
+  \item An LVB read rule requires a forwarding-table location and a
+    moving model that uses it.
+  \item A publication rule requires a non-global scope and a chosen
+    publication strategy.
+  \item An RC rule requires a space whose policy admits reference
+    counting.
+\end{itemize}

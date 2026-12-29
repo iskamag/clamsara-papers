@@ -61,12 +61,6 @@ Gregor Kiczales, Jim des Rivi\`{e}res, and Daniel~G. Bobrow.
 \newblock {\em The Art of the Metaobject Protocol}.
 \newblock MIT Press, 1991.
 
-\bibitem[Mag26]{mag2026remsets}
-Iska Mag.
-\newblock 1-bit remembered sets.
-\newblock \url{https://iskamag.com/posts/remsets}, 2026.
-\newblock Accessed 2026-08-17.
-
 \bibitem[MPJ11]{marlow2011}
 Simon Marlow and Simon Peyton~Jones.
 \newblock Multicore garbage collection with local heaps.
@@ -116,6 +110,14 @@ Didier Verna.
 Paul~R. Wilson.
 \newblock Uniprocessor garbage collection techniques.
 \newblock {\em Lecture Notes in Computer Science}, 1992.
+
+\bibitem[WK08]{wegiel2008mc}
+Michal Wegiel and Chandra Krintz.
+\newblock The mapping collector: Virtual memory support for generational,
+  parallel, and concurrent compaction.
+\newblock In {\em Proceedings of the 13th International Conference on
+  Architectural Support for Programming Languages and Operating Systems
+  (ASPLOS)}, pages 91--102. ACM, 2008.
 
 \bibitem[WLCC23]{treesls2023}
 Fangnuo Wei, Mingyu Li, Rong Chen, and Haibo Chen.

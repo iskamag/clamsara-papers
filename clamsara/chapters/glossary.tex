@@ -3,8 +3,8 @@
 
 \begin{description}[style=nextline]
   \item[Axis] One design dimension of collector design (\Cref{chap:axes}).
-    A collector is a point: one primitive choice per axis. The axes are not
-    formally orthogonal but independently declarable, jointly constrained.
+    A collected region is a point: one primitive choice per axis. The axes are
+    not formally orthogonal but independently declarable, jointly constrained.
   \item[Capability tier] The level of VM power a collector requires: T0 (raw
     memory + atomics), T1 (userspace virtual memory), T2 (ring-0).
   \item[Coloured pointer] A reference carrying metadata in its bits
@@ -19,9 +19,10 @@
     reference; if stale, heal it via the forwarding table and update the slot.
   \item[Metadata location] Where a datum lives: side stratum, in-header,
     in-pointer, or off-heap table (Axis 2).
-  \item[OVC] Claimore's precise nursery collector: trace live objects, compute
-    object offsets, slide survivors, rewrite roots/slots, and refresh dirty or
-    physically renumbered nursery relation rows.
+  \item[OVC] Offset-vector compaction. Claimore's precise nursery collector:
+    trace live objects, compute object offsets, slide survivors, rewrite
+    roots/slots, and refresh dirty or physically renumbered nursery relation
+    rows.
   \item[Matrix probe] The cheap closure at a configured nursery boundary that
     counts occupied graph nodes it can recognise as dead. The boundary, logical
     node granule, graph dimension, closure bound, and selection threshold are
@@ -29,7 +30,8 @@
     selects OVC.
   \item[Mini-GC (MGC), coarse OVC] The whole-granule action selected after a
     successful matrix probe. It may produce a granule offset vector; its
-    compact-versus-mark/sweep physical policy remains open.
+    compact-versus-mark/sweep physical policy is a Claimore design
+    parameter.
   \item[Fine/Mature state] A Claimore metablock state distinction: Mature is
     writable/dirty; Fine has survived Mature and is ready to be, or already,
     persisted. A write clears Fine before the store so Mature GC considers it.
@@ -43,16 +45,45 @@
   \item[Percival] Claimore's direct-image persistence layer: a microsecond-scale
     COW/page-dirty fence followed by an asynchronous millisecond-scale page
     commit; it does not serialize or deserialize the object graph.
-  \item[Points-outside / points-forward] Outbound relation summaries. The
-    former means an edge crosses the current parent boundary; the latter is the
-    subset whose destination address is numerically higher.
-  \item[Reclamation policy] How a space decides what is dead: trace, reference
-    counting, or metadata-assisted search (Axis 3).
+  \item[Points-to-foreign] An outbound source-local bit. The source has an
+    edge outside its containing parent, at block or metablock granularity.
+  \item[Points-forward] An outbound source-local bit. The source has an
+    edge to a numerically higher destination within the same superblock.
+  \item[Boot and collection] The two execution worlds of \Cref{sec:worlds}.
+    Boot composes on a full host with CLOS. Collection runs plain functions
+    with no CLOS dispatch on the target.
+  \item[Epoch] A token bounding a deferred action. An epoch is open while
+    mutation may enter it and sealed once no new mutation may. A resource is
+    released only after its grace condition closes (\Cref{sec:epochs}).
+  \item[Release predicate] The whole-region condition under which a space may
+    be folded, once reconciled. Reference counting is a release predicate.
+  \item[Liveness authority] The precise trace that decides object
+    reachability and resolves cycles. The release predicate and the liveness
+    authority are different facts.
+  \item[Reclamation policy] How a space reclaims. The policy names a release
+    predicate and its granularity, with the precise trace as liveness
+    authority (Axis 3).
+  \item[Mark, map, move] The three mature reclamation operations in cost
+    order. Mark reads block metadata and marks dead blocks without reading
+    payload. Map consolidates live blocks by page remapping, then corrects
+    the references the triage located, with no copy. Move copies a raw
+    region's survivors and corrects references, and runs only when map
+    cannot restore a tidy heap (\Cref{sec:superblock}).
+  \item[Map] Remap compaction. Live blocks grouped into contiguous virtual
+    ranges by rewriting page-table entries, with no object copy, followed
+    by correction of the references into the remapped blocks
+    \cite{wegiel2008mc}.
+  \item[Move] The rare hard tail that copies survivors and corrects
+    references eagerly, following the C4 fault and forwarding path
+    \cite{c4-2011}.
+  \item[Fault] The nursery backstop. A stale read into a slid nursery object
+    faults, the handler heals the slot, and the mutator resumes.
   \item[Software MMU] The simulator's in-software implementation of the virtual
     memory protocol, giving ring-0 collectors faithful simulation
     (\Cref{chap:vm-cap}).
   \item[Stratum] The single side-metadata primitive: a dense array of small cells
     over a granularity of the address space (\Cref{chap:strata}).
   \item[Superblock hierarchy] \claimore{}'s mature heap: reference-counted
-    superblocks, metadata-searched metablocks, compacted blocks (\Cref{chap:heap}).
+    superblocks, metadata-searched metablocks, and blocks reclaimed by mark,
+    map, or move (\Cref{chap:heap}).
 \end{description}

@@ -7,39 +7,30 @@ spaces, allocators, barriers, plans, and mutator contexts. \clamsara{} adapts
 that idea to Common Lisp, using the CLOS Metaobject Protocol (MOP) for
 composition and boot-time compilation for deployment.
 
-\section{What changed in Version~8}
+\section{The design}
 
-Version~7 was, in effect, a faithful MMTk port: nine textbook stop-the-world
-collectors over card tables and a work queue. That was a good substrate but a
-poor fit for the project's actual goals, which are (i) to \emph{simulate and
-compare} many collector designs, and (ii) to build \claimore{}---a thread-local,
-persistence-first collector for Mezzano. Neither goal is served by a fixed menu
-of whole-heap collectors.
+\clamsara{} organises collectors around an explicit set of \emph{design axes}
+(\Cref{chap:axes}). A collected region is a point in this axis space, and each
+axis is a swappable primitive. The textbook collectors are the degenerate
+corner of the space, not its definition.
 
-Version~8 makes three structural changes.
+The target set is widened deliberately to force generality. Beyond the
+textbook collectors, \clamsara{} must express Iso \cite{iso2025}
+(request-private collection), C4/ZGC \cite{c4-2011,zgc} (concurrent
+compaction with a load barrier), and \claimore{}. A target that cannot be
+written as configuration over the axes is a framework gap.
 
-\begin{enumerate}
-  \item \textbf{The framework is organised around explicit design axes}
-    (\Cref{chap:axes}). A collector is a \emph{point} in this axis space, and
-    each axis is a swappable primitive. The textbook collectors are the
-    degenerate corner of the space, not its definition.
-  \item \textbf{The target set is widened} to force generality. Beyond the
-    textbook collectors, \clamsara{} must express Iso \cite{iso2025}
-    (request-private collection), C4/ZGC \cite{c4-2011,zgc} (concurrent
-    compaction with a load barrier), and \claimore{}. If a target cannot be
-    written as configuration over the axes, that is a framework gap.
-  \item \textbf{Hardware dependence is virtualised} (\Cref{chap:vm-cap}). VM
-    power is modelled as capability tiers, and the simulator implements every
-    tier in software. A collector that needs ring-0 page-table control runs in
-    simulation exactly as it will on Mezzano, because it only ever calls the VM
-    protocol, never the hardware.
-\end{enumerate}
+Hardware dependence is virtualised (\Cref{chap:vm-cap}). VM power is modelled
+as capability tiers, and the simulator implements every tier in software. A
+collector that needs ring-0 page-table control runs in simulation exactly as
+it will on Mezzano, because it only ever calls the VM protocol, never the
+hardware.
 
 \section{Motivation}
 
 Mezzano's current collector is slow on large heaps, and its snapshotting writes
 the whole heap. \claimore{} is the response: thread-local nursery pauses, a
-normally non-moving concurrent mature heap with rare Fine relocation, and direct
+mature heap reclaimed by page remapping rather than copying, and direct
 image persistence that writes only modified pages. Its design objectives include
 cache-resident nursery work, small dense relation metadata, low synchronization,
 and preserving sparsity to minimize DRAM and storage bandwidth. \clamsara{} is

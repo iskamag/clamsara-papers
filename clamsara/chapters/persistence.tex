@@ -1,81 +1,76 @@
 \chapter{Percival: Claimore Persistence}
 \label{chap:persistence}
 
-Percival is Claimore's direct image persistence layer. It snapshots memory pages
-and metadata in place; it does not serialize and deserialize the object graph.
-The checkpoint fence targets microsecond pauses; frozen-page commits complete
-asynchronously over milliseconds. Persistence is coupled to the allocator and
-collector rather than layered above them.
-The collector already tracks which pages are dirty and already moves objects
-(updating references as it does); the allocator already knows what was just
-created. A persistence layer that reuses those facts writes only modified state
+Percival is Claimore's direct image persistence layer. It snapshots
+memory pages and metadata in place. It does not serialize and
+deserialize the object graph. The checkpoint fence pauses briefly. The
+frozen-page commit then completes asynchronously.
+
+Persistence is coupled to the allocator and collector, not layered above
+them. The collector already tracks dirty pages and moves objects while
+updating references. The allocator already knows what was just created.
+A persistence layer that reuses those facts writes only modified state
 and needs no separate heap walk.
 
 \section{The snapshot model}
 
 A snapshot is a complete, valid heap at a point in time. Snapshots are
-delta-encoded and log-structured: a base image is written once, and each
-subsequent snapshot records only the pages modified since the previous one. Each
-segment is a timestamp, the modified page numbers, and their contents, written
-page-aligned.
+delta-encoded and log-structured. A base image is written once. Each
+later segment records only the pages modified since the previous one. A
+segment is a timestamp, the modified page numbers, and their contents,
+written page-aligned.
 
-\paragraph{Crash consistency.} Recovery reads forward to the last intact
-snapshot and stops. A snapshot torn by a crash (detected by its trailing
-checksum) is truncated; writes after the last intact snapshot are lost, which is
-correct, because they were never durably acknowledged. There is no replay of
-partial state.
+\paragraph{Crash consistency.}
+Recovery reads forward to the last intact segment and stops. A segment
+torn by a crash is detected by its checksum and truncated. Writes after
+the last intact segment are lost, which is correct, because they were
+never durably acknowledged. Partial state is not replayed.
 
-\section{The snapshot pause}
+\section{The snapshot fence}
 
-A snapshot requires a pause, but a short one. At the pause, every thread reaches a
-safepoint (\Cref{sec:coordination}) and the following happens atomically:
+A snapshot needs a pause, and a short one. Every thread reaches a
+safepoint (\Cref{sec:safepoint}). The fence runs six steps.
 
 \begin{enumerate}
-  \item \textbf{Local nursery pass on all threads.} Each owner may run the
-    matrix probe. Recognised-dead bytes or fraction selects cheap MGC or precise
-    OVC under the checkpoint policy; the threshold is benchmarked rather than
-    fixed by the persistence protocol. This is the matrix fast path for
-    low-latency checkpoints; it does not make matrices a persistence format.
-  \item \textbf{Copy thread state.} Each thread's stack and registers are copied
-    to the persistent image. Precise stack maps (\Cref{sec:roots}) identify which
-    slots hold references.
-  \item \textbf{Fence concurrent relocation.} The image must contain either a
-    completed relocation epoch or a fully published forwarding/protection state
-    that is itself part of the mapped image. Percival copies those pages as pages;
-    it does not encode a separate recovery graph.
-  \item \textbf{Capture the dirty set.} The collector hands persistence the set of
-    pages dirtied since the last snapshot. For generational plans, this is
-    derived from the card or dirty stratum; for other plans, from whatever the
-    collector tracks. Persistence does not impose a tracking mechanism; it
-    consumes what the collector already maintains.
-  \item \textbf{Mark copy-on-write.} The dirtied pages are protected for
-    copy-on-write on a T2 VM (\Cref{chap:vm-cap}). The live page and the frozen
-    copy diverge from this point: mutators and the collector read and write the
-    live page; only the segment writer reads the frozen copy. The frozen copy is
-    materialised lazily---the first post-fence write faults, and the handler
-    copies the page to the segment buffer before unprotecting (the software MMU
-    reproduces exactly this in simulation). On a T0/T1 VM there is no fault
-    handler, so the pause copies the dirty pages itself before resume: the same
-    protocol, a longer pause.
-  \item \textbf{Resume.} Threads continue. The segment writer copies the frozen
-    pages to disk concurrently with execution.
+  \item Local nursery pass on every thread. Each owner may run the
+    matrix probe. The recognised-dead result selects cheap MGC or
+    precise OVC under the checkpoint policy. The probe is a fast path for
+    low-latency checkpoints, not a persistence format.
+  \item Copy thread state. Each thread's stack and registers are copied
+    to the image. Precise stack maps name which slots hold references.
+  \item Fence concurrent relocation. The image contains either a
+    completed relocation or a fully published forwarding and protection
+    state that is itself part of the mapped image. Percival copies those
+    pages as pages. It does not encode a separate recovery graph.
+  \item Capture the dirty set. The collector hands persistence the pages
+    dirtied since the last snapshot. Persistence does not impose a
+    tracking mechanism. It consumes what the collector maintains.
+  \item Mark copy-on-write. The dirty pages are protected on a T2 VM.
+    The live page and the frozen copy diverge here. Mutators and the
+    collector use the live page. Only the segment writer reads the frozen
+    copy. The copy materialises lazily. The first post-fence write
+    faults, and the handler copies the page to the segment buffer before
+    unprotecting it. The software MMU reproduces this in simulation. On a
+    T0 or T1 VM there is no fault handler, so the pause copies the dirty
+    pages before resume. Same protocol, longer pause.
+  \item Resume. The segment writer commits the frozen pages while
+    mutators run.
 \end{enumerate}
 
-The pause is only fence work: safepoint, selected local nursery pass, stack
-state, relocation consistency, dirty-set capture, and CoW marking. No graph
-serialization or matrix rebuild occurs. The page commit is concurrent; the
-design target is a microsecond fence and millisecond durable commit.
+The fence does no graph serialization and no matrix rebuild. The design
+target is a microsecond fence and a millisecond durable commit.
 
-\paragraph{Survivor policy.} If the checkpoint policy selected full OVC,
-survivors remain in the nursery image or are published to mature storage. This
-is an experimental policy; Percival itself only snapshots the resulting pages.
+\paragraph{Survivor policy.}
+If the checkpoint policy selected full OVC, survivors remain in the
+nursery image or publish to mature storage. That is an experimental
+policy. Percival only snapshots the resulting pages.
 
 \section{The persistent allocator}
 
-A Percival-aware allocator reports newly allocated address ranges to the same
-page-dirty tracker consumed by checkpointing. This is page accounting, not an
-object journal and not replay/serialization. Mature GC may enqueue already
-sealed dirty pages through the same interface.
+A Percival-aware allocator reports new address ranges to the same
+page-dirty tracker the checkpoint consumes. This is page accounting, not
+an object journal and not replay. Mature GC may enqueue sealed dirty
+pages through the same interface.
 
 \begin{lstlisting}[caption={Persistence-aware allocation.}]
 (defclass persistent-allocator (bump-allocator)
@@ -89,13 +84,13 @@ sealed dirty pages through the same interface.
 
 \section{Checkpoint as a collection phase}
 
-A checkpoint is expressed as an extra plan phase (\Cref{chap:plans}), so it
-composes with collection and reuses the safepoint machinery.
+A checkpoint is an extra plan phase (\Cref{chap:plans}). It composes
+with collection and reuses the safepoint machinery.
 
 \begin{lstlisting}[caption={Checkpoint phase.}]
 (defmethod plan-collect-phase :checkpoint ((plan persistent-plan) cycle-kind)
   (let* ((vm (plan-vm plan))
-         (pages (collector-dirty-set plan)))   ; from the collector, not a universal stratum
+         (pages (collector-dirty-set plan)))   ; from the collector
     (mark-pages-cow vm pages)
     (plog-enqueue-frozen-pages (plan-log plan) pages) ; asynchronous writer
     (collector-rotate-dirty-epoch plan)))
@@ -103,8 +98,8 @@ composes with collection and reuses the safepoint machinery.
 
 \section{Event protocol}
 
-Beyond the built-in persistent plan, the same facts are exposed as events so an
-external store can subscribe without the collector knowing about it.
+The same facts are exposed as events, so an external store can subscribe
+without the collector knowing about it.
 
 \begin{lstlisting}[caption={Persistence events.}]
 (defgeneric gc-event-pre-collection   (plan vm))
@@ -117,15 +112,16 @@ external store can subscribe without the collector knowing about it.
 \section{Simulation}
 
 Persistence is simulatable like everything else. The software MMU
-(\Cref{chap:vm-cap}) provides the copy-on-write protection and dirty bits, and
-the log is written to a host vector or file. A test can checkpoint, mutate, crash
-(discard non-persisted state), and replay, verifying that the persisted image
-reconstructs a consistent heap, all without NVM or real hardware.
+supplies copy-on-write protection and dirty bits. The log is a host
+vector or file. A test can checkpoint, mutate, crash by discarding
+non-persisted state, and replay, checking that the image reconstructs a
+consistent heap. No NVM and no real hardware are required.
 
 \section{Scope}
 
-The initial Percival mode is directly mapped (one storage tier). Hierarchical
-SSD/HDD tiers, compression of cold tiers, dynamic per-thread checkpoint
-heuristics, a maximum-interval daemon, and holding transaction results pending a
-durable checkpoint are deferred Percival policies, not serialization layers.
-The event and stratum interfaces above are intended to admit them.
+The initial Percival mode is directly mapped, a single storage tier.
+Hierarchical tiers, cold-tier compression, dynamic per-thread checkpoint
+heuristics, a maximum-interval daemon, and holding transaction results
+pending a durable checkpoint are deferred policies. They are not
+serialization layers, and the event and stratum interfaces above admit
+them.
