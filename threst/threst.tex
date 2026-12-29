@@ -1,0 +1,1086 @@
+\documentclass[11pt,a4paper]{report}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[scaled=0.86]{beramono}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{cleveref}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{enumitem}
+\usepackage{geometry}
+\usepackage{array}
+\geometry{margin=2.5cm}
+\hypersetup{pageanchor=false,colorlinks=true,linkcolor=blue,urlcolor=blue,citecolor=blue}
+\let\oldtoc\tableofcontents
+\renewcommand{\tableofcontents}{\oldtoc\hypersetup{pageanchor=true}}
+\definecolor{thblue}{RGB}{35,55,125}
+\definecolor{thgreen}{RGB}{20,100,35}
+\definecolor{thgray}{RGB}{105,105,105}
+\definecolor{thred}{RGB}{140,30,30}
+\newcolumntype{P}[1]{>{\raggedright\arraybackslash}p{#1}}
+\lstdefinelanguage{CommonLisp}{
+  morekeywords={defstruct,defun,defgeneric,defmethod,defmacro,lambda,let,let*,flet,labels,
+    if,when,unless,progn,block,return,loop,do,dotimes,dolist,declare,ignore,
+    values,multiple-value-bind,multiple-value-prog1,funcall,apply,setf,eq,eql,
+    and,or,not,cond,case,ecase,error,signal,handler-case,unwind-protect,
+    make-instance,slot-value,with-slots,typep,the,go,tagbody},
+  sensitive=true,morecomment=[l]{;},morestring=[b]",alsoletter={-,:,*,+,?,!}}
+\lstset{language=CommonLisp,basicstyle=\small\ttfamily,keywordstyle=\bfseries\color{thblue},
+  commentstyle=\itshape\color{thgray},stringstyle=\color{thgreen},numbers=left,
+  numberstyle=\tiny\color{thgray},stepnumber=1,frame=single,tabsize=2,
+  showstringspaces=false,breaklines=true,captionpos=b,xleftmargin=2em,
+  framexleftmargin=1.5em}
+\newcommand{\threst}{\textsc{Threst}}
+\newcommand{\mezzano}{\textsc{Mezzano}}
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\must}{\textbf{must}}
+\newcommand{\mustnot}{\textbf{must not}}
+\newtheorem{invariant}{Invariant}[chapter]
+\newtheorem{definition}{Definition}[chapter]
+\newtheorem{requirement}{Requirement}[chapter]
+\title{\textbf{\threst{}}: A Bounded Portable Thread Library\\
+\large Lifecycle, waiting, admission, and machine handoff}
+\author{Iska Mag}
+\date{Specification}
+\begin{document}
+\emergencystretch=1em
+\maketitle
+\begin{abstract}
+\noindent
+\threst{} is a scheduling core for portable Common Lisp runtimes.  It makes
+an execution entity the unit of lifecycle, waiting, accounting, and admission,
+while a carrier supplies the execution capacity on which an entity runs.
+Scopes, dependency edges, stop capabilities, and definition environments are
+explicit records and are not inferred from one another.  The core specifies a
+bounded record layout, a generation-token wait protocol, context and root
+handoff, service accounting, policy replacement, stop participation, and
+restart validation.  Its reference scheduler uses one serialized lock; a
+sharded scheduler is conforming only when it preserves the stated publication
+and claim postconditions.  A target adapter supplies context operations,
+atomics, timers, processor notification, root decoding, bounded nonmoving
+storage, and admitted policy entries.  The supervisor path performs no
+allocation and does not call CLOS.
+\end{abstract}
+\tableofcontents
+\newpage
+
+\chapter{Domain and ownership}
+\section{Scope of the contract}
+An \emph{execution entity} is one logical resumable computation.  A native
+thread, a continuation-backed task, and a task waiting to enter use the same
+lifecycle record.  A \emph{carrier} is target-supplied execution capacity.  A
+carrier can host at most one mounted entity, and a running entity owns exactly
+one carrier.  The mount is a guarded execution fact, not an object relation.
+
+Threst owns the entity phase and wait-generation, runnable membership, wait
+registration, timeout and cancellation claims, dependency records, scopes,
+service accounts, dispatch eligibility, stop membership, policy association,
+and their bounded storage.  The target owns native context representation,
+interrupt frames, stack transfer, clocks, timer programming, processor idle and
+notification, atomic instructions, root decoding, and machine mappings.  A
+future, mutex, mailbox, pager, or image coordinator is an upper layer that
+uses the waitable and provider operations; it does not add hidden scheduler
+state.
+
+An adapter may implement the abstract operations with static functions, a
+foreign ABI, or hosted Lisp.  The listings use Common Lisp generic signatures
+to make argument and result classes unambiguous.  They name operations rather
+than requiring generic dispatch on the supervisor path.  Every operation that
+can run on that path uses preallocated records, bounded loops, and admitted
+code.  No supervisor entry allocates, invokes ordinary CLOS, or waits on an
+unbounded resource.
+
+The core has no dependency on Snowgrave.  A target may use Snowgrave to admit
+a policy entry, but all scheduler rules below can be implemented with a
+statically supplied policy entry.  Likewise, an image coordinator may bind the
+stop and checkpoint operations without making an image library a scheduler
+dependency.  These boundaries allow each core to be built against explicit
+host mechanisms.
+
+\section{Records and ownership}
+The scheduler is constructed with fixed capacities.  Its records include an
+entity table, carrier table, runnable links, wait nodes, timer records,
+dependency edges, scope memberships, policy state, replacement journal, stop
+providers, root descriptors, and checkpoint contribution records.  An entity
+record contains:
+\begin{description}[style=nextline,leftmargin=3.2cm]
+\item[identity] an immutable entity identity and non-reused incarnation;
+\item[state] an atomic phase and wait-generation pair;
+\item[resume] a target-owned first-entry descriptor or saved context;
+\item[account] base and effective urgency, budget cursors, deadline, and
+              service counters;
+\item[wait] one embedded node, token outcome, timer handle, and bounded edge
+             slots;
+\item[membership] scope IDs, carrier requirements, affinity, and stop
+                  capability; and
+\item[root data] a dynamic-context descriptor, definition-environment ID,
+                  root-provider ID, and one scheduler queue link tagged
+                  \code{:runnable} or \code{:cleanup}.
+\end{description}
+The core changes state, mount, queue links, accounts, and registrations.  The
+adapter changes the representation of a context and supplies the operation
+that turns it into a complete root record.  A policy changes only its own
+preallocated state and derived ranking indexes.  It cannot write canonical
+entity state.
+
+Registers, active interrupt frames, and a saved stack remain roots of a mounted
+entity until a complete protected detach.  A parked entity has a complete
+saved context and root record.  A not-yet-entered entity has an admitted entry
+descriptor and a bounded root description.  A target cannot claim a blocking
+native call as a released carrier unless it has actually transferred the
+context through the adapter.
+
+A resource scope is an explicit selector and account.  Scope membership may
+overlap.  Each applicable scope admits the dispatch quantum, and each is
+charged for the same measured service interval by subtracting that interval
+from its remaining allowance.
+A dependency edge \code{source -> target} says that target progress can make
+source progress.  A mutex owner, future producer, pager, or storage completion
+service can be a target.  Heap membership, scope membership, and shared
+bindings are not edges.  An edge has one owner and is removed once on wake,
+timeout, cancellation, owner transfer, or termination.
+
+A stop gate is a scheduler-owned admission state for one stop generation.  It
+blocks selected entities from dispatch and blocks construction or mutation that
+would enter the selected set.  The stop's \emph{continue set} is the bounded
+set of registered providers and entities allowed to execute while that gate is
+closed; each member has a capability covering its roots, memory, and declared
+waits.  An entity outside the continue set cannot be used to make progress for
+an active stop.
+
+\section{State invariants}\label{sec:invariants}
+The following predicates are preserved in every build.  Debug instrumentation
+may diagnose their violation, but release code cannot use the violation to
+create an additional queue entry or to publish a partial record.
+\begin{invariant}[mount]
+A mounted entity is in \code{:running}, \code{:parking}, or
+\code{:detaching}; the sharded refinement may also mount
+\code{:detaching-ready}.  A \code{:terminating} or \code{:terminated} entity
+is never mounted.  A carrier has at most one mount and a running entity has one
+carrier.
+\end{invariant}
+\begin{invariant}[wait ownership]
+An entity has at most one linked wait node.  A linked node has the entity's
+incarnation and current wait-generation.  Its phase is \code{:parking},
+\code{:detaching}, or \code{:parked}.
+\end{invariant}
+\begin{invariant}[queue ownership]
+An ordinary runnable entity has exactly one runnable link, except while that
+link is in the scheduler's selection record. A termination-critical runnable
+entity instead has one cleanup-kind link, subject to the same selection rule.
+A \code{:terminating} entity may own one cleanup link in the scheduler work
+queue. No entity owns both kinds of link, and no other non-runnable entity
+owns either kind.
+\end{invariant}
+\begin{invariant}[single claim]
+Only one contender records an outcome for an immutable token.  A later
+contender returns \code{:stale}; it cannot remove a later node or publish a
+second link.
+\end{invariant}
+\begin{invariant}[generation]
+Every state transition that concerns a wait compares both phase and
+generation.  Generation exhaustion rejects a new wait before its node or timer
+is linked.
+\end{invariant}
+\begin{invariant}[root protection]
+A context is executing only on its mounted carrier with an adapter root record,
+is parked with a complete saved root record, or is excluded by a completed stop
+with a registered root provider.  Queue membership does not establish root
+protection.
+\end{invariant}
+
+\chapter{Operations and adapter}
+\section{Construction and lifecycle}
+The following operations return the stated value or signal the listed failure.
+A returned object owns its record until \code{terminate-entity} completes;
+callers own returned stop, wait, installation, and checkpoint records until the
+matching release operation.
+\begin{lstlisting}[caption={Construction and lifecycle operations}]
+(defgeneric make-scheduler
+    (adapter capacities &key policy stop-registry carrier-descriptors))
+; => scheduler | signals :capacity or :invalid-adapter
+(defgeneric make-execution-entity
+    (scheduler entry &key definition-environment dynamic-context
+                         root-provider resource-scopes requirements
+                         base-urgency))
+; => entity | signals :capacity or :invalid-definition
+(defgeneric start-entity (entity))
+; => :started | :already-started | :rejected reason
+(defgeneric current-entity (scheduler))
+; => mounted entity | :not-mounted
+(defgeneric yield-current (scheduler reason))
+; => no-values; only the mounted entity may call it
+(defgeneric entity-exit-current (scheduler result))
+; => no-values; does not return on success
+(defgeneric cancel-entity (entity reason))
+; => :requested | :already-cancelled | :terminated
+(defgeneric terminate-entity (entity reason))
+; => :requested | :already-terminating | :terminated
+(defgeneric join-entity (entity &key timeout))
+; => result/status | :timeout | :invalid
+(defgeneric dispatch-carrier (scheduler carrier))
+; => :dispatched | :idle | :retry | :fault
+(defgeneric commit-park (scheduler entity token))
+; => :parked | :restored | :runnable | :fault
+\end{lstlisting}
+A carrier descriptor is a bounded host record containing a unique scheduler
+carrier ID, immutable host identity, capability set, topology and affinity
+facts, and the adapter handles needed for handoff, kick, and idle.  The
+\code{carrier-descriptors} argument supplies the complete carrier set at
+construction; the scheduler rejects duplicate host identities, malformed
+capabilities, or a set larger than the carrier capacity.  A scheduler may have
+zero carriers, in which case entities remain runnable but cannot dispatch.
+
+Construction reserves every record that a future wait, dispatch, termination,
+and join can require.  It validates the entry, definition environment, root
+provider, scope memberships, and carrier requirements before returning.  A
+capacity or validation failure leaves no reachable partial entity.
+\code{start-entity} changes \code{:new} to \code{:runnable} and publishes one
+queue link; it never invokes the entry inline.  A normal entry return calls
+\code{entity-exit-current}.  \code{dispatch-carrier} owns one selection
+attempt: it returns \code{:dispatched} after a successful restore,
+\code{:idle} when no entity is eligible, and \code{:retry} after a stale
+admission; a restore fault returns \code{:fault}.  \code{commit-park} is
+called only by the scheduler stack and owns the parked/runnable publication or
+one context restoration, with \code{:fault} entering the closed path.
+\code{current-entity}, \code{yield-current}, and
+\code{entity-exit-current} ask \code{adapter-current-carrier} for the
+calling carrier and then verify that carrier's mount under S.  They are legal
+only for its mounted entity; a scheduler with multiple carriers never guesses
+which mount is current.  Cancellation records one reason and claims a
+current wait; a running entity observes it at declared cancellation points.
+Termination requests cleanup, wakes a parked entity, and uses a bounded
+termination trampoline.  It never rewrites another carrier's stack.
+
+\section{Scopes}
+The core operation used by upper layers is:
+\begin{lstlisting}[caption={Resource-scope construction}]
+(defgeneric make-resource-scope
+    (scheduler &key name budget affinity ranker parent
+                         overrun-action overrun-limit))
+; => scope | signals :capacity or :invalid-scope
+(defgeneric update-scope
+    (scope &key budget affinity ranker overrun-action overrun-limit))
+; => :updated | :rejected reason
+(defgeneric release-scope (scope))
+; => :released | :busy | :stale
+\end{lstlisting}
+A scope owns its account and membership records.  The adapter establishes one
+positive integer tick unit for a scheduler; \code{adapter-now}, deadlines,
+timeouts, budgets, quanta, and the example's numeric values use that unit.
+A scope's \code{budget} is either \code{:none}, meaning that this scope
+places no service limit, or a finite remaining allowance in ticks.  Actual
+service decrements a finite allowance; \code{update-scope} may replace the
+remaining allowance, but there is no implicit replenishment.  An omitted
+budget at construction means \code{:none}.  All tick addition, subtraction,
+and comparison is checked against the adapter's finite tick range.  A deadline,
+quantum, budget, or overrun limit that would overflow is rejected with
+\code{:time-overflow}; a clock wrap is an adapter fault and closes the
+scheduler before an account is charged.  \code{affinity} is a
+carrier set or capability predicate, and \code{ranker} is one admitted policy
+ranker.  \code{parent} is an accounting relation only; it does not create a
+lifecycle or dependency edge.
+
+\code{overrun-action} is one of \code{:throttle}, \code{:extend}, or
+\code{:close}; its default is explicitly \code{:throttle}.  An omitted
+\code{overrun-limit} is zero.  An extend scope must supply a nonnegative
+\code{overrun-limit} in ticks, and may extend a
+reservation only up to that limit; throttle stops dispatch after the allowance
+is consumed, while close marks the scope closed and rejects its members.  The
+action and limit are part of the scope account and can change only through
+\code{update-scope}.  Admission is the conjunction of all applicable scope
+predicates.  Carrier
+requirements are intersected, every applicable budget reserves the quantum,
+and urgency is the maximum in one declared urgency order.  Incompatible
+rankers reject scope composition.  The reference urgency implementation stores
+one bounded edge per wait, propagates increases through a bounded work queue,
+and recomputes decreases from remaining edges; a dependency cycle is one
+strongly connected component.  Donation changes rank only, never affinity,
+stop permission, or CPU budget.  An empty affinity intersection leaves an
+entity non-dispatchable with a stable reason.  Updating or releasing a scope is
+rejected while its transaction would invalidate an active dispatch or an image
+contribution.
+
+\section{Waitables and immutable tokens}\label{sec:waitables}
+A waitable owns a preallocated W lock, predicate state, a bounded waiter list,
+provider identity, and capacity reservation.  The caller of
+\code{make-waitable} owns this descriptor until \code{release-waitable}.
+It admits many simultaneous waiters up to that list bound.
+\code{waitable-wake} claims one token;
+\code{waitable-wake-all} claims every token linked at the instant it takes W
+and S, returning the number of successful claims.  Both operations are
+ordinary producer notifications and use reason \code{:wake}; an upper layer
+cannot select a timeout or termination reason.
+
+The wait operations are:
+\begin{lstlisting}[caption={Waitable construction, registration, and token claim}]
+(defgeneric make-waitable
+    (scheduler predicate &key provider capacity))
+; => waitable | :capacity | :invalid
+(defgeneric waitable-park
+    (waitable entity predicate &key deadline provider dependencies))
+; => :ready | :parked | :capacity | :invalid-state | :not-admitted
+;    | :time-overflow
+; A resumed :parked call returns :woken, :timeout, :cancelled, or :terminated
+; and then rechecks its predicate.  Immediate failures include :invalid-state
+; and :time-overflow.
+(defgeneric waitable-current-token (waitable entity))
+; => immutable-token | :none | :stale
+(defgeneric waitable-wake (waitable token))
+; ordinary producer wake; => :cancel | :pending | :enqueued | :stale
+(defgeneric waitable-wake-all (waitable))
+; ordinary producer wake of all linked waiters
+; => nonnegative count | :stale
+(defgeneric core-claim-token (waitable token reason source))
+; internal core entry, not part of the public wake interface
+; => :cancel | :pending | :enqueued | :stale | :invalid-source
+(defgeneric waitable-token-identity (token))
+; => entity-incarnation, wait-generation, waitable-id, node-epoch
+(defgeneric release-waitable (waitable))
+; => :released | :busy | :stale
+\end{lstlisting}
+The caller supplies a no-blocking, no-allocation predicate.  The core evaluates
+it while W is held.  A true predicate returns \code{:ready} and creates no
+token.  For a false predicate the core reserves a timer, if needed, and every
+dependency slot before it links a node.  Failed reservation returns
+\code{:capacity} without changing state.  If a declared provider is absent
+from an active stop's admitted continue set, registration returns
+\code{:not-admitted} before any node, edge, timer, or generation is published.
+
+A token is an immutable four-field record containing the entity incarnation,
+wait generation, waitable ID, and node epoch.  Waitable IDs are not reused for
+the lifetime of a scheduler, and node epochs are monotonic within an ID.
+\code{waitable-current-token} returns a copy only while that entity's node is
+linked; the copy is not a lease and the caller may pass it to
+\code{waitable-wake}, which can immediately return \code{:stale} after
+another claimant wins.  Timer reservation records and the core's cancellation
+and termination paths receive the same immutable copy from the registration.
+No callback retains a pointer to an entity's mutable embedded token.  The core
+resolves the incarnation and waitable ID in its bounded table and compares
+generation and epoch before accessing the node.  Reuse occurs only after the
+old claim removes its links, so an old token cannot alias a later registration.
+\code{waitable-token-identity} returns exactly these four fields.
+
+The public wake operations always record \code{:wake}.  A private core claim,
+reachable only from the timer, cancellation, or termination path, has a source
+argument and requires the exact pairs \code{(:timer,:timeout)},
+\code{(:cancellation,:cancelled)}, or
+\code{(:termination,:terminated)}; any other source/reason pair is rejected.  The first claimant records its reason and removes the
+node and edges.  A wake is a notification, not ownership of the predicate; the
+resumed operation rechecks the predicate under W.  In the serialized scheduler,
+\code{:pending} is not produced because S covers the whole detach.  It is
+produced only by the sharded detach described in \cref{sec:park}.
+
+\code{release-waitable} marks a waitable released only when its waiter list is
+empty, its timer records and provider registrations are detached, and no
+upper-layer owner holds it.  Copied tokens do not prevent release because the
+waitable ID is never reused; a later claim against the released descriptor is
+\code{:stale}.  It returns \code{:busy} without changing the waitable
+otherwise; after release, all operations except a repeated release return
+\code{:stale}.
+
+\section{Target adapter record}\label{sec:adapter}
+The adapter is a fixed record of host mechanisms.  Each call has bounded
+storage and a bounded progress contract; a physical implementation may merge
+entries only if the ownership and failure classes remain visible.
+\begin{lstlisting}[caption={Target operations}]
+(defgeneric adapter-atomic-cas-word (address expected desired))
+; => old-word
+(defgeneric adapter-atomic-cas-state (address expected desired))
+; => old-state; required for a sharded phase/generation update
+(defgeneric adapter-fence-release ())
+; => no-values
+(defgeneric adapter-fence-acquire ())
+; => no-values
+(defgeneric adapter-now (adapter))
+; => monotonic-time in the adapter's fixed scheduler ticks
+(defgeneric adapter-reserve-timer (scheduler token deadline))
+; => handle | :capacity | :rejected
+(defgeneric adapter-cancel-timer (scheduler handle))
+; => :cancelled | :stale
+(defgeneric adapter-handoff-park (scheduler entity token))
+; => :transferred | :early-claim | :fault
+(defgeneric adapter-handoff-yield (scheduler entity reason))
+; => :transferred | :fault
+(defgeneric adapter-handoff-exit (scheduler entity result))
+; => :transferred | :fault
+(defgeneric adapter-current-carrier (scheduler))
+; => carrier | :not-mounted
+(defgeneric adapter-restore (scheduler carrier entity admission-generation))
+; => :restored | :stale | :fault
+(defgeneric adapter-discard-context (scheduler entity))
+; => :discarded | :fault; bounded, nonblocking, under S
+(defgeneric adapter-kick (carrier))
+; => no-values
+(defgeneric adapter-idle-unless-kicked (carrier idle-generation))
+; => :awake | :asleep | :rejected
+(defgeneric adapter-preempt-at-safepoint (carrier))
+; => :requested | :unsupported
+(defgeneric adapter-save-roots (entity))
+; => root-record | :fault
+(defgeneric adapter-root-snapshot (stop-coverage sink))
+; => :complete | :fault
+(defgeneric adapter-admit-policy (policy-description))
+; => admitted-entry | :capacity | :rejected reason
+\end{lstlisting}
+A park handoff verifies the mounted \code{:parking} entity and its generation,
+saves complete context and roots, and transfers from the entity stack to a
+nonmoving scheduler stack.  The scheduler stack then calls \code{commit-park}
+with the same token.  The old mount remains until the complete save and transfer
+finish.  A wake before verification returns to the entity without a save.  A
+wake after save causes one restoration of that same context if the claim won
+\code{parking}; no path restores a partial context.  Yield and exit have the
+same ordering: save context and roots and transfer first, account on the
+scheduler stack, clear the old mount, and only then publish runnable or
+termination state.
+
+The idle call is an atomic handshake.  The carrier publishes an idle
+incarnation, acquire-checks the queue and persistent kick, and invokes
+\code{adapter-idle-unless-kicked}.  The adapter atomically consumes a kick
+while enabling notifications and entering its low-power operation.  It returns
+\code{:awake} when a kick was already present, blocks in the low-power
+operation and returns \code{:asleep} only after a kick, and returns
+\code{:rejected} when the host refuses or disables sleeping before crossing
+the sleep boundary.  On \code{:rejected} no sleep has occurred and the
+persistent kick is unchanged; \code{dispatch-carrier} returns \code{:idle}
+to its caller.  A waker publishes a queue link before release-kicking a
+compatible carrier.  A test followed by an independent \code{HLT} or
+\code{WFI} is not a conforming replacement.
+
+\chapter{Lifecycle and waiting}
+\section{Phase machine}\label{sec:state}
+The canonical state word is \code{(phase, wait-generation)}.  The phases are
+\code{:new}, \code{:runnable}, \code{:running}, \code{:parking},
+\code{:detaching}, \code{:parked}, \code{:stopped}, \code{:terminating}, and
+\code{:terminated}.  A sharded adapter may add \code{:detaching-ready}; it
+means a waker won the token while the old carrier still owns the saved mount.
+The identity is not reused after termination.
+
+The permitted edges are as follows.  \code{:new} becomes \code{:runnable} only
+after complete construction publication.  A termination request may instead
+change \code{:new} directly to \code{:terminating} and put its cleanup link
+on the scheduler work queue; no context is restored.  \code{:runnable} becomes
+\code{:running} when selected on a compatible carrier, or becomes
+\code{:stopped} while a stop gate closes.  A termination-critical runnable
+entity is dequeued and changes to \code{:terminating} on the scheduler stack
+before any mount is made.  \code{:running} becomes \code{:parking} only for
+its current wait, becomes \code{:terminating} after a termination handoff has
+cleared its mount, or becomes \code{:stopped} at an admitted safepoint.
+\code{:parking} returns to \code{:running} after an early claim and becomes
+\code{:detaching} during handoff.  Serialized detach changes it to
+\code{:parked}; the sharded refinement permits \code{:detaching-ready} and
+then publishes either one runnable link or one cleanup link according to the
+claim.  \code{:parked} becomes \code{:runnable} after one claim.  An ordinary
+claim uses a runnable link; a termination claim sets the termination-critical
+bit and uses the cleanup kind.  A termination request on \code{:stopped}
+changes it to \code{:terminating} and queues cleanup after the saved roots are
+no longer needed by the stop.  Cleanup changes \code{:terminating} to
+\code{:terminated}.  Every edge is published by the core transition
+operation; no policy, waitable, or adapter publishes one directly.
+
+\section{Locks and memory order}
+W protects a waitable predicate, node list, and provider links.  S protects all
+canonical phases, mounts, runnable links, timer records, account updates,
+stop gates, and event sequence numbers.  The reference order is W then S;
+operations never take W while holding S.  Policy callbacks run only at the
+selection point and cannot call back into the core, acquire W, block, or
+allocate.  A sharded scheduler refines this order with a mount/state guard and
+queue locks, and proves that queue locks are not held while acquiring W.
+
+A lifecycle publication is release ordered and a selector reads it with
+acquire ordering.  Queue fields and complete root/context records precede the
+release that publishes their state.  A saved context is restored only after an
+acquire fence.  S is held across the serialized detach from the entity stack,
+through mount clearing, to \code{:parked} publication.  These orderings are
+requirements on the adapter, not properties inferred from Lisp source.
+
+\section{Park and detach}\label{sec:park}
+The following sequence is the reference operation.  Every return unlocks W
+and S and cancels reservations belonging to a failed attempt.
+\begin{enumerate}[leftmargin=*]
+\item The mounted entity takes W and evaluates its predicate.  True returns
+      \code{:ready}.  False reserves the requested timer and dependency slots;
+      failure returns \code{:capacity} without changing the node or state.
+\item Under W then S, the core verifies \code{:running}, checks generation
+      arithmetic, increments the generation, fills the immutable token, links the
+      node and edges, and publishes the parking phase with the new generation.  A
+      non-running entity returns \code{:invalid-state}.  A provider outside the
+      stop continue set returns \code{:not-admitted} before this step.
+\item The core releases S and W and calls \code{adapter-handoff-park}.  The
+      adapter completes the context/root save and scheduler-stack transfer
+      before the entity stack can be abandoned.  The scheduler stack invokes
+      \code{commit-park}.
+\item \code{commit-park} compares phase and generation under S.  If an early
+      claim changed the phase to \code{:running}, it arranges one restoration
+      of the saved context, or returns directly when no save began.
+\item Otherwise the serialized reference changes \code{:parking} to
+      \code{:detaching}, clears the carrier mount, and publishes
+      \code{:parked} while S remains held.  No waker can observe a partially
+      detached mount.  A sharded reference may expose \code{:detaching}; a
+      waker then records \code{:detaching-ready}, and the committing scheduler
+      stack clears the mount before changing that state to \code{:runnable} and
+      appending exactly one link.
+\end{enumerate}
+The parked node is visible only after its saved roots and context are complete.
+An interrupt mask on one processor is not a substitute for the S/mount guard.
+
+\section{Wake claims}\label{sec:wake}
+A wake takes W, validates waitable ID, incarnation, generation, and node epoch,
+then takes S.  It removes the matching node and edges and records the reason
+before executing one phase branch.  For \code{:parking}, it changes the phase
+to \code{:running} and returns \code{:cancel}; the scheduler stack restores the
+same context and no queue link is made.  For sharded \code{:detaching}, it
+changes the phase to \code{:detaching-ready} and returns \code{:pending}; the
+committing stack performs the single publication, using a cleanup-kind link for
+a termination claim and a runnable-kind link for an ordinary wake.  For
+\code{:parked}, it changes the phase to \code{:runnable},
+release-publishes its embedded link (cleanup-kind for termination), kicks a
+compatible carrier, and returns \code{:enqueued}.  A phase or token
+mismatch returns \code{:stale} and touches no current node.  The serialized
+reference never produces \code{:pending}; it has no observable detaching
+window.  \code{waitable-wake-all} takes W then S once, walks the bounded list,
+and applies the same branches to each matching node.  It returns the number of
+claims, including claims that return \code{:cancel} or \code{:pending}; each
+parked claim still publishes at most one queue link and each token is removed
+once.
+
+A timer callback removes one due timer under S, releases S, and calls
+\code{core-claim-token} with source \code{:timer} and reason
+\code{:timeout}.  Cancellation and termination copy the current immutable
+token under S, release S, and call the same core operation with sources
+\code{:cancellation} and \code{:termination}, respectively.  The core
+operation rejects every other source and reason pair.
+Consequently ordinary wake, timeout, cancellation, and termination have one
+winner.  Cancellation on a running entity sets a bit for the next declared
+poll.  Termination on a running entity requests a safepoint or waits for a
+poll; it does not unwind arbitrary code.  After the running entity hands off
+and its mount is clear, the scheduler changes it to \code{:terminating}.
+A parked entity's termination claim marks it termination-critical, changes it
+to \code{:runnable}, and publishes one cleanup-kind queue link.  A runnable
+entity is marked the same way and retains its one link until selection.  A
+\code{:new} entity changes directly to \code{:terminating}; a stopped entity
+does so after its stop coverage no longer needs its roots.  Each of these
+non-running transitions uses at most the entity's one cleanup link.  Selection
+runs the bounded trampoline from the scheduler stack rather than restoring a
+context that will not resume.  The trampoline
+removes scopes and edges, discards the context, wakes joiners, and publishes
+\code{:terminated} under S.  If cleanup cannot finish, the scheduler enters its
+configured closed/fatal state rather than publishing a live-free record.
+
+\chapter{Dispatch, accounting, and policy}
+\section{Eligibility and service}
+An entity is eligible in admission generation $g$ exactly when its phase is
+\code{:runnable}, the stop gate permits it, all applicable scopes admit a
+positive quantum, its carrier requirements intersect the carrier capabilities.  The policy
+receives only this bounded eligible view.  It cannot mount an entity,
+change a scope or stop gate, or create a dependency edge.
+
+Dispatch takes S and first consumes an admitted termination-critical cleanup
+link.  Cleanup may run while a stop gate excludes ordinary work only when it
+preserves the generation's contexts, root visibility, and lifetimes.  Destructive
+cleanup of selected contexts waits for release, as does destructive continuing
+service cleanup once coverage owns its roots.  An admitted transition may replace
+that visibility under the same coverage only if every borrower and lifetime
+remains protected; without it, destruction is deferred.  Cleanup of unselected
+entities whose roots are outside the coverage remains admitted.  The core changes
+its entity to \code{:terminating} after the link is removed; its bounded
+trampoline then runs on the scheduler stack and dispatch continues
+without calling \code{adapter-restore}.  Context destruction and terminal
+publication are one bounded transaction under S; new coverage cannot establish
+between them.  If no admitted cleanup link is pending, dispatch
+asks the policy for an entity and quantum, validates that the ID is in the view
+and that the quantum is positive and bounded, reserves the applicable scope
+allowances, removes the one runnable link, changes the entity to
+\code{:running}, mounts it, and records $g$ and a monotonic start time.  It
+releases S and calls \code{adapter-restore}.  A stale generation before any
+execution clears the mount, refunds the reservation, returns the entity to
+\code{:runnable} once, and selects again.  A restore fault after execution has
+started enters the configured closed entity path and never requeues an unknown
+context.
+
+A dispatch reservation contains a handoff ID, entity, carrier, admission
+generation, start time, reserved quantum, and account snapshots.  It is not a
+charge.  When the scheduler stack receives a yield, park, preemption, or exit
+handoff, it computes the elapsed service interval and closes the reservation
+under S.  Exactly that interval, identified by the handoff ID, is charged once
+to every applicable scope.  Unused reservation is refunded once.  Service
+past the reservation is recorded as an overrun and receives the scope's
+configured action (extend, throttle, or close); it is never charged a second
+time.  A duplicate handoff with the same ID is stale.
+
+With no eligible entity, \code{dispatch-carrier} increments the carrier's
+idle generation and performs the queue/kick acquire check described in
+\cref{sec:adapter}.  The call itself owns the sleep boundary: \code{:awake}
+returns \code{:retry}, \code{:asleep} returns \code{:retry} after the host
+wakes the carrier, and \code{:rejected} returns \code{:idle} without
+sleeping.  A persistent kick survives the idle transition until consumed.  A
+wake therefore either sees a pending detach or publishes a link and kick; it
+cannot be lost between a final queue test and sleep.
+
+\section{Policy entry contract}\label{sec:policy}
+The policy description is a bounded record containing an entry identity,
+transitive code/unit identities, maximum state bytes, maximum callback steps,
+maximum event records, allowed root set, failure action, and state-retirement
+rule.  \code{adapter-admit-policy} accepts it only after the target validates
+that all calls, constants, roots, and code are available in the destination
+context, that state is in bounded nonmoving storage, and that every callback
+has the declared allocation, blocking, and progress properties.  If the target
+cannot enforce a finite callback bound, admission returns \code{:rejected}.
+Snowgrave is one optional way to produce the closed unit; it is not required to
+interpret this contract.
+
+The admitted entry receives stable IDs and bounded views:
+\begin{lstlisting}[caption={Policy ABI}]
+(defgeneric policy-event
+    (entry state event entity-id account-view))
+; => :ok | :reject reason
+(defgeneric policy-choose
+    (entry state carrier-id eligible-view))
+; => entity-id-or-nil, positive-quantum
+\end{lstlisting}
+The callback may update only its own state.  It cannot allocate, block, call a
+waitable, mutate canonical lifecycle or account records, retain a view after
+return, or exceed its admitted steps.  Nil is valid only for an empty view.
+The core rejects an ineligible ID, an invalid quantum, a failed state checksum,
+or a callback overrun according to the description's failure action.  Canonical
+scheduler state remains authoritative; policy indexes are derived data.
+A failed canonical event cannot undo its published lifecycle or account change.
+An admitted resident fallback receives that event once; if no such fallback can
+accept it, the scheduler holds execution closed.  Candidate replacement rejection
+leaves the old association effective.
+
+\section{Policy replacement and lifetime}
+\code{install-scope-policy} returns a caller-owned installation record or
+leaves the old association unchanged:
+\begin{lstlisting}[caption={Bounded policy replacement}]
+(defgeneric install-scope-policy
+    (scheduler scope policy &key definition-environment))
+; => installation | :rejected reason
+(defgeneric release-policy-installation (installation))
+; => :released | :busy | :stale
+\end{lstlisting}
+The core reserves candidate state and a bounded journal, admits the candidate
+entry, and snapshots canonical members, phases, accounts, deadlines, and
+urgency at sequence $s$.  The old policy remains authoritative while the
+candidate builds.  Each event after $s$ changes canonical state once and enters
+one journal record.  Journal overflow rejects the candidate; no event is
+dropped.  Under S the candidate replays the journal, validates its indexes and
+composition, and publishes its version and admission generation in one short
+section.  A validation failure discards candidate state and keeps the old
+policy.
+
+The serialized callback never runs concurrently with replacement.  A parallel
+scheduler associates callbacks and state with an epoch and retires the old
+entry only after every carrier leaves that epoch.  The installation record
+keeps code and state alive until publication has no reader; release cannot
+shorten that lifetime.  Replacement does not reset consumed service,
+cancellation, dependencies, or lifecycle.  It converts algorithm history only
+when the policy declares a conversion; otherwise the derived history is rebuilt
+from canonical state.
+
+\chapter{Stops, roots, and checkpoint participation}
+\section{Stop and root operations}\label{sec:stops}
+The scheduler owns a monotonic stop generation and a bounded provider registry.
+A stop selector is a fixed descriptor, not an arbitrary callback:
+\code{(:all)}, \code{(:entities id-vector)}, or
+\code{(:scope scope-id)}.  An \code{id-vector} is a bounded vector of
+unique immutable entity-incarnation IDs, and \code{scope-id} is an immutable
+scope ID.  The vector length is bounded by scheduler capacity.
+\code{:all} matches every nonterminated entity; \code{:entities}
+matches exactly the listed incarnations; and \code{:scope} matches entities
+that have that explicit scope membership at the instant S closes the gate.
+Unknown IDs or scope IDs are rejected.  The matched entities are excluded
+from dispatch and mutator mutation for the stop generation.  Providers in the
+continue set are not excluded, but must be registered with capabilities that
+admit their declared work.  A stop token is caller-owned until release, and a
+coverage record is borrowed only by the callback that receives it.
+The public token and coverage identity are immutable and generation checked;
+reuse of a fixed internal record cannot make an old identity current.  Borrowing
+coverage pins that generation until the callback returns, and release returns
+\code{:busy} while it is borrowed or owned by an active checkpoint reservation.
+\begin{lstlisting}[caption={Stop and root operations}]
+(defgeneric request-stop (scheduler selector &key reason))
+; => stop-token | :busy | :capacity | :invalid-selector
+;    | :unknown-entity | :unknown-provider
+(defgeneric await-stop (stop-token))
+; => coverage | :failed reason
+(defgeneric with-root-snapshot (coverage callback))
+; => :ok | :invalid-coverage | :provider-fault
+(defgeneric release-stop (stop-token))
+; => :released | :busy | :stale
+(defgeneric register-stop-provider (scheduler provider capability))
+; => :registered | :capacity | :invalid-capability
+(defgeneric unregister-stop-provider (scheduler provider))
+; => :unregistered | :busy | :stale
+\end{lstlisting}
+A capability records the provider's allowed allocation, memory, root, and wait
+operations while the stop is active.  Registration and removal are construction
+transactions.  During \code{request-stop}, matching mutation and dispatch
+admission close, the core reserves a continue-set record, and dependency edges
+are followed through registered providers.  Unknown or over-capacity closure
+fails before a partial stop is visible.  New matching work joins the generation
+only when its capability is admitted.
+
+The coordinator asks excluded running entities to reach an admitted safepoint.
+Completion requires a complete context and root record and changes the entity
+to \code{:stopped}; removing it from a queue is not enough.  Parked entities
+retain their validated wait and saved roots.  \code{await-stop} returns the
+exact generation, selector, provider set, and root locations.  The snapshot
+callback cannot retain coverage.  \code{release-stop} invalidates coverage and
+reopens dispatch, then publishes each nonterminating stopped entity as runnable
+exactly once; a termination-critical stopped entity remains a cleanup record.
+Covered contexts and root locations remain valid through the last borrower and
+generation release, including when termination is requested.  Release wakes
+deferred cleanup.  Neither a cleanup request nor an off-carrier observation
+permits the target to destroy those roots before their ownership retires.
+
+The names \code{request-safepoint}, \code{await-safepoint}, and
+\code{release-safepoint} used by a collector adapter are bindings to these
+operations.  They do not start a nested stop.  A collector or other continuing
+service that tries to park on an undeclared provider receives
+\code{:not-admitted} from \code{waitable-park} before it links a node.  The
+coordinator retains the stop and enters the closed/fatal state; it cannot resume excluded mutators merely because a queue event
+exists.
+
+\section{Root sources and provider closure}
+A complete root snapshot contains saved registers and stack locations for
+stopped native entities, carrier contexts for continuing entities, reachable
+managed continuations, and registered detached-stack providers.  The adapter
+decodes these locations; the scheduler does not interpret object pointers.
+Every provider used by a stop is named in the continue set and has a capability
+for its own waits and completion services.  For example, a collector page fault
+may use an admitted pager, storage service, and interrupt endpoint.  Their
+edges form one closure, so interrupt completion can wake storage, storage can
+wake the pager, and the pager can wake the collector while excluded mutators
+remain stopped.
+
+\section{Scheduler checkpoint contribution}\label{sec:checkpoint}
+An image coordinator may ask Threst for a scheduler-specific participant.  The
+coordinator owns image-wide provider, participant, reservation, and activation
+protocols.  The following binding is the only scheduler-specific contribution:
+\begin{lstlisting}[caption={Optional scheduler contribution to a host checkpoint}]
+(defgeneric make-scheduler-participant (scheduler))
+; => participant | :rejected reason
+(defgeneric participant-request (participant request))
+; => reservation | :busy | :capacity
+(defgeneric participant-settle
+    (participant request reservation coverage))
+; => :settled | :rejected reason
+(defgeneric participant-fence (participant reservation))
+; => :fenced | :rejected reason
+(defgeneric participant-release (participant reservation disposition))
+; => :released | :stale
+(defgeneric participant-validate (participant activation-record))
+; => :valid | :invalid reason
+\end{lstlisting}
+The host coordinator's
+\code{checkpoint-settle(participant,request,reservation,coverage)} supplies
+existing stop coverage to \code{participant-settle}; this operation performs
+an internal scheduler-plan
+transition under that coverage.  It does not call \code{request-stop}, perform
+a public collection, or issue a result lease.  The participant reserves its
+bounded scheduler records, settles wait/run/account state, fences it, and
+releases or rejects the reservation.  A running entity is represented by its
+saved context and roots before it can appear in a settled record.  The host
+must run full \code{validate-restart} for every scheduler contribution, then call
+\code{participant-validate} on the destination participant with the returned
+immutable plan identity before its single activation barrier.  That identity
+is the activation record: an unvalidated capture descriptor is not activation
+evidence.  Validation rejects a plan for another scheduler, a stale or unvalidated
+generation, changed canonical or admission generations, a closed or mounted
+destination, or another active cut.  A failed validation leaves the old active
+generation and its records in place; no partially validated entity is runnable.
+
+At a cut, hardware carrier assignment, idle flags, interrupt frames, physical
+timer programming, mappings, and device handles are rebound by the host.
+Logical deadlines retain their clock domain or remaining duration.  A parked
+provider with no persistent identity is rejected or follows its declared
+cancel/retry action.  The participant does not write image manifests or define
+the host's general consistency-provider interface.
+The logical capture descriptor is borrowed bounded storage, not a durable image.
+The host owner codec must encode complete native context and root content,
+stable entry/unit identities and references, and external owner state such as
+future ownership before releasing the capture reservation.  Restore must decode
+and rebind them into bounded inactive destination records.  Retaining a root
+vector or an in-process descriptor is not serialization or a native restart
+proof.  A codec unable to establish these properties must reject the contribution.
+
+\section{Restart validation and activation}\label{sec:restart}
+Restart is a two-operation transaction.  The caller owns the descriptor and
+returned immutable plan identity until activation or discard.  The identity
+names a checked generation of bounded inactive records; record reuse leaves
+every old identity stale.
+\begin{lstlisting}[caption={Restart validation}]
+(defgeneric validate-restart (scheduler descriptor))
+; => restart-plan | :invalid reason | :capacity
+(defgeneric activate-restart (scheduler restart-plan))
+; => :activated | :rejected reason
+(defgeneric discard-restart (restart-plan))
+; => :discarded | :stale
+\end{lstlisting}
+\code{validate-restart} checks every entity identity and incarnation, entry and
+definition environment, saved context, roots, scope, dependency, timer, and
+policy record before it returns a plan.  It reserves all reconnect records and
+marks each provider identity for one reconnect.  A relative timer is rebuilt
+from remaining duration; a persistent absolute deadline retains its clock
+identity.  A device wait is cancelled with its declared condition, retried
+with its stable request ID, or rejects the plan.  An expired timer is claimed
+once during validation, not replayed as two wake events.
+Input shapes, counts, indices, memberships and dependency owners are checked
+before copying or indexing destination storage.  All surviving timer and
+provider reservations, detached-provider root capacity, entry/context admission,
+and policy state/history admission must succeed before the plan is returned.
+Cancel or retry is legal only when declared by that provider; retry also requires
+its stable provider and request identities.  An interrupted policy installation
+is rejected.  Rejecting or discarding a plan releases its prepared reservations
+once without exposing execution.
+
+\code{activate-restart} takes S, confirms that the plan and all admission
+identities and canonical event generations still match, and checks that the
+destination is open, unmounted, and outside another cut.  Its host activation
+step must reject before canonical replacement or accept an irrevocable ownership
+transfer.  The core then installs canonical records and release-publishes them
+under the image's closed execution/mutation gate.  The coordinator exposes
+execution once, only after every validated owner has prepared and completed
+publication at the single global barrier.  An owner's preliminary activation
+callback may prepare, but cannot independently expose execution.  Nothing is
+runnable before that barrier.  A policy index is rebuilt
+only from canonical state when its tie order and required history are preserved;
+otherwise the carried index is required.  Invalid policy code invokes a
+resident policy only when that fallback was admitted in the descriptor;
+the fallback must also pass destination code, bounds, common-order, and inactive
+state/history admission.  The same rule applies to invalid carried policy
+history; an invalid or undeclared fallback rejects the plan before activation.
+A scoped fallback preserves the admitted common order.  A failed activation
+leaves the prior scheduler generation and all of its records authoritative.  After the barrier,
+carrier assignment and context restoration proceed through the adapter.
+
+\chapter{Worked uses and traces}
+\section{A bounded future adapter}
+The following upper-layer adapter is included to make the dependency example
+executable from the operations in this paper.  A future has one preallocated
+waitable, one result slot, and one producer identity.  Its operations are:
+\begin{lstlisting}[caption={Future adapter operations}]
+(defgeneric make-future (scheduler))
+; => future | :capacity
+(defgeneric register-future-producer (future producer))
+; => :registered | :already-registered | :invalid-provider
+(defgeneric future-set (future producer value))
+; => :completed | :already-completed | :not-producer
+(defgeneric future-await (future entity &key deadline))
+; => (values :ready value) | (values :timeout nil)
+;    | (values :cancelled nil) | (values :terminated nil)
+;    | (values :capacity nil) | (values :invalid-state nil)
+;    | (values :not-admitted nil) | (values :time-overflow nil)
+(defgeneric release-future (future))
+; => :released | :busy | :stale
+\end{lstlisting}
+\code{register-future-producer} stores one provider edge target after checking
+that the producer is admitted and not terminated.  \code{future-set} stores
+the value under W, removes that producer edge and registration, marks the
+predicate true, and calls
+\code{waitable-wake-all}; it never writes a queue link itself.  A producer
+that needs one-waiter behavior can instead obtain an immutable copy with
+\code{waitable-current-token} and pass it to \code{waitable-wake}.
+\code{future-await} tests the result under W and otherwise calls
+\code{waitable-park} with the consumer, future predicate, producer, and
+deadline.  Its result ABI is two values, status first and value second: it maps
+\code{:ready} to \code{(values :ready value)}, a resumed \code{:woken} to
+the same pair after rechecking, and propagates
+\code{:timeout}, \code{:cancelled}, \code{:terminated},
+\code{:capacity}, \code{:invalid-state}, \code{:not-admitted}, and
+\code{:time-overflow} without inventing another result.  A resumed consumer removes the edge.  A duplicate
+completion is harmless.  \code{release-future} first requires completion,
+no linked waiters, no producer registration or timer, and no active
+\code{future-await} or completion callback; otherwise it returns
+\code{:busy}.  Copied tokens are safe after release as described above.  On
+success it releases its waitable and result record; if the waitable release
+reports \code{:busy}, the future release also returns \code{:busy}.  A
+released future rejects all operations except a repeated release with
+\code{:stale}.
+
+For example, \code{produce-entry} and \code{consume-entry} below are admitted
+entry descriptors whose bounded argument records contain \code{future}.
+\begin{lstlisting}[caption={Complete scope, dependency, and future setup}]
+(let* ((latency (make-resource-scope scheduler
+                                     :name 'latency
+                                     :budget 100000
+                                     :ranker :fifo))
+       (placement (make-resource-scope scheduler
+                                       :name 'placement
+                                       :budget :none
+                                       :affinity '(0 1)
+                                       :ranker :fifo))
+       (future (make-future scheduler))
+       (producer (make-execution-entity scheduler produce-entry
+                    :resource-scopes (list placement)))
+       (consumer (make-execution-entity scheduler consume-entry
+                    :resource-scopes (list latency placement))))
+  (register-future-producer future producer)
+  (start-entity producer)
+  (start-entity consumer)
+  (join-entity consumer :timeout 100000))
+\end{lstlisting}
+The producer and consumer share placement; only the consumer is charged to
+latency.  The producer completion claims the consumer's token.  If the claim
+wins while the consumer is in \code{:parking}, the consumer remains mounted
+and no queue entry is made.  If it wins after \code{:parked}, one link is
+published and one compatible carrier is kicked.  The consumer then checks the
+future predicate before using the value.
+
+\section{Claim and idle traces}
+Let M denote the old carrier mount and Q the one embedded runnable link.  The
+following cases are the externally visible outcomes of the reference protocol.
+\begin{center}
+\begin{tabular}{P{0.32\linewidth}P{0.54\linewidth}}
+\toprule
+Interleaving & Required outcome \\
+\midrule
+Wake before adapter verification & \code{parking -> running}; no context save and no Q. \\
+Wake after a complete save but before commit & The token is removed; commit restores that same context once and emits no Q. \\
+Serialized commit & S changes \code{parking -> detaching}, clears M, and publishes \code{parked}; a later wake changes it to runnable and emits one Q. \\
+Sharded wake during detach & \code{detaching -> detaching-ready}; commit clears M and emits one Q, returning \code{pending} to the waker. \\
+Wake after parked publication & \code{parked -> runnable}, release-publish Q, and kick a compatible carrier. \\
+Timeout, wake, cancellation, or termination race & W/S chooses one claimant; other claims are \code{stale}; at most one Q and one outcome exist. \\
+\bottomrule
+\end{tabular}
+\end{center}
+A token for generation 6 cannot alter generation 7 even when the embedded node
+has been reused.  The claimant first validates immutable identity and
+node-epoch, then compares generation under the locks.  The idle trace is
+similar: after the final acquire queue check, a remote wake sets the persistent
+kick; the atomic idle call consumes it and returns \code{:awake} with Q visible.
+
+\section{Stop and page-fault trace}
+A coordinator requests stop generation 41 for two mutators and admits a
+collector, pager, storage service, and interrupt endpoint.  The mutators reach
+safepoints with complete roots.  The collector's scan faults and parks with
+\code{collector -> pager}; the pager parks with \code{pager -> storage};
+storage waits on the registered interrupt endpoint.  Interrupt completion
+claims storage's token, then the chain wakes the pager and collector.  No nested
+stop or public collection occurs, and the mutators remain stopped.  If storage
+was not in the continue set, collector parking returns \code{:not-admitted}
+before linking; the coordinator retains the stop and enters the closed/fatal
+state defined by the stop-failure rule.
+
+\section{Termination and replacement traces}
+An entity parked on I/O has generation 12.  Termination copies its token,
+claims it with \code{:terminated}, marks the entity termination-critical, and
+publishes one runnable cleanup link if the entity was already parked.  The
+termination trampoline removes
+its scope and provider edges, discards its saved context, wakes joiners, and
+publishes \code{:terminated}.  A timeout arriving later is stale.  If policy
+replacement races this sequence, the canonical termination event has one
+sequence number in the replacement journal; a candidate that cannot replay it
+is rejected and the old policy remains effective.
+
+\chapter{Capacities, failures, and conformance}
+\section{Capacity model}
+Construction receives simultaneous upper bounds for entities, carriers,
+scopes and memberships, waitables and their non-reused IDs, wait nodes,
+dependency edges, timer records, runnable and cleanup links, policy state,
+replacement journal records, stop providers, root locations, and one complete
+checkpoint contribution.  The bounds include one
+wait per entity, duplicate remote claims, mass wakeup, all provider-closure
+edges, one policy snapshot plus its journal, and termination cleanup.  Every
+counter is checked before increment; exhaustion, generation wrap, and tick
+overflow are ordinary rejected outcomes, not implicit allocation points.
+
+\section{Failure contract}
+\begin{longtable}{P{0.37\linewidth}P{0.51\linewidth}}
+\toprule
+Failure & Required result \\
+\midrule
+Entity, scope, wait, timer, edge, policy, provider, root, or journal capacity exhausted & Return or signal before publication; no partial record is reachable. \\
+Generation or tick arithmetic would wrap & Reject before node, edge, timer, state, or account change. \\
+Invalid predicate, state, provider, or scope & Return the named failure with reservations cancelled and links absent. \\
+Provider is outside an active stop closure & \code{waitable-park} returns \code{:not-admitted}; the stop remains closed/fatal. \\
+Token identity, generation, or node epoch mismatches & \code{waitable-wake} returns \code{:stale} and does not inspect a later wait. \\
+Affinity intersection is empty & Keep the entity non-dispatchable with a stable diagnostic; never mount it. \\
+Policy ID, quantum, state, progress, or journal validation fails & Reject the candidate or apply its admitted failure action; preserve canonical state and the old policy. \\
+Queue capacity is insufficient after a parked claim & Treat it as a construction invariant failure; never drop the entity or allocate in the wake path. \\
+Restore fails before execution & Clear the mount, refund once, and requeue once; a fault after execution enters the closed entity path. \\
+Termination cleanup or root capture fails & Enter the configured closed/fatal state; do not publish a false terminal or stopped record. \\
+Checkpoint contribution cannot settle or validate & Reject the contribution before activation; leave the active generation unchanged. \\
+Restart cannot reconnect a wait, timer, context, or policy & Apply its declared cancel/retry action or fail before activation. \\
+\bottomrule
+\end{longtable}
+Diagnostics identify scheduler, entity incarnation, wait generation, phase,
+operation, and capacity.  A fatal invariant is not converted into a user wake.
+
+\section{Required tests}
+A deterministic model uses preallocated records and inserts one operation at
+each handoff interleaving.  After every operation it checks phase, generation,
+queue count, mount owner, token outcome, root status, account charge, and event
+sequence.  The conformance suite contains the following nine tests.
+\begin{enumerate}[label=\textbf{T\arabic*:},leftmargin=*]
+\item Park readiness, timer/edge capacity, generation exhaustion, a
+      non-running caller, and waitable release while busy or quiescent; failures
+      leave no partial registration.
+\item Wake before handoff, after save, through serialized detach, through
+      sharded detach, after parked publication, and wake-all with many waiters;
+      each case has at most one Q per claimed token.
+\item Pairwise races among wake, timeout, cancellation, and termination,
+      including unauthorized public reasons; one claimant and no timer or edge
+      leak.
+\item Reuse an embedded node for a new generation and deliver all old tokens;
+      every old token is stale.
+\item Inject a wake between the carrier's final queue check and idle entry;
+      the atomic adapter returns \code{:awake} with work visible.
+\item Dispatch incompatible affinity, stop exclusion, stale admission,
+      restore fault, yield, preemption, and exit across provisioned carrier
+      descriptors; service is charged once, unused reservations refund once,
+      and each configured overrun action follows its bound.
+\item Race policy replacement with lifecycle, membership, timeout, and
+      overlapping installation; each canonical event is journaled once and a
+      rejected candidate never becomes visible.
+\item Parse entity, scope, and all-stop selectors, close a stop and fault
+      through an admitted pager chain, then attempt an undeclared provider;
+      roots remain complete and excluded entities do not resume.
+      Termination of selected and continuing entities cannot destroy established
+      or borrowed roots; unselected noncontributing cleanup remains executable.
+\item Restore runnable, continuation-parked, device-parked, expired-timer,
+      terminated, and interrupted-installation records; all validation
+      precedes one activation barrier, each provider reconnects once, and
+      released future/waitable records reject stale access.
+      Unvalidated, stale, changed-generation and closed-target activation records
+      reject; resident fallback requires destination code/bounds/history admission.
+\end{enumerate}
+A hosted model establishes only state-machine behavior.  Target tests must
+separately establish memory ordering, complete root maps, timer interrupts,
+context transfer, bounded supervisor execution, policy admission, and code and
+state retirement.  An admitted policy may choose independently for multiple
+carriers while preserving those invariants.  Independent restores do not prove
+atomic gang start: a target claiming gang execution must provide an admitted
+multi-carrier transaction with explicit admission, partial-start failure,
+cancellation, and context/root ownership semantics.  Per-carrier selection alone
+is insufficient.  An optional Snowgrave adapter must validate the policy
+unit's source propagation, class lowering, state bounds, root map, and lifetime
+for each installed entry.
+
+\chapter{Related work and conclusion}
+Scheduler Activations motivates a runtime notification boundary when user work
+blocks or is preempted \cite{scheduler-activations}.  Go's logical
+computation/carrier split and Java virtual threads provide related entity and
+carrier terminology \cite{go-runtime,jep444}.  Owner-chain urgency donation
+has a close analogue in RT-mutexes \cite{linux-rt-mutex}; runtime policy
+replacement has a different analogue in \code{sched\_ext}
+\cite{linux-sched-ext}.  These systems are references, not Threst dependencies.
+Bordeaux Threads and lparallel are hosted clients or upper layers and do not
+supply this context, root, stop, or token contract \cite{bordeaux-threads,lparallel}.
+
+Threst's boundary is therefore explicit.  The core owns bounded logical state,
+claims, queue publication, accounting, policy lifetime, and stop participation.
+The adapter owns machine execution and root decoding.  Upper layers own their
+waitable predicates and provider records.  A coordinator owns image-wide
+checkpoint and activation.  The serialized reference and its sharded variant
+are equivalent when they preserve the state, root, queue, charge, and lifetime
+invariants stated here.
+
+\bibliographystyle{alpha}
+\bibliography{threst}
+\end{document}

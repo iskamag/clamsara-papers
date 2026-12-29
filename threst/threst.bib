@@ -1,0 +1,98 @@
+@misc{mezzano-source,
+  author = {Harrigan, Henry and contributors},
+  title = {Mezzano supervisor thread implementation},
+  howpublished = {Project source repository},
+  year = {2026},
+  url = {https://github.com/froggey/Mezzano/blob/master/supervisor/thread.lisp},
+  note = {Inspected source evidence; not a Threst implementation}
+}
+@misc{mezzano-continuation-source,
+  author = {Harrigan, Henry and contributors},
+  title = {Mezzano delimited continuations},
+  howpublished = {Project source repository},
+  year = {2026},
+  url = {https://github.com/froggey/Mezzano/blob/master/system/delimited-continuations.lisp},
+  note = {Inspected source evidence; one-shot continuation substrate}
+}
+@misc{mezzano-restrictions,
+  author = {Harrigan, Henry and contributors},
+  title = {Mezzano supervisor restrictions},
+  howpublished = {Project documentation},
+  year = {2026},
+  url = {https://github.com/froggey/Mezzano/blob/master/doc/internals/supervisor-restrictions.md},
+  note = {Inspected target restrictions}
+}
+@inproceedings{scheduler-activations,
+  author = {Anderson, Thomas E. and Bershad, Brian N. and Lazowska, Edward D. and Levy, Henry M.},
+  title = {Scheduler Activations: Effective Kernel Support for the User-Level Management of Parallelism},
+  booktitle = {Proceedings of the 13th ACM Symposium on Operating Systems Principles},
+  year = {1991},
+  pages = {95--109},
+  doi = {10.1145/121132.121151},
+  url = {https://homes.cs.washington.edu/~tom/pubs/sched_act.html}
+}
+@misc{go-runtime,
+  author = {{The Go Authors}},
+  title = {The Go runtime scheduler and runtime guide},
+  howpublished = {Go source documentation},
+  year = {2026},
+  url = {https://go.dev/src/runtime/HACKING},
+  note = {G, M, and P separation}
+}
+@misc{jep444,
+  author = {The OpenJDK Project},
+  title = {JEP 444: Virtual Threads},
+  year = {2023},
+  howpublished = {OpenJDK Enhancement Proposal},
+  url = {https://openjdk.org/jeps/444}
+}
+@misc{linux-rt-mutex,
+  author = {{Linux kernel developers}},
+  title = {RT-mutex design},
+  year = {2026},
+  howpublished = {Linux kernel documentation},
+  url = {https://docs.kernel.org/locking/rt-mutex-design.html}
+}
+@misc{linux-sched-ext,
+  author = {{Linux kernel developers}},
+  title = {sched\_ext: BPF extensible scheduler class},
+  year = {2026},
+  howpublished = {Linux kernel documentation},
+  url = {https://docs.kernel.org/scheduler/sched-ext.html}
+}
+@article{blumofe,
+  author = {Blumofe, Robert D. and Leiserson, Charles E.},
+  title = {Scheduling Multithreaded Computations by Work Stealing},
+  journal = {Journal of the ACM},
+  volume = {46}, number = {5}, pages = {720--748}, year = {1999},
+  doi = {10.1145/324133.324234}
+}
+@misc{snowgrave,
+  author = {Mag, Iska},
+  title = {Snowgrave: Closing CLOS by Compiling Twice},
+  year = {2026},
+  howpublished = {Clamsara companion design paper},
+  note = {Finite closed artifact; project tests previously established wired EMFUN execution in Mezzano IRQs; runtime installation/lifetime remains separate}
+}
+@misc{bordeaux-threads,
+  author = {Sionescu, Nicu and contributors},
+  title = {Bordeaux-Threads},
+  year = {2026},
+  howpublished = {Common Lisp portability library},
+  url = {https://github.com/sionescu/bordeaux-threads}
+}
+@misc{lparallel,
+  author = {Burton, Mark and contributors},
+  title = {lparallel},
+  year = {2026},
+  howpublished = {Common Lisp parallelism library},
+  url = {https://github.com/lmj/lparallel}
+}
+
+@misc{clamsara-v7,
+  author = {Mag, Iska},
+  title = {Clamsara: A Composable, MOP-Based Garbage Collection Framework for Common Lisp, Version 7},
+  year = {2026},
+  howpublished = {Historical design paper in the Clamsara repository},
+  note = {Thread-control, root-registration, and VM stop protocols; not a scheduler implementation}
+}
