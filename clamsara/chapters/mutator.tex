@@ -1,10 +1,10 @@
-\chapter{Mutator Context, TLAB, and Tracer}
+\chapter{Mutator Context and Tracer}
 \label{chap:mutator}
 
 \section{Mutator Context}
 
 Each thread has a \code{mutator-context} holding per-thread allocation state
-and a reference to the plan's barrier:
+and a reference to the plan's barrier.
 
 \begin{lstlisting}[caption={Mutator context.}]
 (defclass mutator-context ()
@@ -18,9 +18,6 @@ and a reference to the plan's barrier:
 
 \section{TLAB Fast Path}
 
-The TLAB fast path is an inline allocation sequence compiled into a plain
-function at boot time:
-
 \begin{lstlisting}[caption={TLAB allocation.}]
 (declaim (inline tlab-alloc))
 (defun tlab-alloc (mutator size)
@@ -33,28 +30,13 @@ function at boot time:
         nil)))
 \end{lstlisting}
 
-Slow path: refill the TLAB from the shared space allocator. On VMs with
-\code{has-cas-mixin}, the shared bump pointer is acquired via atomic CAS. On
-VMs without, a per-allocator lock is used.
-
-Thread-local mutator lookup: on Mezzano, a TLS slot identifies the active
-\code{mutator-context}. On the simulator, a host thread-local special variable.
-
-\section{Allocation Failure}
-
-\begin{lstlisting}[caption={Allocation failure.}]
-(defgeneric plan-handle-allocation-failure (plan size space-designator))
-\end{lstlisting}
-
-For generational plans, this tries minor GC first, then major GC if the minor
-GC did not free enough memory.
+Slow path: refill from the shared space allocator. On VMs with
+\code{has-cas-mixin}, the shared bump pointer is acquired via atomic CAS.
 
 \section{Tracer}
 
-\subsection{Work Queue}
-
-The work queue is a pre-allocated \code{simple-vector} ring buffer, sized to
-the heap at initialization time.
+The tracer manages a pre-allocated ring buffer work queue for transitive
+closure.
 
 \begin{lstlisting}[caption={Tracer class.}]
 (defclass tracer ()
@@ -75,23 +57,16 @@ the heap at initialization time.
     (setf (svref (tracer-queue tracer) tail) ref)
     (setf (tracer-tail tracer)
           (logand (1+ tail) (1- (tracer-capacity tracer))))))
-
 (defun tracer-dequeue (tracer)
   (let ((head (tracer-head tracer)))
     (prog1 (svref (tracer-queue tracer) head)
       (setf (tracer-head tracer)
             (logand (1+ head) (1- (tracer-capacity tracer)))))))
-
 (defun tracer-empty-p (tracer)
   (= (tracer-head tracer) (tracer-tail tracer)))
 \end{lstlisting}
 
-\paragraph{Queue overflow.} If the queue fills up, \code{tracer-enqueue} signals
-a \code{queue-overflow} condition. The queue is sized conservatively: one entry
-per expected live object. Cheney-style breadth-first scanning naturally bounds
-queue depth.
-
-\subsection{Trace Process}
+\subsection{Queue Processing}
 
 \begin{lstlisting}[caption={Queue processing.}]
 (defun tracer-process-queue (tracer)
@@ -104,15 +79,10 @@ queue depth.
           do (vm-scan-object-references (tracer-vm tracer) ref #'scan-ref))))
 \end{lstlisting}
 
-The \code{scan-ref} closure is declared \code{dynamic-extent} to request stack
-allocation where supported. At boot time, \code{compile-to-functions} replaces
-this with a pre-compiled function that receives \code{tracer} as an explicit
-argument, eliminating the closure entirely.
+The \code{scan-ref} closure is declared \code{dynamic-extent}. At boot time,
+\code{compile-to-functions} replaces it with a pre-compiled function.
 
 \section{Work-Packet Scheduler}
-
-The scheduler provides a work-packet abstraction for parallel collection. In
-the initial implementation, it is single-threaded:
 
 \begin{lstlisting}[caption={Scheduler.}]
 (defclass gc-work-scheduler ()
@@ -120,6 +90,5 @@ the initial implementation, it is single-threaded:
    (buckets :accessor scheduler-buckets)))
 \end{lstlisting}
 
-Work packets are \code{lambda} forms stored in pre-allocated
-\code{simple-vector}s. The scheduler structure is present so that a future
-multi-threaded runner can be swapped in without plan changes.
+Single-threaded initially. The structure is present for future multi-threaded
+execution.

@@ -1,16 +1,13 @@
 \chapter{Snapshot Integration}
 \label{chap:snapshots}
 
-Snapshot persistence is a separate library that observes GC events to optimize
-page-level persistence. This chapter describes the event protocol that
-\clamsara{} exposes for snapshot integration.
+Snapshot persistence is a separate library. This chapter describes the event
+protocol that \clamsara{} exposes for snapshot integration.
 
 \section{Motivation}
 
-When both the memory manager and the snapshot system track dirty pages, they
-duplicate work. \clamsara{} exposes the GC's dirty-page knowledge (from the
-card table or virtual memory dirty tracking) so the snapshot layer can produce
-a page-modification list without walking the heap.
+The GC already tracks dirty pages (via card table or hardware dirty bits). The
+snapshot system can reuse this knowledge instead of walking the heap.
 
 \section{GC Event Protocol}
 
@@ -22,13 +19,12 @@ a page-modification list without walking the heap.
 (defgeneric gc-event-pages-released (vm page-start count))
 \end{lstlisting}
 
-These are generic functions with no default behavior. The snapshot library
-provides methods specialized on \code{snapshot-aware-plan-trait}:
+The snapshot library provides methods specialized on
+\code{snapshot-aware-plan-trait}:
 
 \begin{lstlisting}[caption={Snapshot-aware trait.}]
 (defclass snapshot-aware-plan-trait ()
   ((snapshot-controller :accessor plan-snapshot-controller)))
-
 (defmethod gc-event-post-collection
     ((plan snapshot-aware-plan-trait) vm)
   (let ((dirty-pages (compute-dirty-pages vm plan)))
@@ -38,20 +34,12 @@ provides methods specialized on \code{snapshot-aware-plan-trait}:
 
 \section{Dirty Page Derivation}
 
-Dirty pages can be derived from two sources. The plan picks the appropriate
-source based on VM features at compile time:
-
-\paragraph{From the card table} (VMs without virtual memory mixin): iterate
-cards, map dirty cards to page indices.
-
-\paragraph{From virtual-memory dirty tracking} (VMs with
-\code{virtual-memory-mixin}): iterate pages, query \code{vm-page-dirty-p},
-clear after reading.
+From card table: iterate dirty cards, map to page indices. From virtual memory:
+iterate pages, query \code{vm-page-dirty-p}, clear after reading.
 
 \section{Forwarding Notification}
 
-For copying collectors, the snapshot system must be notified of forwarding so
-that persisted references remain valid:
+For copying collectors, the snapshot system must be notified of forwarding:
 
 \begin{lstlisting}[caption={Forwarding notification.}]
 (defmethod space-trace-object :after
@@ -62,14 +50,3 @@ that persisted references remain valid:
     (gc-event-object-forwarded vm ref
       (vm-object-forwarding-pointer vm ref))))
 \end{lstlisting}
-
-\section{Scope}
-
-\begin{itemize}
-  \item The event protocol is part of the core framework.
-  \item The snapshot controller implementation is in a separate library.
-  \item Plans opt into snapshot integration by including
-    \code{snapshot-aware-plan-trait}.
-  \item The simulator uses card-table barriers exclusively.
-  \item The Mezzano VM implements snapshot support via CoW page mapping.
-\end{itemize}

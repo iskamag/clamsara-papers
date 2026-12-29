@@ -10,8 +10,6 @@
 \usepackage{booktabs}
 \usepackage{enumitem}
 \usepackage{geometry}
-\usepackage{tikz}
-\usetikzlibrary{arrows.meta,positioning,shapes.multipart,fit,calc}
 \geometry{margin=2.5cm}
 
 \hypersetup{pageanchor=false,colorlinks=true,linkcolor=blue,urlcolor=blue,citecolor=blue}
@@ -21,7 +19,6 @@
 \definecolor{clblue}{RGB}{40,60,120}
 \definecolor{clgreen}{RGB}{20,100,20}
 \definecolor{clgray}{RGB}{120,120,120}
-\definecolor{clred}{RGB}{160,30,30}
 
 \lstdefinelanguage{CommonLisp}{
   morekeywords={defclass,defgeneric,defmethod,defmacro,defsystem,in-package,
@@ -63,7 +60,7 @@
 
 \title{\textbf{\clamsara{}}: A Composable, MOP-Based\\
 Garbage Collection Framework for Common Lisp\\
-\large (Version~5)}
+\large (Version~6)}
 \author{Iska Mag}
 \date{\today}
 
@@ -80,10 +77,9 @@ Garbage Collection Framework for Common Lisp\\
 \input{chapters/spaces}
 \input{chapters/barriers}
 \input{chapters/plans}
-\input{chapters/mutator}
-\input{chapters/compilable-framework}
+\input{chapters/compilation}
 \input{chapters/collectors}
-\input{chapters/weak}
+\input{chapters/mutator}
 \input{chapters/bootstrap}
 \input{chapters/virtual-memory}
 \input{chapters/snapshots}

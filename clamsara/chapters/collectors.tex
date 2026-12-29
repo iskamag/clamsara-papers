@@ -1,113 +1,140 @@
 \chapter{The Collectors}
 \label{chap:collectors}
 
-This chapter describes the base collection algorithms and how they combine
-into generational plans.
+\section{NoGC}
 
-\section{Base Algorithms}
+Allocates from a monotone space, never collects.
 
-\subsection{NoGC}
+\begin{lstlisting}[caption={NoGC.}]
+(defmethod plan-collect-phase :prologue ((plan nogc-plan) cycle-kind)
+  (error 'heap-exhausted :plan plan))
+\end{lstlisting}
 
-Allocates from a monotone space, never collects. \code{plan-collect} signals
-\code{heap-exhausted}. One \code{nogc-space} with a monotone bump allocator.
-No barrier.
+\section{SemiSpace}
 
-\subsection{SemiSpace}
+Cheney-style copying~\cite{Cheney:1970:NML}. Two semispaces linked as
+partners.
 
-A Cheney-style copying collector~\cite{Cheney:1970:NML}. Two semispaces, each
-with a bump allocator and \code{copying-space-trait}, linked as mutual
-partners. No barrier.
+\begin{lstlisting}[caption={SemiSpace: trace from roots.}]
+(defmethod plan-collect-phase :mark ((plan semispace-plan) cycle-kind)
+  (let ((vm (plan-vm plan)) (tracer nil))
+    (flet ((trace-fn (ref)
+             (let ((space (vm-find-space-for-address vm ref)))
+               (when (typep space 'collectable-space)
+                 (space-trace-object space vm ref tracer)))))
+      (setf tracer (make-tracer vm #'trace-fn))
+      (setf (tracer-trace-fn-enqueues-p tracer) t)
+      (vm-scan-roots vm plan
+        (lambda (root)
+          (when (and root (not (zerop root)))
+            (let ((result (funcall #'trace-fn root)))
+              (when result (tracer-enqueue tracer result))))))
+      (tracer-process-queue tracer))))
+\end{lstlisting}
 
-Collection: prepare to-space, trace roots evacuating from-space objects,
-Cheney-scan to-space from start to end, update forwarded roots, swap from/to
-roles, clear forwarding.
+\begin{lstlisting}[caption={SemiSpace: swap and resume.}]
+(defmethod plan-collect-phase :release ((plan semispace-plan) cycle-kind)
+  (let ((vm (plan-vm plan)))
+    (space-release (plan-from-space plan) vm)
+    (vm-update-roots-forwarded vm)
+    (vm-clear-all-forwarding vm)
+    (vm-resume-mutators vm)))
+\end{lstlisting}
 
-\subsection{MarkSweep}
+\section{MarkSweep}
 
-Non-moving mark-and-sweep~\cite{Wilson:1992:UGC}. One \code{:ms-heap} with a
-free-list allocator and \code{mark-sweep-space-trait}. No barrier.
+Non-moving mark-and-sweep~\cite{Wilson:1992:UGC}. Mark phase traces from
+roots. Sweep phase rebuilds free lists from unmarked regions.
 
-Collection: trace from roots, set mark bits. Sweep all pages: unmarked ranges
-are coalesced onto the free list. Clear all mark bits.
+\begin{lstlisting}[caption={MarkSweep: sweep dead objects.}]
+(defmethod plan-collect-phase :sweep ((plan marksweep-plan) cycle-kind)
+  (dolist (space (plan-spaces plan))
+    (when (typep space 'marksweep-space-trait)
+      (space-sweep space (plan-vm plan)))))
+\end{lstlisting}
 
-\subsection{Immix}
+\section{Immix}
 
-Mark-region collector with block and line
-granularity~\cite{Blackburn:2008:IMMIX}. One \code{:immix-heap} with an immix
-allocator and \code{immix-space-trait}. No barrier. Blocks are 32~KiB,
-lines are 128~bytes.
+Mark-region with block and line granularity~\cite{Blackburn:2008:IMMIX}.
 
-Collection: toggle line mark state, trace from roots marking occupied lines,
-sweep block descriptors. A block is recyclable if no line has the current mark
-state. With \code{trace-kind = :defrag}, surviving objects are opportunistically
-copied to consolidate live lines.
+\begin{lstlisting}[caption={Immix: sweep dead blocks.}]
+(defmethod plan-collect-phase :sweep ((plan immix-plan) cycle-kind)
+  (space-sweep (plan-get-space plan :default) (plan-vm plan)))
+\end{lstlisting}
 
 \section{Generational Plans}
 
-Generational plans combine a base mature-space algorithm with a nursery. Two
-nursery strategies exist: copying (the nursery is a dedicated semispace that
-evacuates survivors to the mature space) and sticky (nursery and mature objects
-coexist in one space, differentiated by the log bit).
-
-\begin{center}
-\begin{tabular}{@{}llllll@{}}
-\toprule
-Plan & Nursery & Mature Space & Spaces & Moves & Barrier \\
-\midrule
-GenCopy & copying & copying & 4 & yes & object \\
-GenMS & copying & mark-sweep & 3 & nursery only & object \\
-GenImmix & copying & immix & 3 & nursery + defrag & object \\
-StickyImmix & sticky & immix (shared) & 1 & defrag & object \\
-StickyMS & sticky & mark-sweep (shared) & 1 & no & object \\
-\bottomrule
-\end{tabular}
-\end{center}
-
 \subsection{GenCopy}
 
-Nursery evacuates to a copying mature space. Major GC is full SemiSpace
-applied to both nursery and mature pairs simultaneously.
+Nursery evacuates to a copying mature space. The minor collection trace
+function promotes aged objects to the mature space:
+
+\begin{lstlisting}[caption={GenCopy: promotion decision.}]
+(if (>= (vm-object-age vm ref) (plan-survivor-threshold plan))
+    ;; Promote to mature space
+    (let ((dst (alloc (space-allocator (plan-mature-from plan))
+                      (vm-object-total-words vm ref))))
+      (vm-object-copy vm ref dst)
+      (setf (vm-object-generation vm dst) 1
+            (vm-object-age vm dst) 0)
+      dst)
+    ;; Copy within nursery
+    (let ((dst (alloc (space-allocator n-to)
+                      (vm-object-total-words vm ref))))
+      (vm-object-copy vm ref dst)
+      (incf (vm-object-age vm dst))
+      dst))
+\end{lstlisting}
+
+After tracing, swap nursery from/to, update forwarded roots, clear card table
+and forwarding.
 
 \subsection{GenMS}
 
 Nursery evacuates to a mark-sweep mature space. Promoted objects are allocated
-into \code{:ms-mature}. Major GC sweeps the mature space and evacuates the
-nursery.
+into the MS space and marked as live.
 
 \subsection{GenImmix}
 
 Nursery evacuates to an Immix mature space. Promoted objects are allocated via
-the Immix allocator's line-allocation path. Major GC applies full Immix
-collection to the mature space and evacuates the nursery.
+the Immix line-allocation path.
 
 \subsection{StickyImmix}
 
-Nursery and mature objects share one Immix space. \code{mixed-age = t}. Minor
-GC clears the log bit on surviving young objects (promotion in place). Major
-GC is full Immix: mark, sweep, optional defrag.
+Nursery and mature share one Immix space. The log bit discriminates young from
+mature.
+
+\begin{lstlisting}[caption={Sticky: promote young survivors in-place.}]
+(cond
+  ;; Young: clear log bit (promote), increment age, mark
+  ((vm-object-is-logged-p vm ref)
+   (setf (vm-object-is-logged-p vm ref) nil)
+   (incf (vm-object-age vm ref))
+   (unless (vm-object-is-marked-p vm ref)
+     (setf (vm-object-is-marked-p vm ref) t)
+     (immix-mark-object-lines vm space ref
+                              (immix-space-line-mark-state space))
+     (tracer-enqueue tracer ref))
+   ref)
+  ;; Mature: just mark
+  ((not (vm-object-is-marked-p vm ref))
+   (setf (vm-object-is-marked-p vm ref) t)
+   (immix-mark-object-lines vm space ref
+                            (immix-space-line-mark-state space))
+   (tracer-enqueue tracer ref)
+   ref)
+  (t nil))
+\end{lstlisting}
+
+After tracing, reclaim dead young objects via \code{space-sweep-young}, clear
+marks, resume mutators.
 
 \subsection{StickyMS}
 
-Nursery and mature objects share one mark-sweep space. \code{mixed-age = t}.
-Minor GC clears the log bit on surviving young objects; dead young objects are
-swept back to the free list. Major GC is full mark-sweep.
+Same log-bit discrimination, mark-sweep space instead of Immix.
 
-\section{Summary Table}
+\section{Allocation Failure Escalation}
 
-\begin{center}
-\begin{tabular}{@{}lllll@{}}
-\toprule
-Plan & Generational & Nursery & Mature & Barrier \\
-\midrule
-NoGC & no & --- & --- & none \\
-SemiSpace & no & --- & --- & none \\
-MarkSweep & no & --- & --- & none \\
-Immix & no & --- & --- & none \\
-GenCopy & yes & copying & copying & object \\
-GenMS & yes & copying & mark-sweep & object \\
-GenImmix & yes & copying & immix & object \\
-StickyImmix & yes & sticky & immix (shared) & object \\
-StickyMS & yes & sticky & mark-sweep (shared) & object \\
-\bottomrule
-\end{tabular}
-\end{center}
+For generational plans: try minor GC, then major GC. For sticky plans:
+\code{sticky-nursery-collect}, then \code{sticky-major-collect} (direct call,
+bypasses \code{plan-collect} to avoid infinite nursery loop).

@@ -1,0 +1,142 @@
+\chapter{Compilation Framework}
+\label{chap:compilation}
+
+The compilation framework converts CLOS-based composition into plain Lisp
+functions at boot time. After boot, no generic dispatch occurs on the
+collection hot path.
+
+\section{compile-to-functions}
+
+Every compilable component implements \code{compile-to-functions}, returning
+an alist of \code{(\textit{name}\ .\ \textit{lambda-form})} pairs. The
+\code{append} method combination aggregates contributions from the inheritance
+chain.
+
+\begin{lstlisting}[caption={compile-to-functions protocol.}]
+(defgeneric compile-to-functions (component)
+  (:method-combination append))
+\end{lstlisting}
+
+A plan aggregates contributions from its spaces, barrier, and allocators:
+
+\begin{lstlisting}[caption={Plan compilation.}]
+(defun compile-to-functions-components (plan)
+  (let ((forms nil))
+    (dolist (space (plan-spaces plan))
+      (setf forms (append (compile-to-functions space) forms)))
+    (let ((barrier (plan-barrier plan)))
+      (when barrier
+        (setf forms (append (compile-to-functions barrier) forms))))
+    forms))
+
+(defmethod compile-to-functions append ((plan plan))
+  (append (compile-to-functions-components plan)
+          (list (cons 'plan-collect-phase (compile-gc-phase-form plan))
+                (cons 'plan-trace-fn (compile-trace-dispatch plan)))))
+\end{lstlisting}
+
+\section{GC Phase Compilation}
+
+\code{compile-gc-phase-form} calls \code{compute-effective-method} on the
+plan's \code{plan-collect} generic and wraps the resulting \code{progn} form:
+
+\begin{lstlisting}[caption={Phase compilation.}]
+(defun compile-gc-phase-form (plan)
+  (let* ((gf (fdefinition 'plan-collect-phase))
+         (emf (compute-effective-method
+                gf
+                (class-of plan)
+                (list (class-of plan) t))))
+    `(lambda (plan cycle-kind)
+       (declare (optimize speed))
+       ,emf)))
+\end{lstlisting}
+
+Because CLOS is fully operational at boot time, this requires no
+reimplementation of method dispatch. The effective method is a \code{progn} of
+phase forms. The result is a single compiled function that calls no generics.
+
+\section{Trace Dispatch Compilation}
+
+The plan enumerates its spaces and emits a \code{case} form:
+
+\begin{lstlisting}[caption={Trace dispatch.}]
+(defun compile-trace-dispatch (plan)
+  (let ((clauses nil))
+    (dolist (space (plan-spaces plan))
+      (when (typep space 'collectable-space)
+        (let ((fn (space-method-fn space 'space-trace-object)))
+          (when fn
+            (push `(,(space-name space)
+                     (funcall ,fn (list ,space vm ref tracer
+                                        :cycle-kind cycle-kind
+                                        :trace-kind trace-kind)
+                              ()))
+                  clauses)))))
+    `(lambda (vm ref tracer cycle-kind trace-kind)
+       (let ((space (vm-find-space-for-address vm ref)))
+         (if space
+             (case (space-name space)
+               ,@(nreverse clauses)
+               t ref)
+             ref)))))
+\end{lstlisting}
+
+\section{Boot Harness}
+
+\begin{lstlisting}[caption={Boot harness.}]
+(defun boot-gc (plan)
+  (let ((table (plan-function-table plan)))
+    (unless (plusp (hash-table-count table))
+      (let ((forms (compile-to-functions plan)))
+        (loop for (name . lambda-form) in (reverse forms)
+              do (setf (gethash name table) (compile nil lambda-form)))))))
+\end{lstlisting}
+
+After boot, \code{plan-collect} dispatches through the function table:
+
+\begin{lstlisting}[caption={Runtime dispatch.}]
+(defun plan-collect (plan &key (cycle-kind :major))
+  (let ((fn (gethash 'plan-collect (plan-function-table plan))))
+    (if fn
+        (funcall fn plan cycle-kind)
+        (plan-collect-phase plan cycle-kind))))
+\end{lstlisting}
+
+The fallback to \code{plan-collect-phase} supports development before
+\code{boot-gc}.
+
+\section{Space Trait Compilation}
+
+Each space trait contributes its trace, prepare, sweep, and release functions.
+The method function is resolved at boot time and embedded as a constant:
+
+\begin{lstlisting}[caption={Space compilation.}]
+(defmethod compile-to-functions append ((space copying-space-trait))
+  (list (cons 'space-trace-object (compile-space-trace-object space))
+        (cons 'space-prepare (compile-space-prepare space))
+        (cons 'space-release (compile-space-release space))))
+\end{lstlisting}
+
+\section{Barrier Compilation}
+
+On VMs with \code{virtual-memory-mixin}, the write barrier is compiled as a
+no-op. Otherwise, the card-marking code is emitted.
+
+\section{Allocator Compilation}
+
+\begin{lstlisting}[caption={Allocator compilation.}]
+(defmethod compile-to-functions append ((a bump-allocator))
+  (let ((alloc-fn (method-fn-for #'alloc (list a 0))))
+    (list (cons 'bump-alloc
+                `(lambda (size)
+                   (funcall ,alloc-fn (list ,a size) ()))))))
+\end{lstlisting}
+
+\section{Design Rationale}
+
+An earlier design captured method bodies at macro-expansion time and stored
+them in a source table on the metaclass. That approach stored methods from all
+plan types in a single hash table, required reimplementing
+\code{compute-effective-method}, and had no lexical context to determine which
+plan class a method belonged to. The current design avoids all three issues.

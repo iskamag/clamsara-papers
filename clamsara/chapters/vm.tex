@@ -1,123 +1,83 @@
 \chapter{VM Binding Protocol}
 \label{chap:vm}
 
-The VM binding is the sole interface between the GC framework and the target
-runtime. All object access, address math, metadata queries, root scanning,
-thread control, and resource acquisition go through this protocol. Plans never
-access the heap directly.
+The VM binding is the interface between the GC framework and the target
+runtime. All object access, metadata queries, root scanning, and thread
+control go through this protocol.
 
 \section{Instance-Local State}
 
-There are no global special variables for heap state. All state lives in the
-\code{vm-binding} instance:
+All heap state lives in the \code{vm-binding} instance:
 
 \begin{lstlisting}[caption={VM binding class.}]
 (defclass vm-binding ()
   ((heap-base :initarg :heap-base :reader vm-heap-base)
    (heap-size :initarg :heap-size :reader vm-heap-size)
    (metadata-region :reader vm-metadata-region)
-   (page-table :reader vm-page-table)
    (card-table :initarg :card-table :accessor vm-card-table)
    (mutators :initarg :mutators :reader vm-mutators))
   (:metaclass vm-metaclass))
 \end{lstlisting}
 
-\section{The Active Context}
-
-Two macros establish the dynamic context for GC operations:
+\section{Active Context}
 
 \begin{lstlisting}[caption={Active context macros.}]
 (defmacro with-active-vm ((vm) &body body)
   `(let ((*active-vm* ,vm)) ,@body))
-
 (defmacro with-active-plan ((plan) &body body)
   `(let ((*active-plan* ,plan)) ,@body))
-
-(defmacro with-active-gc ((vm plan) &body body)
-  `(with-active-vm (,vm)
-     (with-active-plan (,plan) ,@body)))
-\end{lstlisting}
-
-\code{*active-vm*} and \code{*active-plan*} are thread-local special variables.
-
-\section{Object Model Protocol}
-
-\begin{lstlisting}[caption={Object model generics.}]
-(defgeneric vm-object-header (vm obj-address))
-(defgeneric (setf vm-object-header) (new-val vm obj-address))
-(defgeneric vm-object-reference (vm obj-address slot-index))
-(defgeneric (setf vm-object-reference) (new-val vm obj-address slot-index))
-(defgeneric vm-object-reference-count (vm obj-address))
-(defgeneric vm-object-total-words (vm obj-address))
-(defgeneric vm-object-type-tag (vm obj-address))
-(defgeneric vm-object-start-p (vm obj-address))
-(defgeneric vm-object-copy (vm src-address dst-address))
-(defgeneric vm-compute-header (vm size type-tag &rest flags))
 \end{lstlisting}
 
 \section{Metadata Protocol}
 
 \begin{lstlisting}[caption={Metadata generics.}]
-(defgeneric vm-object-is-marked-p (vm obj-address))
-(defgeneric (setf vm-object-is-marked-p) (new-val vm obj-address))
-(defgeneric vm-object-is-forwarded-p (vm obj-address))
-(defgeneric vm-object-forwarding-pointer (vm obj-address))
-(defgeneric (setf vm-object-forwarding-pointer) (new-addr vm obj-address))
-(defgeneric vm-object-is-pinned-p (vm obj-address))
-(defgeneric vm-object-is-logged-p (vm obj-address))
-(defgeneric (setf vm-object-is-logged-p) (new-val vm obj-address))
-(defgeneric vm-object-age (vm obj-address))
-(defgeneric (setf vm-object-age) (age vm obj-address))
+(defgeneric vm-object-is-marked-p (vm address))
+(defgeneric (setf vm-object-is-marked-p) (new-val vm address))
+(defgeneric vm-object-is-forwarded-p (vm address))
+(defgeneric vm-object-forwarding-pointer (vm address))
+(defgeneric (setf vm-object-forwarding-pointer) (new-addr vm address))
+(defgeneric vm-object-is-logged-p (vm address))
+(defgeneric (setf vm-object-is-logged-p) (new-val vm address))
+(defgeneric vm-object-is-pinned-p (vm address))
+(defgeneric vm-object-age (vm address))
+(defgeneric (setf vm-object-age) (age vm address))
 \end{lstlisting}
 
-Generation is a plan-level concern. For copying generational plans, generation
-is derived from space membership. For sticky plans, the plan reads the log bit
-directly through \code{vm-object-is-logged-p}.
+Generation is a plan-level concern. The VM provides \code{vm-address-young-p}
+and \code{vm-address-old-p} for the barrier to discriminate old-to-young
+writes. The plan decides what "young" and "old" mean: for copying plans, by
+space membership; for sticky plans, by log bit.
 
 \section{Address Protocol}
 
 \begin{lstlisting}[caption={Address generics.}]
-(defgeneric vm-address-index (vm addr))
-(defgeneric vm-address-in-space-p (vm addr space))
-(defgeneric vm-address-young-p (vm addr))
-(defgeneric vm-address-old-p (vm addr))
-(defgeneric vm-find-space-for-address (vm addr))
+(defgeneric vm-address-in-space-p (vm address space))
+(defgeneric vm-address-young-p (vm address))
+(defgeneric vm-address-old-p (vm address))
+(defgeneric vm-find-space-for-address (vm address))
 \end{lstlisting}
-
-\code{vm-find-space-for-address} returns the space containing \code{addr}, or
-NIL. A flat-heap VM might use a page-indexed array (SFT). A VM with
-non-contiguous address spaces might use range checks or a hash table.
 
 \section{Scanning Protocol}
 
 \begin{lstlisting}[caption={Scanning generics.}]
 (defgeneric vm-scan-roots (vm plan visitor-fn)
-  (:documentation "Scan all GC roots. Must include:
-   NIL, all thread stacks and registers, all global symbol values,
-   package registry, any other globally-reachable Lisp objects."))
-
-(defgeneric vm-scan-object-references (vm obj-address visitor-fn)
-  (:documentation "Call VISITOR-FN once for each reference slot."))
-
-(defgeneric vm-update-roots-forwarded (vm)
-  (:documentation "Update all root slots containing forwarded addresses."))
+  (:documentation "Call VISITOR-FN for each root. Must include NIL,
+   all thread stacks, all global symbol values, the package registry."))
+(defgeneric vm-scan-object-references (vm address visitor-fn)
+  (:documentation "Call VISITOR-FN for each reference slot."))
+(defgeneric vm-update-roots-forwarded (vm))
 \end{lstlisting}
 
-\section{Thread Control Protocol}
+\section{Thread Control}
 
 \begin{lstlisting}[caption={Thread control generics.}]
 (defgeneric vm-stop-mutator (vm mutator))
 (defgeneric vm-resume-mutator (vm mutator))
 (defgeneric vm-stop-mutators (vm))
 (defgeneric vm-resume-mutators (vm))
-(defgeneric vm-block-for-gc (vm mutator))
 \end{lstlisting}
 
-\code{vm-stop-mutator} and \code{vm-resume-mutator} operate on a single mutator
-context, supporting incremental and concurrent collection where only specific
-threads need to be paused.
-
-\section{Collection Lifecycle and Clearing}
+\section{Collection Lifecycle}
 
 \begin{lstlisting}[caption={Lifecycle generics.}]
 (defgeneric vm-post-gc-cleanup (vm))
@@ -126,53 +86,22 @@ threads need to be paused.
 (defgeneric vm-clear-all-log-bits (vm))
 \end{lstlisting}
 
-\section{Heap Statistics}
-
-\begin{lstlisting}[caption={Statistics generics.}]
-(defgeneric vm-heap-usage (vm)
-  (:documentation "Return a plist: :total-words, :used-words,
-   :free-words, :live-objects, :fragmentation."))
-
-(defgeneric vm-space-usage (vm space)
-  (:documentation "Return a plist of per-space statistics."))
-
-(defgeneric vm-gc-stats (vm)
-  (:documentation "Return a plist: :gc-count, :gc-pause-time-us,
-   :minor-gc-count, :major-gc-count, :last-gc-duration-us,
-   :last-gc-freed-words, :last-gc-promoted-words."))
-
-(defgeneric vm-valid-reference-p (vm addr))
-\end{lstlisting}
-
-\section{Atomic Operations and Memory Access}
-
-\begin{lstlisting}[caption={Atomic and memory generics.}]
-(defgeneric cas (vm place expected new-value))
-(defgeneric cas128 (vm place expected-low expected-high new-low new-high))
-(defgeneric atomic-incf (vm place delta))
-(defgeneric memory-fence (vm))
-(defgeneric atomic-swap (vm place new-value))
-(defgeneric ref-u64 (vm address))
-(defgeneric (setf ref-u64) (value vm address))
-\end{lstlisting}
-
 \section{Object Reference Store}
 
-\begin{lstlisting}[caption={Barrier-aware reference store.}]
-(defgeneric vm-object-reference-store (vm source-addr slot new-value
+\begin{lstlisting}[caption={Barrier-aware store.}]
+(defgeneric vm-object-reference-store (vm source slot new-value
                                        &key barrier-p))
 \end{lstlisting}
 
-Stores \code{new-value} into \code{slot} of the object at \code{source-addr},
-optionally invoking the barrier. Collector-internal writes (forwarding,
-evacuation) pass \code{:barrier-p nil}.
+Stores \code{new-value} into \code{slot} of the object at \code{source},
+optionally invoking the barrier. Collector-internal writes pass
+\code{:barrier-p nil}.
 
-\section{Feature and Configuration Protocol}
+\section{Feature and Configuration}
 
 \begin{lstlisting}[caption={Feature generics.}]
 (defgeneric vm-has-feature-p (vm feature))
 (defgeneric vm-page-size-words (vm))
-(defgeneric vm-cards-per-page (vm))
-(defgeneric vm-card-object-start-offset (vm cursor))
+(defgeneric vm-valid-reference-p (vm address))
 (defgeneric immediatep (vm value))
 \end{lstlisting}

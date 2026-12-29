@@ -1,67 +1,39 @@
 \chapter{Introduction}
 \label{chap:intro}
 
-The Memory Management Toolkit (MMTk)~\cite{mmtk} demonstrated that garbage
-collection algorithms can be decomposed into orthogonal, composable components:
-spaces, allocators, barriers, plans, and mutator contexts. Originally
-implemented for Jikes RVM and later ported to OpenJDK and Rust, MMTk provides
-a framework for mixing and matching collection strategies without rewriting
-boilerplate.
+MMTk~\cite{mmtk} demonstrated that garbage collection algorithms decompose into
+orthogonal, composable components: spaces, allocators, barriers, plans, and
+mutator contexts. \clamsara{} adapts this design to Common Lisp, using the CLOS
+Metaobject Protocol for composition and boot-time compilation for deployment.
 
-Common Lisp presents unique opportunities and challenges for an MMTk-style
-framework. Self-hosting means a CL implementation may be its own host: the GC
-cannot allocate host \code{cons} cells, vectors, or hash tables while it is
-collecting. Image-based delivery means the object model and type system are
-part of the delivered image; the GC must be bootstrapped alongside the language
-itself~\cite{Kiczales:1991:AMP:574212}. Metacircular runtimes such as
-Mezzano~\cite{mezzano} and SICL~\cite{sicl} are written in the language they
-implement, and their GC must run inside the runtime it manages, creating tight
-constraints on what abstractions are available during collection.
-
-\clamsara{} addresses these challenges by treating the CLOS Metaobject Protocol
-(MOP) as a \emph{definition-time} abstraction. Metaclasses enforce structural
-invariants at class-finalization time. Custom method combinations express GC
-phase protocols. At boot time, the framework \emph{compiles} each plan
-component into plain Lisp functions, producing flat \code{lambda} expressions
-with direct function calls, no CLOS dispatch remaining in the hot path.
+Common Lisp presents unique constraints. Self-hosting means the GC must
+operate without access to the Lisp heap allocator during collection.
+Image-based delivery means the GC must bootstrap alongside the language.
+Metacircular runtimes such as Mezzano~\cite{mezzano} and SICL~\cite{sicl}
+are written in the language they implement, and their GC must run inside the
+runtime it manages.
 
 \section{Motivation}
 
-Squeak~\cite{squeak} showed that a Smalltalk VM written entirely in Smalltalk
-enables rapid experimentation with VM internals, including the garbage
-collector. The GC runs in the same image as the application, so a developer can
-modify the collector, simulate its behavior, and validate correctness without
-leaving the development environment.
+Mezzano's current GC has two problems: it is slow with large heaps, and
+snapshotting dumps the entire heap. \clamsara{} addresses both by providing a
+framework for composable GC algorithms that can be simulated, tested, and
+deployed on the target runtime.
 
-\clamsara{} extends this model to Common Lisp. A developer composes a plan from
-existing spaces, barriers, and allocators, simulates it against synthetic heap
-snapshots, and iterates using a built-in sanity checker. At boot time the plan
-compiles into supervisor-safe code. The target may be Mezzano, SICL, a
-Smalltalk interpreter, or any runtime implementing the VM binding protocol.
+The design follows the Squeak~\cite{squeak} model: a developer composes a plan
+from existing spaces, barriers, and allocators, simulates it against heap
+snapshots, iterates using a sanity checker, and deploys the compiled result.
 
 \section{Scope}
 
-\clamsara{} includes a metaclass hierarchy for GC components; nine collection
-plans from NoGC through StickyMS; support for both copying and sticky
-generational collection; a VM feature mixin system; a compilable framework
-architecture that generates plain functions at boot time via a
-\code{compile-to-functions} protocol~\cite{shinmera-shaders}; a portable memory
-and atomic abstraction layer; a simulator backend for testing; scaffolding for
-concurrent collection; an event protocol for snapshot integration; weak
-reference and finalization support; software and hardware write-barrier
-support; and a virtual memory protocol for runtimes with ring-0 access.
-
-It does not include runtime concurrent GC, snapshot persistence (a separate
-library), compiler integration (GC maps, safepoint emission), or a
-thread-local collector.
-
-\section{Heap Sizing Model}
-
-The heap is semi-fixed: its size is determined when the image is loaded and
-does not change during a session. Metadata (side metadata, page tables, card
-tables, forwarding tables) is allocated once during initialization and never
-resized. There is no dynamic heap growth. The GC must work within the fixed
-heap or signal \code{heap-exhausted}.
+\clamsara{} includes: a metaclass hierarchy for GC components; nine collection
+plans; support for copying and sticky generational collection; a VM feature
+mixin system; a compilable framework that generates plain functions at boot
+time~\cite{shinmera-shaders}; a portable memory and atomic abstraction layer;
+a simulator backend; scaffolding for concurrent collection; an event protocol
+for snapshot integration; weak reference and finalization support; software and
+hardware write-barrier support; and a virtual memory protocol for runtimes
+with ring-0 access.
 
 \section{Supported Collectors}
 
@@ -82,3 +54,9 @@ StickyMS    & Sticky MS            & No              & Card table \\
 \bottomrule
 \end{tabular}
 \end{center}
+
+\section{Heap Sizing}
+
+The heap is semi-fixed: its size is determined at image load and does not
+change during a session. Metadata is allocated once during initialization.
+There is no dynamic heap growth.

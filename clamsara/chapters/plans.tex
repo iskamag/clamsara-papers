@@ -1,10 +1,9 @@
-\chapter{Generations and Plan Composition}
+\chapter{Plan Composition}
 \label{chap:plans}
 
 \section{Plan Base Class}
 
-A plan composes a list of spaces, each with its own allocator, constraints,
-and a function table populated at boot:
+A plan composes spaces, barriers, and allocators into a complete collector.
 
 \begin{lstlisting}[caption={Plan class.}]
 (defclass plan ()
@@ -15,21 +14,10 @@ and a function table populated at boot:
    (stats :initarg :stats :accessor plan-stats)
    (page-resource :initarg :page-resource :accessor plan-page-resource)
    (barrier :initarg :barrier :accessor plan-barrier)
-   (scheduler :initarg :scheduler :accessor plan-scheduler)
-   (copy-config :initarg :copy-config :accessor plan-copy-config)
    (function-table :initform (make-hash-table :test #'eq :size 64)
     :reader plan-function-table)
    (gc-requested :initform nil :accessor plan-gc-requested))
   (:metaclass plan-metaclass))
-\end{lstlisting}
-
-\section{Plan Protocol}
-
-\begin{lstlisting}[caption={Plan generics.}]
-(defgeneric plan-collect (plan &key cycle-kind))
-(defgeneric plan-allocate (plan size space-designator))
-(defgeneric plan-get-space (plan designator))
-(defgeneric plan-handle-allocation-failure (plan size space-designator))
 \end{lstlisting}
 
 \section{Plan Constraints}
@@ -54,47 +42,39 @@ and a function table populated at boot:
     :reader plan-max-non-los-alloc-bytes :initform 8192)))
 \end{lstlisting}
 
+\section{Plan Protocol}
+
+\begin{lstlisting}[caption={Plan generics.}]
+(defgeneric plan-collect (plan &key cycle-kind))
+(defgeneric plan-allocate (plan size space-designator))
+(defgeneric plan-get-space (plan designator))
+(defgeneric plan-handle-allocation-failure (plan size space-designator))
+\end{lstlisting}
+
 \section{GC Phase Method Combination}
 
-\clamsara{} defines a custom method combination, \code{gc-phase}, that
-expresses collection as a sequenced protocol. This follows Verna's medium
-method combination pattern~\cite{verna2023}:
+Collection proceeds through phases in order: prologue, mark, sweep, compact,
+release, epilogue. The \code{gc-phase} method combination expresses this. A
+plan defines its collection using phase-qualified methods:
 
-\begin{lstlisting}[caption={gc-phase method combination.}]
-(define-method-combination gc-phase ()
-  ((around (:around))
-   (prologue (:prologue))
-   (mark (:mark))
-   (sweep (:sweep))
-   (compact (:compact))
-   (release (:release))
-   (epilogue (:epilogue))
-   (default ()))
+\begin{lstlisting}[caption={SemiSpace phases.}]
+(defmethod plan-collect-phase :prologue ((plan semispace-plan) cycle-kind)
+  (vm-stop-mutators (plan-vm plan))
+  (space-prepare (plan-to-space plan) (plan-vm plan)))
+(defmethod plan-collect-phase :mark ((plan semispace-plan) cycle-kind)
+  ;; Trace from roots, evacuate from-space to to-space
   ...)
+(defmethod plan-collect-phase :release ((plan semispace-plan) cycle-kind)
+  (space-release (plan-from-space plan) (plan-vm plan))
+  (vm-update-roots-forwarded (plan-vm plan))
+  (vm-clear-all-forwarding (plan-vm plan))
+  (vm-resume-mutators (plan-vm plan)))
 \end{lstlisting}
 
-The effective method is a \code{progn} of phase forms wrapped by \code{:around}
-methods. At compile time, \code{compile-gc-phase-form} calls
-\code{compute-effective-method} on this generic and wraps the result. After
-compilation, the function is plain Lisp code with no remaining method
-combination dispatch.
+The method combination assembles these into a single function at boot time.
+An \code{:around} method wraps the phase sequence for timing and statistics.
 
-\section{Allocation Failure Path}
-
-Allocation failure triggers GC through the same \code{plan-collect} function.
-For generational plans, the \code{:around} method on
-\code{generational-plan-trait} decides minor vs.\ major:
-
-\begin{lstlisting}[caption={Generational decision.}]
-(defmethod plan-collect :around ((plan generational-plan-trait))
-  (if (should-minor-gc-p plan)
-      (gen-minor-collect plan)
-      (call-next-method)))
-\end{lstlisting}
-
-\section{Generational Plans}
-
-\subsection{Generational Plan Trait}
+\section{Generational Plan Trait}
 
 \begin{lstlisting}[caption={Generational trait.}]
 (defclass generational-plan-trait ()
@@ -106,9 +86,16 @@ For generational plans, the \code{:around} method on
     :accessor plan-last-major-gc-minor-count)))
 \end{lstlisting}
 
-\subsection{Decision Policy}
+The \code{:around} method on \code{plan-collect} decides minor vs.\ major:
 
-\begin{lstlisting}[caption={Minor/major decision.}]
+\begin{lstlisting}[caption={Generational decision.}]
+(defmethod plan-collect :around ((plan generational-plan-trait)
+                                  &key (cycle-kind :minor))
+  (if (eq cycle-kind :major)
+      (call-next-method)
+      (if (should-minor-gc-p plan)
+          (gen-minor-collect plan)
+          (call-next-method))))
 (defmethod should-minor-gc-p ((plan generational-plan-trait))
   (and (not (plan-gc-requested plan))
        (< (plan-minor-gc-count plan)
@@ -118,49 +105,7 @@ For generational plans, the \code{:around} method on
        (not (mature-dead-ratio-exceeded-p plan))))
 \end{lstlisting}
 
-Three conditions gate minor vs.\ major:
-\begin{enumerate}
-  \item Minor count cap: after $N$ minor collections since the last major,
-    force major.
-  \item Nursery exhaustion: if nursery occupancy exceeds 75\%, trigger major.
-  \item Mature dead ratio (sticky only): when dead mature bytes exceed $2
-    \times$ live nursery bytes, trigger major.
-\end{enumerate}
-
-\subsection{Copying Generational Minor Collection}
-
-\begin{enumerate}
-  \item Stop mutators.
-  \item Prepare nursery to-space (reset bump allocator).
-  \item Scan roots. For roots in nursery from-space, evacuate to to-space.
-    Objects with age $\geq$ survivor threshold are promoted to mature space.
-  \item Scan card table for mature-to-nursery pointers.
-  \item Process work queue: transitive closure, evacuate children in
-    from-space.
-  \item Swap nursery from/to.
-  \item Update forwarded roots.
-  \item Clear card table and forwarding.
-  \item Resume mutators.
-\end{enumerate}
-
-\subsection{Sticky Generational Minor Collection}
-
-\begin{enumerate}
-  \item Stop mutators.
-  \item Scan roots + card table for logged (young) objects.
-  \item For each reachable logged object: clear log bit (promote to mature),
-    set mark bit, optionally defrag, enqueue for transitive scanning.
-  \item Transitive closure over newly mature objects.
-  \item Reclaim dead young objects at block/line granularity.
-  \item Increment survivor ages.
-  \item Clear marks and card table.
-  \item Resume mutators.
-\end{enumerate}
-
-\subsection{Copy Semantics}
-
-Copy semantics describe why an object is being copied, enabling the
-destination space to handle the copy appropriately:
+\section{Copy Semantics}
 
 \begin{lstlisting}[caption={Copy semantics.}]
 ;; :default            -- normal evacuation within same generation
@@ -171,21 +116,8 @@ destination space to handle the copy appropriately:
 
 \section{Plan Metaclass Validation}
 
-\code{plan-metaclass} enforces plan trait consistency at
-\code{finalize-inheritance}:
-
-\begin{enumerate}
-  \item If \code{nursery-kind = :sticky}, the nursery space must have
-    \code{mixed-age = t}, and the plan must have \code{needs-log-bit = t}.
-  \item If \code{nursery-kind = :copying}, the nursery space must have
-    \code{moves-objects = t} and there must be a mature space with
-    \code{accepts-copies = t}.
-  \item If the plan has \code{concurrent-marking-trait}, the barrier must be
-    \code{:satb}.
-\end{enumerate}
-
-\section{Barrier Ownership}
-
-The barrier is owned by the plan. Mutator contexts hold a reference to the
-same barrier instance for fast local access, but the plan is the single source
-of truth.
+\code{plan-metaclass} enforces at \code{finalize-inheritance}: if
+\code{nursery-kind = :sticky}, the space must have \code{mixed-age = t} and
+the plan must have \code{needs-log-bit = t}. If \code{nursery-kind = :copying},
+the nursery must have \code{moves-objects = t} and a mature space must have
+\code{accepts-copies = t}.

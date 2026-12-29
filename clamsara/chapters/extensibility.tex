@@ -1,20 +1,15 @@
 \chapter{Extensibility}
 \label{chap:extensibility}
 
-The protocol defines the standard interface. This chapter describes how to go
-beyond it.
-
 \section{Custom Spaces}
 
-A new space type is a class that inherits from \code{space} and contributes
-code fragments for the space protocol.
+A new space type inherits from \code{space} and contributes code fragments:
 
-\begin{lstlisting}[caption={A custom sliding space.}]
+\begin{lstlisting}[caption={A sliding space.}]
 (defclass sliding-space (collectable-space)
   ((region-start :initarg :region-start :accessor space-region-start)
    (region-size  :initarg :region-size  :accessor space-region-size))
   (:metaclass space-metaclass))
-
 (defmethod space-trace-object ((space sliding-space) vm ref tracer
                                 &key cycle-kind trace-kind copy-semantics)
   (declare (ignore cycle-kind trace-kind copy-semantics))
@@ -23,42 +18,39 @@ code fragments for the space protocol.
     (setf (vm-object-forwarding-pointer vm ref) dst)
     (tracer-enqueue tracer dst)
     dst))
-
-(defmethod space-sweep ((space sliding-space) vm)
-  (slide-reset space))
 \end{lstlisting}
 
 \section{Custom Barriers}
 
-A barrier is a class that implements \code{barrier-note-write} and optionally
-\code{barrier-note-read}. A barrier for hierarchical remembered sets might
-update block-level bitmaps:
+A barrier for hierarchical remembered sets:
 
-\begin{lstlisting}[caption={Hierarchical remembered-set barrier.}]
+\begin{lstlisting}[caption={Hierarchical barrier.}]
 (defclass rs-barrier (barrier)
   ((block-bitmaps :initarg :block-bitmaps :accessor barrier-block-bitmaps)))
-
 (defmethod barrier-note-write ((b rs-barrier) source slot new-value)
   (let ((src-block (address-to-block source))
         (dst-block (address-to-block new-value)))
     (set-bit (barrier-block-bitmaps b) src-block dst-block)))
 \end{lstlisting}
 
-A dual-purpose barrier can track both generational references and dirty pages
-for persistence.
-
 \section{Custom Allocators}
 
-An allocator is a class that implements the \code{alloc} generic. A
-persistence-aware allocator might track allocation regions for checkpointing.
+A persistence-aware allocator:
 
-\section{Custom Collection Lifecycle}
+\begin{lstlisting}[caption={Persistent allocator.}]
+(defclass persistent-allocator (bump-allocator)
+  ((wal :initarg :wal :accessor allocator-wal)))
+(defmethod alloc ((a persistent-allocator) size &key)
+  (let ((addr (call-next-method)))
+    (when addr (wal-log (allocator-wal a) addr size))
+    addr))
+\end{lstlisting}
 
-The standard phases are \code{:prologue}, \code{:mark}, \code{:sweep},
-\code{:compact}, \code{:release}, \code{:epilogue}. A plan can add custom
-phases:
+\section{Custom Lifecycle}
 
-\begin{lstlisting}[caption={A checkpoint phase.}]
+A plan can add custom phases:
+
+\begin{lstlisting}[caption={Checkpoint phase.}]
 (defmethod plan-collect-phase :checkpoint ((plan claimore-plan) cycle-kind)
   (flush-dirty-pages (plan-vm plan))
   (mark-pages-cow (plan-vm plan)))
@@ -66,23 +58,12 @@ phases:
 
 \section{Protocol Extension}
 
-A plan can define new generic functions that extend the protocol. These
-generics compose through the same metaclass machinery as the standard
-protocol. The framework has no built-in concept of checkpoints; the plan
-defines the protocol, the metaclass composes it, and the plan's code calls it.
+A plan can define new generic functions and compose them through the same
+metaclass machinery. The framework provides composition; the plan provides the
+algorithm.
 
 \section{Direct VM Access}
 
 When the framework's abstractions are insufficient, the plan calls VM
-primitives directly. This is expected for plans that co-design the GC with
-other runtime components (persistence, concurrency, hardware features).
-
-\begin{lstlisting}[caption={Direct VM access.}]
-(defmethod plan-collect-phase :mark ((plan claimore-plan) cycle-kind)
-  (let ((dirty-pages (vm-dirty-pages (plan-vm plan))))
-    (dolist (page dirty-pages)
-      (scan-page-for-refs (plan-vm plan) page))))
-\end{lstlisting}
-
-The framework provides invariants and composition; the plan provides the
-algorithm.
+primitives directly. The framework provides invariants and composition; the
+plan provides the algorithm.

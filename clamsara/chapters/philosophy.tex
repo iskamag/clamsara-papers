@@ -3,58 +3,57 @@
 
 \section{MOP for Structure, Compilation for Dispatch}
 
-Metaclasses enforce invariants at class-finalization time (e.g., a generational
-plan with sticky nursery must use a mixed-age space). Custom method
+Metaclasses enforce invariants at class-finalization time. Custom method
 combinations express GC phase protocols. At boot time, the framework compiles
-each plan component into plain Lisp functions via a \code{compile-to-functions}
-protocol.
+each plan component into plain Lisp functions via \code{compile-to-functions}.
+After boot, the collection hot path executes compiled direct calls.
 
-This protocol follows Shinmera's approach to compiling CLOS-based shader
-descriptions into GLSL~\cite{shinmera-shaders}: each class in the hierarchy
-implements a \code{compile-to-functions} method that returns an alist of
-\code{(\textit{name}\ .\ \textit{lambda-form})}. The plan aggregates these and
-passes them to \code{compile}. After boot, the collection hot path executes
-only compiled direct calls.
+The compilation follows Shinmera's shader composition
+technique~\cite{shinmera-shaders}: each class in the hierarchy implements
+\code{compile-to-functions} returning \code{(\textit{name}\
+.\ \textit{lambda-form})} pairs. The plan aggregates these and passes them to
+\code{compile}.
 
-\section{Zero Host Allocations During GC}
+\section{GC Allocation}
 
-All collector metadata (work queues, page tables, free lists, card tables,
-remembered sets, log-bit arrays) are pre-allocated during initialization as
-immortal memory backed by \code{simple-vector}s. Work queues are ring buffers.
-Free-list chunks are stored in immortal arrays. Block descriptors are dense
-arrays indexed by page number. Closures used during tracing are declared
-\code{dynamic-extent} where the implementation supports stack allocation.
+The GC receives an immortal allocator during collection. The immortal
+allocator is a bump-pointer region backed by the page resource. It acquires
+new pages when its current region is exhausted. If the page resource cannot
+provide pages, the GC signals \code{heap-exhausted}.
+
+The GC has no reference to the Lisp heap allocator. The constraint is
+structural: the collector operates on the heap through the VM binding protocol
+for reads, and through the immortal allocator for its own bookkeeping. Work
+queues, free-list chunks, block descriptors, and other GC-internal structures
+are allocated there.
+
+This follows the object-capability model: restrict what is available to the
+collector, rather than restricting what the collector may do with what it has.
+Other code in the system is unaffected by the collector's allocation
+constraints.
 
 \section{VM Feature-Driven Specialization}
 
-VM capabilities (CAS, virtual memory control, concurrent marking, headerless
-cons cells) are modeled as feature mixins. Plans, spaces, and allocators
-dispatch on VM features to select specialized implementations at boot time. The
-\code{defvm-feature} macro generates both a mixin class and a method
-combination qualifier for this dispatch.
+VM capabilities (CAS, virtual memory control, headerless cons cells) are
+modeled as feature mixins. Plans and spaces dispatch on VM features at boot
+time to select specialized implementations. The \code{defvm-feature} macro
+generates both a mixin class and a method combination qualifier.
 
 \section{Phase-Aware Bootstrapping}
 
 SICL's bootstrap model~\cite{sicl} runs the same source code in multiple
-phases: host development, bridge (target class creation), and target
-(self-hosted execution). In each phase the MOP layer is present for plan
-composition, but the hot path is progressively replaced by generated Lisp code.
+phases: host development, bridge, and target execution. In each phase the MOP
+is present for plan composition, but the hot path is progressively replaced by
+generated code.
 
 \section{Plan Constraints vs.\ Space Constraints}
 
-Plan constraints describe properties that span the entire collection strategy:
-is the plan generational? What write barrier does it use? How many generations
-exist? Space constraints describe properties of an individual memory region:
-does it move objects? Can it receive copies from other spaces? Can it hold
-mixed generations?
-
-This separation follows MMTk's architecture~\cite{mmtk}, where
-\code{PlanConstraints} defines plan-global constants and each space declares
-its own properties. It enables plans to compose spaces with independently
-specified behaviors.
+Plan constraints describe properties spanning the entire collection strategy
+(is it generational? what barrier?). Space constraints describe properties of
+an individual memory region (does it move objects? can it hold mixed
+generations?). This separation follows MMTk's architecture~\cite{mmtk}.
 
 \section{Address Space Ownership}
 
-The VM binding provides object access through protocol generics. A simulator
-uses a flat array. A native VM uses \code{mmap}'d memory with CFFI access. A
-persistent VM uses memory-mapped files.
+The VM binding provides object access through protocol generics. The framework
+calls these generics; the VM implements them against its own memory model.
