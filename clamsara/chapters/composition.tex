@@ -1,0 +1,121 @@
+\chapter{Composition and Plan Construction}
+\label{chap:composition}
+
+A plan is the root of an ordinary CLOS component graph.  Components contribute
+behavior, resources, constraints, and lifecycle hooks.  Construction derives a
+closed runtime configuration from that graph; it does not invent an alternate
+collector language.
+
+\section{Components}
+
+The semantic protocol is intentionally small:
+
+\begin{lstlisting}[caption={Reference component protocol.}]
+(defclass component () ())
+(defgeneric component-dependencies (component))
+(defgeneric component-resources (component))
+(defgeneric component-constraints (component))
+(defgeneric validate-component (component configuration))
+(defgeneric initialize-component (component context))
+(defgeneric activate-component (component context))
+(defgeneric deactivate-component (component context))
+\end{lstlisting}
+
+Collection behavior remains in domain protocols such as
+\code{trace-object}, \code{reclaim-region}, and \code{barrier-write}; it is not
+restated as descriptors.  \code{component-resources} describes named logical
+requirements, not target addresses.  \code{component-constraints} describes
+facts such as ``requires atomic bit-set'' or ``must precede pointer exposure'',
+not named implementation tiers.
+
+Dependencies form a directed graph.  Cycles are legal only when explicitly
+declared as a mutually initialized cohort whose construction protocol does not
+read unbound state.  Duplicate logical resources merge only when their semantic
+identity, size, granularity, ownership, lifetime, and atomicity agree.
+
+\section{Plans}
+
+\begin{lstlisting}[caption={Reference plan shape.}]
+(defclass plan ()
+  ((spaces       :initarg :spaces       :reader plan-spaces)
+   (barriers     :initarg :barriers     :reader plan-barriers)
+   (tracer       :initarg :tracer       :reader plan-tracer)
+   (scheduler    :initarg :scheduler    :reader plan-scheduler)
+   (weak-policy  :initarg :weak-policy  :reader plan-weak-policy)
+   (layout       :accessor plan-layout)
+   (state        :initform :constructed :accessor plan-state)))
+\end{lstlisting}
+
+A plan class names a useful configuration.  Numeric capacities, geometry,
+thresholds, and scheduling budgets are instance data.  A convenience
+\code{defplan} macro may construct the same graph, but it \mustnot{} contain
+algorithm bodies or be the only path to configuration.
+
+\section{Construction phases}
+
+Construction has seven semantic phases:
+
+\begin{enumerate}
+  \item \textbf{Construct}: create ordinary CLOS components without activating
+    mutator-visible state.
+  \item \textbf{Discover}: traverse dependencies and collect resources,
+    capabilities, event rules, and entry functions.
+  \item \textbf{Merge}: unify compatible logical resources and report all
+    conflicts with provenance.
+  \item \textbf{Lay out}: solve managed ranges and metadata placement within
+    the client-offered arenas (\Cref{chap:managed-layout}).
+  \item \textbf{Bind}: replace resource specifications by resolved handles and
+    construct bounded lookup structures.
+  \item \textbf{Validate}: check cross-component invariants and every required
+    client capability.
+  \item \textbf{Activate}: initialize state in dependency order and publish
+    exactly one complete runtime configuration.
+\end{enumerate}
+
+Failure before activation leaves no mutator-visible configuration and needs no
+transactional rollback machinery.  Activation \must{} be a short publication
+step after all fallible allocation and validation.  If replacement of a live
+plan is implemented, it is a separate quiescent-state protocol; the portable layer does
+not require live reconfiguration.
+
+\section{Configuration immutability}
+
+After activation, component classes, selected methods, resource geometry,
+barrier order, and managed ranges are immutable for that configuration.
+Runtime counters, queues, marks, allocation cursors, and policy decisions remain
+mutable.  Portable hosted use may keep ordinary open generic functions, but
+mutation of their definitions after activation has no specified effect on an
+already activated plan.
+
+This rule makes deployment closure possible without making Snowgrave part of
+the semantics.  A new plan or method means constructing and deploying a new
+configuration, not patching supervisor dispatch while collection is running.
+
+\section{Constraints and diagnostics}
+
+Constraints are positive facts and incompatibilities.  Examples include:
+
+\begin{itemize}
+  \item concurrent relocation requires an atomic forwarding publication and a
+    read rule that returns a healed reference;
+  \item a private space requires a publication strategy and owner-local root
+    enumeration;
+  \item a concurrent stratum cannot use an unsynchronized active-set append;
+  \item a remapping mover requires the page-mapping capability but not
+    transparent storage;
+  \item a Wonderworld-coupled plan requires lossless mutation event capacity;
+  \item a no-allocation deployment entry requires every reachable queue and
+    spill path to be preallocated or to fail before entry.
+\end{itemize}
+
+Construction errors \must{} name the requiring component, missing or conflicting
+fact, and dependency path.  Silent fallback is non-conforming.
+
+\section{Shared derivation without a fourth framework}
+
+Clamsara and Wonderworld both use CLOS component graphs, constraint merging,
+resource declarations, and derived hot paths.  The libraries deliberately omit
+a shared generic ``plan framework.''  Ordinary CLOS is the shared
+configuration language, and extracting a substrate before both libraries have
+complete implementations would freeze accidental similarities.  A later small
+library may be extracted when identical, tested machinery exists in both.

@@ -1,0 +1,148 @@
+\chapter{\claimore{}: Research Plan}
+\label{chap:claimore}
+
+\claimore{} is the stress configuration for thread-local, low-pause,
+persistence-aware object management on Mezzano.  It combines a sliding private
+nursery with a shared superblock hierarchy.  It is a research plan: this chapter
+states invariants and candidate mechanisms, while leaving measured geometry and
+several policy choices open.  Claimore's floor is a supervisor-level (ring 0)
+client: page remapping or an equivalent mapping capability, protection fault
+delivery, the full atomic set, and scheduler safepoints.  Construction rejects
+a client that cannot supply them.
+
+\section{Nursery}
+
+Each mutator owns a private sliding nursery contained within an assigned managed
+domain.  A directed relation matrix summarizes possible references among
+logical nursery granules.  Occupancy and dirty-source vectors distinguish
+allocated granules and rows whose stale edges may be removed.
+
+At a configured probe boundary, closure produces a conservative
+\code{possibly-live} set.  Occupied nodes excluded by a complete, current
+closure are recognized dead at granule resolution.  If that amount meets a
+policy threshold, a matrix-guided coarse collection (MGC) may reclaim or compact
+whole granules.  Otherwise, and no later than a hard capacity boundary, precise
+offset-vector compaction (OVC) traces objects, computes offsets, slides
+survivors, rewrites roots/slots, and rebuilds relation rows affected by movement.
+
+The matrix cannot replace precise tracing when it is incomplete, stale, or
+bounded before fixpoint.  Stale one bits only reduce recognized dead storage;
+a missing edge is forbidden.  Any nursery reserve containing ordinary objects
+must participate in closure or be scanned as an external domain.
+
+Publication uses the DLG protocol; the matrix plays no part in it.  Publishing one object can
+expose a transitive dependency chain spanning every nursery granule.
+
+\section{Shared superblock hierarchy}
+
+The candidate hierarchy is:
+
+\begin{center}
+\begin{tabular}{@{}llp{8cm}@{}}
+\toprule
+Unit & Reference size & Role \\
+\midrule
+block & 4 KiB & allocation, line/object liveness, remapping unit candidate \\
+metablock & 1 MiB & parent of 256 blocks; dense within-parent relation candidate \\
+superblock & 256 MiB & parent of 256 metablocks; external incoming count unit \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+These numbers are experimental.  Correctness depends on the parent/child,
+occupancy, relation, and count invariants; the specific powers do not.
+
+Within a metablock, a points-to relation summarizes block edges.  Within a
+superblock, another summarizes metablock edges.  Cross-superblock strong pointer
+locations contribute to an external incoming count.  New edges set relations
+and increment/inhibit release before exposure.  Removed edges may leave
+conservative ones and deferred decrements, but the count must be reconciled
+exactly before a zero-count release.  Cycles require precise mature tracing.
+
+\section{Fine and mutable state}
+
+A per-metablock Fine bit is a logical Clamsara state: one means the metablock is
+eligible for the selected persistence-clean treatment; zero means mutable
+shared GC must inspect it.  Before a visible write into Fine storage, the fused
+barrier clears the bit and notifies the Wonderworld integration.  Fine is not a
+generation, physical residency fact, or separate address-space owner.
+
+The exact condition for re-entering Fine state belongs to the coupled
+Clamsara/Wonderworld configuration.  It must include completed collector
+metadata repair and whatever durable-history obligation Percival or another
+policy requires.  Checkpointing must not silently bless a saturated or invalid
+relation table.
+
+\section{Mark, map, and move}
+
+Mature work is triaged among:
+
+\begin{description}
+  \item[Mark.] Establish object liveness and region occupancy without movement.
+  \item[Map.] Consolidate live page/block units by remapping, then correct every
+    reference whose logical object location changed.  This follows Mapping
+    Collector precedent \cite{mapping-collector}.
+  \item[Move.] Copy survivors when remapping cannot obtain the desired layout,
+    publish forwarding, repair roots and relations, reconcile any crossed
+    superblock counts, and retire the old storage after quiescence.
+\end{description}
+
+The scheduler may stop after mark, choose map, or escalate to move based on
+pressure and fragmentation.  A
+Wonderworld eviction or frame migration is not ``map''; it preserves logical
+addresses and object placement.
+
+\section{Barrier composition}
+
+The shared-store barrier composes, in validated order:
+
+\begin{enumerate}
+  \item capacity reservation: Fine demotion and the Wonderworld mutation
+    record;
+  \item resolution of the final new value through healing and publication
+    rules;
+  \item publication of conservative metadata: the cross-superblock increment
+    or release inhibition, block/metablock relation and outbound-summary
+    setting, and the selected concurrent marking rule;
+  \item completion of the reserved records with the final old/new pair;
+  \item one release store;
+  \item post-store notifications whose semantics permit delay.
+\end{enumerate}
+
+A nursery-local store uses owner-local relation and dirty-source metadata and
+the Wonderworld rule if the nursery participates in the persistent image.  It
+does not touch shared superblock counts merely because physical pages happen to
+reside near shared storage.
+
+\section{Persistence role}
+
+Clamsara, through the selected Claimore plan, remains the sole manager of object
+lifetime and collector-consistent checkpoints.  Wonderworld supplies the
+selected transparent residency, WAL, durable commit, and recovery policy under
+that coordination.  Percival is the expected first policy, but no Percival
+state machine is embedded here.
+
+At a checkpoint boundary Claimore must quiesce or record publication epochs,
+finish relocation states that recovery cannot reconstruct, seal count/relation
+updates needed for safe reuse, expose stable roots, and classify metadata as
+authoritative, reconstructible, or ephemeral.  It need not synchronously write every dirty page;
+Wonderworld owns asynchronous persistence after the consistency boundary.
+
+\section{Research obligations}
+
+The following are unresolved and block a production claim:
+
+\begin{itemize}
+  \item measured nursery domain, granule, matrix, and OVC thresholds;
+  \item a lossless mature relation-deletion/invalidation representation and its
+    exact metadata cost;
+  \item choice and proof of concurrent mature marking invariant;
+  \item publication strategy and its complete read/insertion-site coverage;
+  \item remapping correction cost and the conditions selecting hard movement;
+  \item checkpoint fence latency and interaction with in-progress relocation;
+  \item recovery reconstruction and validation of every authoritative datum;
+  \item worst-case queue, log, and forwarding capacity for no-allocation paths.
+\end{itemize}
+
+Until these are resolved, Claimore is an executable research configuration, not
+the definition of Clamsara conformance.

@@ -1,0 +1,64 @@
+\chapter{Status and Normative Language}
+\label{chap:status}
+
+This document is a specification draft, not a report that every described
+collector is production-ready.  It separates four kinds of statement:
+
+\begin{description}
+  \item[Normative contract.] Text using \must{}, \mustnot{}, \should{}, or
+    \may{} defines conformance to this specification.
+  \item[Reference design.] A complete way to satisfy the contract, intended to
+    make the interface falsifiable but not to forbid an equivalent realization.
+  \item[Experimental design.] A named hypothesis requiring measurement or a
+    simulator proof before adoption.  \claimore{} geometry and scheduling fall
+    in this category.
+  \item[Open research.] A goal whose protocol or correctness argument is not
+    complete.  Distributed execution of one mutable Lisp image is the most
+    important example.
+\end{description}
+
+An implementation conforms only to the protocols and plans it claims.  It
+\mustnot{} silently substitute a stop-the-world collector for a claimed
+concurrent one, an explicit object store for claimed transparent persistence,
+or an open CLOS slow path for a claimed closed supervisor entry.  Unsupported
+composition is a construction error.
+
+The paper specifies semantics, dependencies, and proof obligations.  Names and
+lambda lists in listings are the reference interface.  An implementation may
+rename them when its package and argument mapping is documented and preserves
+the same observable contract.
+
+\section{Conformance units}
+
+Conformance is intentionally granular.  A client announces its capabilities:
+the object-model, root, coordination, atomic, address-space, and mapping
+protocols it can supply, each with declared guarantees.  Capabilities admit
+techniques.  A plan's construction acceptance check admits exactly the
+collector techniques that the announced capabilities support and rejects the
+configuration otherwise.  Flagship plans state their floor: \claimore{} and
+the \percival{} transparent-persistence profile require supervisor-level
+(ring 0) mechanisms, including page remapping or an equivalent, protection
+faults, and the full atomic set, and they reject a client that cannot provide
+them.
+
+\begin{enumerate}
+  \item A \emph{core client} supplies object-model, root, coordination, and
+    atomic protocols sufficient for NoGC and a stop-the-world tracing plan.
+  \item A \emph{plan} claims a fixed set of components and capabilities.  Its
+    construction acceptance check \must{} reject a client missing any one of
+    them.
+  \item An \emph{optional mechanism} (page remapping, concurrent healing,
+    owner-local safepoints, or transparent fault delivery) is claimed and
+    tested independently.
+  \item A \emph{deployment profile} adds environmental restrictions such as
+    no allocation, no CLOS, or supervisor-safe calling.  Those restrictions
+    belong to the implementation profile, not to the portable Clamsara API.
+\end{enumerate}
+
+\section{Explicit non-claims}
+
+This specification does not claim a completed Mezzano bootstrap, a proven production
+\claimore{}, a complete \wonderworld{} specification, or a design for coherent
+distributed mutation.  It does claim that these targets have named seams and
+that the portable collector architecture does not require Mezzano-specific
+placement, page-table, or compilation concepts.

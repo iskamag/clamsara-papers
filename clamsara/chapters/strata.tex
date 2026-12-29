@@ -1,261 +1,105 @@
-\chapter{Strata: the Side-Metadata Primitive}
+\chapter{Strata and Logical Metadata}
 \label{chap:strata}
 
-\section{Motivation}
+A collector maintains many small facts indexed by address: mark bits, object
+starts, cards, lines, ages, publication state, dirty sources, and region
+relations.  A \emph{stratum} is the common dense or sparse side-metadata
+primitive.  A \emph{logical metadatum} names a fact independently of whether a
+particular plan places it in a stratum, an offered object field, an offered
+pointer field, or a collector-owned table.
 
-A collector maintains many small pieces of per-address metadata: mark bits,
-card marks, line marks, object-start bits, log and pin bits, ages, dirty-page
-maps. Left unstructured, each becomes its own class, its own storage, and its
-own scan loop, duplicated per plan. The duplication is where bugs breed: a card
-scanner written for one plan is subtly wrong for another, a sweep loop misses an
-edge case, a clear is forgotten.
+\section{Specification and binding}
 
-A stratum is the single abstraction that replaces all of them. Every per-address
-metadata structure has the same shape: a dense array of small cells indexed by a
-coarsening of the address space, with a handful of bulk operations. Making that
-shape explicit means the bulk loops are written, vectorised, and verified once,
-and every collector configures strata rather than reimplementing metadata.
-
-\section{Definition}
-
-\begin{lstlisting}[caption={Stratum.}]
-(defclass stratum ()
+\begin{lstlisting}[caption={Logical metadata declarations.}]
+(defclass metadata-specification ()
   ((name        :initarg :name)
-   (granularity :initarg :granularity)  ; words per cell, power of two
-   (cell-type   :initarg :cell-type)    ; :bit :u4 :u8 :u16 :ref
-   (default     :initarg :default :initform 0)
-   (storage     :initarg :storage)))    ; see Section~5
+   (domain      :initarg :domain)       ; object, word, line, page, region, pair
+   (cell-type   :initarg :cell-type)    ; bit, bounded integer, reference
+   (default     :initarg :default)
+   (atomicity   :initarg :atomicity)
+   (ownership   :initarg :ownership)
+   (lifetime    :initarg :lifetime)
+   (locations   :initarg :locations)))  ; acceptable placement classes
 \end{lstlisting}
 
-The cell for an address $a$ is $\lfloor (a - \textit{base}) / g \rfloor$, where
-$g$ is the granularity in words. Granularity is declared per stratum as a power
-of two. The VM supplies the hardware and object-model minimums (object alignment,
-page size); the framework derives the rest, as MMTk parameterises a
-\code{SideMetadataSpec} by \code{log-num-of-bits} and \code{log-bytes-in-region}.
+Components contribute specifications during discovery.  Construction merges
+identically named facts, chooses a legal placement, adds any side-storage
+request to the managed layout, and binds a metadata handle.  Collector methods
+use the handle, not a client method whose name assumes the policy.
 
-The mark bitmap, the card table, and the dirty-page map are the same type at
-three granularities, all \code{cell-type :bit}. Per-object data (mark, age, log,
-pin, public bit) is a stratum at the VM's minimum object-alignment granularity,
-indexed by object start. This avoids both wasting per-word bits on large objects
-and needing an object-to-index map.
+For a scalar stratum, the cell for byte address $a$ is
+$\lfloor(a-b)/g\rfloor$, where $b$ is the bound range base and $g$ is the
+declared granularity.  Construction checks subtraction, multiplication, and
+rounding for overflow and ensures that every object start maps to a legal cell.
 
-\section{Specifications and logical data}
-\label{sec:stratum-specifications}
-
-A \code{stratum} is physical storage.  Collector methods refer first to a
-logical metadata datum, whose location is selected by Axis~2.  During boot,
-components contribute \code{stratum-specification} objects rather than creating
-private tables in collector code.  A specification names the datum,
-granularity, cell type, default, storage policy, ownership, address range, and
-concurrency requirements.
-
-Plan finalization merges these declarations and rejects incompatible duplicates.
-The resource linker then binds each logical datum either to the resulting
-stratum layout or to its non-stratum location (header, pointer, or off-heap
-table).  The simulator supplies vector-backed layouts; a target backend supplies
-target addresses and placement.  The collection freezer admits the resulting
-logical-datum/location/VM tuples and computes their EMFUNs
-(\Cref{sec:strata-linking}).  Collection uses wired component references and
-frozen GF dispatch, never symbolic lookup or an open storage-policy cache.
-
-This declaration interface is the correspondence with MMTk's
-\code{SideMetadataSpec}; strata additionally cover matrix relations and share
-one scalar/bulk protocol across all storage policies.
-
-\section{Operations}
-
-Consumers use these ordinary generic protocols and never touch storage.  MOP
-closure freezes their admitted tuples; where a stratum is shared by mutator and
-collector, the methods use the required atomics.
+\section{Protocol}
 
 \begin{lstlisting}[caption={Stratum operations.}]
-;; scalar (hot path)
-(defgeneric s-get (stratum address))
-(defgeneric s-set (stratum address value))
-(defgeneric s-test-bit (stratum address))
-(defgeneric s-set-bit (stratum address))
-(defgeneric s-clear-bit (stratum address))
-(defgeneric s-cas (stratum address old new))
-;; bulk
-(defgeneric s-clear (stratum &optional range))
-(defgeneric s-fold (stratum range function initial-value))
-(defgeneric s-for-set-cells (stratum range function))
-(defgeneric s-project (source destination reduce))
-(defgeneric s-refine (source destination))
+(defgeneric metadata-ref (handle key))
+(defgeneric metadata-set (handle key value))
+(defgeneric metadata-cas (handle key old new))
+(defgeneric metadata-set-bit (handle key))
+(defgeneric metadata-clear-bit (handle key))
+(defgeneric metadata-clear-range (handle range))
+(defgeneric metadata-fold (handle range function initial-value))
+(defgeneric metadata-map-present (handle range function))
+(defgeneric metadata-project (source destination reducer))
 \end{lstlisting}
 
-\code{s-for-set-cells} iterates set cells via SIMD bit-scan: load a 64-bit word,
-skip if zero, else extract each set bit with \code{tzcnt}. The cost is
-$O(n_\text{cells}/64)$ word-loads plus $O(n_\text{dirty})$ extractions, so
-dense-bit iteration is already near-linear in the number of set cells. The
-optional active-set storage policy (Section~5) removes the residual zero-word
-cost for hot STW strata.
+Storage realizations include contiguous packed arrays, two-level directories,
+per-parent dense tables, and contiguous arrays with active-cell sets.  An active
+set is sound only when appends cannot race or lose a cell; construction rejects
+it for concurrently set metadata unless the realization provides a linearizable
+append.  Saturation or overflow may conservatively reduce precision but may
+never create a false absence used for reclamation.
 
-\section{Storage policies}
+\section{Authority and transfer}
 
-Storage is a stratum field, invisible to consumers. \code{s-get} and
-\code{s-set} tuples are closed during MOP freezing.  A singleton call may link
-directly to its EMFUN; otherwise only bounded frozen dispatch remains.
+Each datum declares one authoritative handle.  Mirrors may be maintained for
+diagnostics or fast rejection but cannot disagree in a way that changes
+reclamation.  Movement supplies a transfer operation for every selected datum:
+copy, clear, merge, retain at region granularity, recompute, or intentionally
+discard.  The client object's raw-copy operation transfers none of these by
+implication.
 
-\begin{description}
-  \item[\code{:contiguous}.] One flat array for the heap range. Correct for the
-    simulator and for heaps where a contiguous stratum is affordable. A
-    (word,~bit) mark stratum costs $1/64$ of the heap; a (card,~bit) stratum
-    costs $1/4096$.
+Mark state normally transfers to the destination during a live move.  Object
+start state is cleared at the old location only after forwarding readers
+quiesce.  Age may increment or reset according to promotion policy.  Publication
+visibility follows the logical object.  Relation metadata is repaired according
+to source and destination changes.
 
-  \item[\code{:two-level}.] A directory of chunk tables, faulted in lazily.
-    Required for petabyte virtual heaps, where a contiguous (word,~bit) stratum
-    would itself be petabyte-scale.
+\section{Relation strata}
 
-  \item[\code{:contiguous-with-active-set}.] A contiguous array plus a
-    maintained vector of set-cell indices, appended on \code{s-set} and truncated
-    on \code{s-clear}. This gives $O(n_\text{dirty})$ iteration with no
-    zero-word scanning. The active set is pre-sized in immortal storage; on
-    overflow, \code{s-for-set-cells} falls back to dense SIMD scan. \\
-    \textbf{STW strata only.} Concurrent \code{s-set} appends race, and a lost
-    append is a missed cell, which is unsound. Strata touched by both mutator and
-    collector must use \code{:contiguous} and rely on the idempotent
-    $0{\to}1$~set. The metaclass rejects this policy for concurrent strata.
-\end{description}
+A relation stratum records a directed conservative relation between regions.
+For points-to form, $M[i,j]=1$ means some location in region $i$ may reference
+an object in region $j$.  A missing bit means no such edge only when the relation
+is current and complete.  A set bit may be stale.
 
-\section{Region relations: the matrix stratum}
-\label{sec:matrix}
+Creating an edge sets its bit before the pointer is exposed.  Replacing a slot
+cannot simply clear the old bit because another slot may witness the same
+relation.  Deletion requires a source rescan, edge counts, epochs, or another
+lossless scheme.  An unknown/saturated row is treated as connected to every
+possible target for purposes of exclusion.
 
-A \emph{matrix stratum} records a relation between regions at a granularity:
-cell $M[i,j]$ means ``region $i$ may hold a reference into region $j$''. This is
-the general form of a remembered set and the optional coarse accelerator for
-Claimore's nursery and mature hierarchy. The card table is the column-collapsed,
-card-granular, points-to-younger projection of such a matrix.
-
-A matrix stratum is \emph{directed}. The relation has a direction:
-
-\begin{description}
-  \item[points-to.] $M[i,j]$: region $i$ holds a reference into region $j$.
-    Claimore's per-metablock block matrix and per-superblock metablock matrix
-    use this direction. Closure produces a candidate region set; it does not
-    establish object liveness.
-
-  \item[pointed-by.] $M[i,j]$: region $i$ is referenced by region $j$ (the
-    transpose). This is useful for analysis, but the Claimore superblock level
-    uses its separate RC table for incoming cross-superblock ownership.
-\end{description}
-
-\subsection{Closure}
-
-The central operation over a matrix stratum is \emph{closure}: compute a
-coarse region set reachable from roots by following the relation. Given a root
-set $R$ and a points-to matrix $M$:
-
-\begin{lstlisting}[caption={SIMD closure over a points-to matrix.}]
-live := R
-repeat until the desired bound or fixpoint:
-  for each i in live:
-    live |= row(M, i)              ; SIMD OR of the row into the live vector
-\end{lstlisting}
-
-Each pass is a vectorised OR over rows. A bounded pass is an accelerator and may
-leave unresolved regions; only a complete closure, with current relation
-metadata, may classify a whole region as unreachable. The diagonal is zeroed:
-a self-reference is not a cross-region edge. For a pointed-by relation, closure
-follows the transpose.
-
-Closure is a \emph{bounding} mechanism, not an object-liveness test:
-
-\begin{description}
-  \item[Nursery matrix probe.] At the configured boundary, closure computes
-    possibly-live graph nodes and counts occupied nodes outside that set. The
-    domain capacity, logical granule, node count, closure bound, byte/fraction
-    threshold, and maximum OVC boundary are experimental plan parameters. Enough
-    recognised-dead storage selects MGC/coarse OVC; too little selects precise
-    OVC. MGC may then build a granule offset vector. Compact-versus-mark/sweep for
-    its recognised whole granules remains a policy choice. OVC is mandatory at
-    the configured maximum operating boundary.
-  \item[Hierarchical mature accelerator.] Closure over the per-superblock
-    metablock matrix and then the reached per-metablock block matrices bounds
-    candidate regions. A precise object trace runs only when the selected mature
-    action needs object liveness. Superblock RC still needs a precise backup for
-    cycles; matrices cannot represent RC multiplicity.
-\end{description}
-
-\subsection{Per-region relations}
-
-A global matrix stratum over the whole address space is viable when the region
-count is small (a block remset on a modest heap). For hierarchical structures
-like the superblock hierarchy, the within-parent relations
-(block-within-metablock, metablock-within-superblock) are per-region tables, each
-a small dense matrix allocated per parent region from immortal storage. The
-reference geometry uses $256 \times 256$ bits; matrix dimension and parent size
-remain benchmarked layout constants. These are not global strata; they use the same closure
-operations but differ in storage. The ``same protocol, different storage''
-principle applies exactly as it does for contiguous versus two-level.
-
-\subsection{Nursery repair and mature deletion}
-\label{sec:relation-epochs}
-
-A set cell is existential. Creating a nursery edge adds its bit on the
-thread-local write path before exposure. Replacing a slot marks the source block
-dirty but cannot immediately clear the old bit, because another slot may still
-supply it. The matrix probe therefore reads a conservative nursery graph. Stale
-ones recognise fewer dead blocks and steer the policy toward OVC. OVC scans the
-dirty source blocks precisely, removes relations no longer present, and rebuilds
-physical indices affected by sliding. Clean source rows need no deletion scan.
-
-Mature storage reuses the same dirty-source mechanism over shared matrices. A
-store marks the source row dirty. A later rescan reads only dirty rows and
-removes relations that no longer hold. The trigger for that rescan is a
-scheduling policy in the experiments register
-(\Cref{sec:superblock}); it is not a hard phase and not a correctness rule.
-A missing edge never justifies reclamation, so saturation is a bandwidth and
-filtering concern, never a soundness one. Percival persists the resulting state
-in place and imposes no checkpoint-time rebuild.
-
-\subsection{Direction and escape bits}
-
-The dense Claimore baseline keeps two outbound summary bits per row, at
-block and metablock granularity, alongside the matrices.
-
-\begin{itemize}
-  \item \textbf{points-to-foreign}: the source has an edge outside its
-    containing parent. At block granularity this is a block referencing
-    outside its metablock. At metablock granularity this is a metablock
-    referencing outside its superblock.
-  \item \textbf{points-forward}: the source has an edge to a numerically
-    higher destination region within the same superblock.
-\end{itemize}
-
-Both are outgoing and source-local. A store writes only the source row,
-never a distant target, which is what preserves locality. Both are
-mature-to-mature only; publication and OVC own the young and mixed paths.
-
-No bit is pointed-by at block or metablock granularity. The only
-pointed-by fact in the whole hierarchy is the superblock reference-count
-table. A row reached only from outside its parent therefore has no local
-incoming witness, and the closure must treat it as undiscovered rather
-than dead. Undiscovered is not dead.
+Closure over the relation may bound a precise trace or select a region-level
+action.  It does not prove an individual object dead.  A bounded closure that
+has not reached a fixpoint is an accelerator only.
 
 \section{Concurrency}
-\label{sec:strata-conc}
 
-Cells touched by both mutator and collector need a declared atomicity policy.
-Idempotent $0{\to}1$ semantics do not make a plain-language data race safe:
-the implementation must use an atomic byte/word OR, exclusive ownership, or a
-sealed private log. Multi-bit cells (age, line state) need real CAS
-(\code{s-cas}) or must be collector-private. Declaring the policy at the
-stratum level is what lets concurrent plans be built without re-auditing every
-metadata touch.
+Every stratum declares its writer domains and memory order.  Idempotent
+$0\rightarrow1$ semantics still require a language-level atomic operation when
+writers race.  Multi-bit cells require CAS, exclusive ownership, or a sealed
+log.  Clear operations must be ordered after the last reader of the previous
+epoch.  The simulator must model these epochs even if its host vectors are
+sequential.
 
-The active-set storage policy is incompatible with concurrent access, as noted in
-Section~5: the append is not idempotent, and a lost append is unsound. This is
-why dense bit arrays, not active lists, are the default for concurrent strata.
+\section{Persistence interaction}
 
-\section{Simulator versus raw-memory targets}
-
-The authored stratum operations are identical; realization of storage primitives
-differs.  On the simulator, a stratum is a host \code{bit-vector} or packed
-array, and bulk operations use host bit-array primitives.  A raw-memory target
-places it in target-admitted pages, and the target Common Lisp compiler has
-already compiled its ordinary methods to raw loads, stores, atomics, and
-optional SIMD kernels.  MOP closure enumerates the fixed storage-policy, cell-
-type, granularity, and atomicity tuples; no open collection-time dispatch
-remains.  This seam lets the simulator
-validate metadata logic before any particular raw-memory backend exists.
+Collector metadata is classified as authoritative, reconstructible, or
+ephemeral.  That classification is a Clamsara declaration consumed by
+the Wonderworld integration.  Wonderworld decides how pages are logged and
+stored; it does not decide that a stale mark bitmap is valid after recovery.
+Recovery validation must either restore an authoritative datum from the same
+consistent checkpoint or run its declared reconstruction before allocation and
+reclamation resume.

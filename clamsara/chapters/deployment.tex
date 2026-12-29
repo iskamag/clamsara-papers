@@ -1,0 +1,61 @@
+\chapter{Deployment and Snowgrave Boundary}
+\label{chap:deployment}
+
+Clamsara is authored as ordinary portable CLOS.  Hosted and simulator use may
+execute those generic functions directly.  Mezzano supervisor execution cannot
+run allocating open-CLOS dispatch, so a selected configuration may be processed
+by the external \snowgrave{} tool.
+
+\section{What Clamsara provides}
+
+Clamsara provides ordinary source systems containing:
+
+\begin{itemize}
+  \item component classes and methods;
+  \item plan construction for the selected image configuration;
+  \item public mutator and collector entry definitions;
+  \item fixed configuration data and admitted runtime object classes;
+  \item tests which compare authored and deployed behavior.
+\end{itemize}
+
+That is all.  There is no \code{close-program} call taking a Clamsara graph,
+target, requirements list, or ``wired'' flag.  Snowgrave receives a compilation
+unit by its own interface.  Clamsara does not specify source rewriting,
+effective-method construction, class-to-record lowering, or the two compilation
+passes.
+
+\section{Deployment obligations}
+
+A deployment profile names exported entry functions and environmental facts:
+fixed arity, allocation permission, interruptibility, root visibility, and
+calling convention.  The implementation and Snowgrave prove or reject them;
+they are not keyword requirements passed to portable plan methods.
+
+For Mezzano, every supervisor-reachable Clamsara and coupled Wonderworld hot path
+must contain no open CLOS dispatch and no ordinary allocation.  The authored
+open generic functions need not remain at runtime.  The test obligation is
+semantic equivalence for all admitted calls plus first-call allocation and
+supervisor-context execution, not merely a source inspection or warmed host
+benchmark.
+
+\section{No adapter for hypothetical implementations}
+
+Clamsara and Wonderworld are portable libraries with small client protocols.
+Snowgrave closes their source through one ordinary interface; it is not a
+compatibility layer for any implementation that does not yet exist, and this
+specification does not invent an adapter designed around hypothetical
+limitations.  A future implementation may use ordinary CLOS, part of
+Snowgrave, its own compiler closure, or something else a running
+implementation determines.
+
+\section{No build-format hacks}
+
+Snowgrave produces ordinary definitions for the implementation's normal build.
+It does not rewrite loader objects after compilation, and it installs
+no runtime generic-function replacement transaction.  Code placement, object
+representation, and image serialization remain Mezzano compiler/build duties.
+
+Snowgrave's first pass executes in the ordinary host cross-build environment,
+and the second pass starts clean from Snowgrave's static-definition registry.
+Clean-build cost, diagnostics, and reproducibility for the combined Mezzano
+build remain explicit prototype gates.

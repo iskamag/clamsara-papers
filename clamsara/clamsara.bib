@@ -1,182 +1,59 @@
-@book{Jones:2011:GCH:2025255,
-  author = {Jones, Richard and Hosking, Antony and Moss, Eliot},
-  title = {The Garbage Collection Handbook: The Art of Automatic Memory Management},
-  year = {2011},
-  publisher = {Chapman and Hall/CRC},
-}
-
-@book{Kiczales:1991:AMP:574212,
-  author = {Kiczales, Gregor and des Rivi\`{e}res, Jim and Bobrow, Daniel G.},
+@book{gc-handbook,
+  author = {Richard Jones and Antony Hosking and Eliot Moss},
+  title = {The Garbage Collection Handbook},
+  publisher = {Chapman and Hall/CRC}, year = {2011}}
+@book{amop,
+  author = {Gregor Kiczales and Jim des Rivi\`eres and Daniel G. Bobrow},
   title = {The Art of the Metaobject Protocol},
-  year = {1991},
-  publisher = {MIT Press},
-}
-
-@inproceedings{verna2018,
-  author = {Verna, Didier},
-  title = {Reifiable Method Combinations},
-  booktitle = {Proceedings of the European Lisp Symposium (ELS)},
-  year = {2018},
-}
-
-@inproceedings{verna2023,
-  author = {Verna, Didier},
-  title = {Alternative Method Combinations},
-  booktitle = {Proceedings of the European Lisp Symposium (ELS)},
-  year = {2023},
-}
-
+  publisher = {MIT Press}, year = {1991}}
 @article{mmtk,
-  author = {Yi, Linzhe and Blackburn, Stephen M. and McKinley, Kathryn S.},
-  title = {MMTk: A Memory Management Toolkit},
+  author = {Linzhe Yi and Stephen M. Blackburn and Kathryn S. McKinley},
+  title = {{MMTk}: A Memory Management Toolkit},
   journal = {Proceedings of the ACM on Programming Languages},
-  volume = {6},
-  number = {OOPSLA2},
-  year = {2022},
-}
-
-@article{Wilson:1992:UGC,
-  author = {Wilson, Paul R.},
-  title = {Uniprocessor Garbage Collection Techniques},
-  journal = {Lecture Notes in Computer Science},
-  year = {1992},
-}
-
-@inproceedings{Blackburn:2008:IMMIX,
-  author = {Blackburn, Stephen M. and McKinley, Kathryn S.},
+  volume = {6}, number = {OOPSLA2}, year = {2022}}
+@article{wilson,
+  author = {Paul R. Wilson}, title = {Uniprocessor Garbage Collection Techniques},
+  journal = {Lecture Notes in Computer Science}, year = {1992}}
+@article{cheney,
+  author = {C. J. Cheney}, title = {A Nonrecursive List Compacting Algorithm},
+  journal = {Communications of the ACM}, volume = {13}, year = {1970}, pages = {677--678}}
+@techreport{ungar,
+  author = {David Ungar}, title = {Generation Scavenging: A Non-disruptive High Performance Storage Reclamation Algorithm},
+  institution = {University of California, Berkeley}, year = {1984}}
+@inproceedings{immix,
+  author = {Stephen M. Blackburn and Kathryn S. McKinley},
   title = {Immix: A Mark-Region Garbage Collector with Space Efficiency, Fast Collection, and Mutator Performance},
-  booktitle = {Proceedings of the ACM SIGPLAN Conference on Programming Language Design and Implementation (PLDI)},
-  year = {2008},
-}
-
-@misc{mezzano,
-  author = {Henry Harrigan},
-  title = {Mezzano: A Common Lisp Operating System},
-  howpublished = {\url{https://github.com/froggey/Mezzano}},
-}
-
-@misc{sicl,
-  author = {Strandh, Robert},
-  title = {SICL: A Self-Hosted Common Lisp Implementation},
-  howpublished = {\url{https://github.com/robert-strandh/SICL}},
-}
-
-
-
-@inproceedings{squeak,
-  author = {Ingalls, Dan and Kaehler, Ted and Maloney, John and Wallace, Scott and Kay, Alan},
-  title = {Back to the Future: The Story of Squeak, a Practical Smalltalk Written in Itself},
-  booktitle = {Proceedings of the 12th ACM SIGPLAN Conference on Object-Oriented Programming, Systems, Languages, and Applications (OOPSLA '97)},
-  year = {1997},
-  pages = {318--326},
-}
-
-@misc{shinmera-shaders,
-  author = {Nicolas Hafner},
-  title = {Object-Oriented Shader Composition Using CLOS},
-  year = {2018},
-  note = {Proceedings of the 11th European Lisp Symposium (ELS'18)},
-}
-
-@techreport{Ungar:1984:GENGC,
-  author = {Ungar, David},
-  title = {Generation Scavenging: A Non-disruptive High Performance Storage Reclamation Algorithm},
-  institution = {University of California, Berkeley},
-  year = {1984},
-}
-
-@article{Cheney:1970:NML,
-  author = {Cheney, C. J.},
-  title = {A Nonrecursive List Compacting Algorithm},
-  journal = {Communications of the ACM},
-  year = {1970},
-  volume = {13},
-  pages = {677--678},
-}
-
-@phdthesis{Dijkstra:1976:ODP,
-  author = {Dijkstra, Edsger W. and Lamport, Leslie and Martin, A. J. and Scholten, C. S. and Steffens, E. F. M.},
-  title = {On-the-Fly Garbage Collection: An Exercise in Cooperation},
-  school = {Technische Hogeschool Eindhoven},
-  year = {1976},
-}
-
-@inproceedings{iso2025,
-  author = {Qiu, Tianle and Blackburn, Stephen M.},
-  title = {Iso: Request-Private Garbage Collection},
-  booktitle = {Proceedings of the ACM on Programming Languages (PLDI)},
-  volume = {9},
-  pages = {874--896},
-  year = {2025},
-  doi = {10.1145/3729285},
-}
-
-@inproceedings{lxr2022,
-  author = {Zhao, Wenyu and Blackburn, Stephen M. and McKinley, Kathryn S.},
-  title = {Low-Latency, High-Throughput Garbage Collection},
-  booktitle = {Proceedings of the ACM SIGPLAN Conference on Programming Language Design and Implementation (PLDI)},
-  year = {2022},
-}
-
-@inproceedings{c4-2011,
-  author = {Tene, Gil and Iyengar, Balaji and Wolf, Michael},
-  title = {C4: The Continuously Concurrent Compacting Collector},
-  booktitle = {Proceedings of the International Symposium on Memory Management (ISMM)},
-  year = {2011},
-}
-
+  booktitle = {PLDI}, year = {2008}}
+@inproceedings{iso,
+  author = {Tianle Qiu and Stephen M. Blackburn}, title = {Iso: Request-Private Garbage Collection},
+  booktitle = {Proceedings of the ACM on Programming Languages}, volume = {9}, year = {2025}, pages = {874--896}}
+@inproceedings{c4,
+  author = {Gil Tene and Balaji Iyengar and Michael Wolf},
+  title = {C4: The Continuously Concurrent Compacting Collector}, booktitle = {ISMM}, year = {2011}}
 @misc{zgc,
-  author = {{Oracle}},
-  title = {The Z Garbage Collector},
-  howpublished = {OpenJDK},
-  note = {Load-barrier, coloured-pointer concurrent collector},
-}
-
-@inproceedings{treesls2023,
-  author = {Wei, Fangnuo and Li, Mingyu and Chen, Rong and Chen, Haibo},
+  author = {{OpenJDK}}, title = {The Z Garbage Collector}, howpublished = {OpenJDK documentation}}
+@inproceedings{lxr,
+  author = {Wenyu Zhao and Stephen M. Blackburn and Kathryn S. McKinley},
+  title = {Low-Latency, High-Throughput Garbage Collection}, booktitle = {PLDI}, year = {2022}}
+@inproceedings{mapping-collector,
+  author = {Michal Wegiel and Chandra Krintz}, title = {The Mapping Collector},
+  booktitle = {ASPLOS}, year = {2008}, pages = {91--102}}
+@inproceedings{treesls,
+  author = {Fangnuo Wu and Mingkai Dong and Gequan Mo and Haibo Chen},
   title = {{TreeSLS}: A Whole-system Persistent Microkernel with Tree-structured State Checkpoint on {NVM}},
-  booktitle = {Proceedings of the ACM Symposium on Operating Systems Principles (SOSP)},
-  year = {2023},
-}
-
-@inproceedings{filatov2020,
-  author = {Filatov, Alexey and Mikheev, Vitaly},
-  title = {Evaluation of Thread-Local Garbage Collection},
-  booktitle = {Proceedings of the Ivannikov Memorial Workshop (IVMEM)},
-  pages = {15--21},
-  year = {2020},
-}
-
-@inproceedings{domani2002,
-  author = {Domani, Tamar and Goldshtein, Gal and Kolodner, Elliot K. and Lewis, Ethan and Petrank, Erez and Sheinwald, Dafna},
-  title = {Thread-Local Heaps for {Java}},
-  booktitle = {Proceedings of the International Symposium on Memory Management (ISMM)},
-  pages = {76--87},
-  year = {2002},
-}
-
-@inproceedings{marlow2011,
-  author = {Marlow, Simon and Peyton Jones, Simon},
-  title = {Multicore Garbage Collection with Local Heaps},
-  booktitle = {Proceedings of the International Symposium on Memory Management (ISMM)},
-  pages = {21--32},
-  year = {2011},
-}
-
-@inproceedings{wegiel2008mc,
-  author = {Wegiel, Michal and Krintz, Chandra},
-  title = {The Mapping Collector: Virtual Memory Support for Generational, Parallel, and Concurrent Compaction},
-  booktitle = {Proceedings of the 13th International Conference on Architectural Support for Programming Languages and Operating Systems (ASPLOS)},
-  pages = {91--102},
-  publisher = {ACM},
-  year = {2008},
-  doi = {10.1145/1346281.1346294},
-}
-
-@misc{mag2026remsets,
-  author = {Iska Mag},
-  title = {1-bit remembered sets},
-  year = {2026},
-  howpublished = {\url{https://iskamag.com/posts/remsets}},
-  note = {Accessed 2026-08-17},
-}
+  booktitle = {SOSP}, year = {2023}}
+@inproceedings{domani,
+  author = {Tamar Domani and Gal Goldshtein and Elliot K. Kolodner and Ethan Lewis and Erez Petrank and Dafna Sheinwald},
+  title = {Thread-Local Heaps for Java}, booktitle = {ISMM}, year = {2002}}
+@inproceedings{marlow,
+  author = {Simon Marlow and Simon Peyton Jones}, title = {Multicore Garbage Collection with Local Heaps},
+  booktitle = {ISMM}, year = {2011}}
+@misc{sicl,
+  author = {Robert Strandh and contributors}, title = {SICL: A Common Lisp Implementation},
+  howpublished = {\url{https://github.com/robert-strandh/SICL}}}
+@misc{mezzano,
+  author = {Henry Harrigan and contributors}, title = {Mezzano: An Operating System Written in Common Lisp},
+  howpublished = {\url{https://github.com/froggey/Mezzano}}}
+@inproceedings{squeak,
+  author = {Dan Ingalls and Ted Kaehler and John Maloney and Scott Wallace and Alan Kay},
+  title = {Back to the Future: The Story of Squeak}, booktitle = {OOPSLA}, year = {1997}}

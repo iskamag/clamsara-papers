@@ -1,0 +1,135 @@
+\chapter{Managed Layout and Address-Space Construction}
+\label{chap:managed-layout}
+
+Clamsara owns the layout of managed objects and collector metadata.  It does
+not own the complete machine address map.  The boundary is compositional:
+the client offers arenas and exclusions; the selected plan contributes
+requirements; Clamsara assigns every managed resource; the client validates and
+installs the resulting map.
+
+\section{Terms}
+
+\begin{description}
+  \item[Machine range.] A virtual-address interval whose legality is determined
+    by the implementation and architecture.
+  \item[Managed arena.] A machine range offered to Clamsara for objects or
+    collector metadata.
+  \item[Managed region.] A plan-owned interval assigned to a space, stratum,
+    forwarding table, work arena, or other collector resource.
+  \item[Logical page.] The unit of address-space ownership and storage identity.
+    It is not synonymous with a resident physical frame.
+  \item[Backing/residency.] The mapping of logical pages to frames or storage;
+    this belongs to Wonderworld or a volatile provider.
+\end{description}
+
+\section{Client offer}
+
+The address-space client reports a set of arenas and exclusions:
+
+\begin{lstlisting}[caption={Address-space offer.}]
+(defgeneric managed-arena-offer (address-space-client))
+;; Each arena describes base, extent, alignment, page geometry,
+;; permitted access modes, and implementation reservations.
+
+(defgeneric validate-managed-layout (address-space-client layout))
+(defgeneric install-managed-layout (address-space-client layout))
+\end{lstlisting}
+
+Canonical-address restrictions, kernel windows, direct physical maps, MMIO,
+DMA, active stacks, and page tables appear as exclusions or are absent from the
+offer.  Clamsara never guesses them.  Conversely, the client \mustnot{} divide a
+managed arena into ``young'', ``old'', semispace, card-table, or mark regions;
+those are plan policy.
+
+\section{Resource requests}
+
+A managed resource request contains:
+
+\begin{itemize}
+  \item stable semantic name and owning component;
+  \item kind: object space, metadata, work storage, code-independent table, or
+    reserved growth;
+  \item minimum, preferred, and maximum extent;
+  \item alignment and logical-page granularity;
+  \item adjacency, separation, alias, or relative-placement constraints;
+  \item lifetime and whether logical pages can be returned;
+  \item object mobility and collector reclaimability facts;
+  \item access/atomicity requirements;
+  \item whether addresses must remain stable across checkpoint recovery.
+\end{itemize}
+
+Fixed addresses are client constraints or explicit plan requirements, never a
+default field copied into every space.  A request for ``near'' placement must
+state the numeric reachability constraint it serves.
+
+\section{Layout solution}
+
+The core layout builder is a deterministic interval allocator.  It orders
+requests by hard placement constraints, alignment, and stable semantic name;
+assigns them within compatible offered arenas; reserves growth gaps explicitly;
+and emits a complete, overlap-free layout.  Equivalent inputs \should{} produce
+the same solution, which supports reproducible image builds and recovery.
+
+The solution contains no physical frame identifiers.  Installation reserves
+virtual ranges and constructs logical ownership.  A volatile provider may back
+them eagerly.  A Wonderworld integration may establish stable logical page IDs
+and fault backing on demand.
+
+The following invariants are mandatory:
+
+\begin{enumerate}
+  \item Every assigned byte lies within one offered arena and outside every
+    exclusion.
+  \item No two resources overlap unless both declare the same intentional alias
+    and compatible access rules.
+  \item Alignment, adjacency, separation, and address-stability constraints
+    hold exactly.
+  \item Object regions are distinguishable by the selected address-to-space
+    realization.
+  \item Metadata sizing is derived from the assigned object range and checked
+    for arithmetic overflow before installation.
+  \item The layout includes capacity for all state required while collection
+    cannot allocate; hidden emergency allocation is forbidden.
+\end{enumerate}
+
+\section{Address-to-space resolution}
+
+Every managed object reference must resolve to its owning space in bounded time.
+The semantic operation is:
+
+\begin{lstlisting}[caption={Space resolution.}]
+(defgeneric space-of-reference (layout reference))
+(defgeneric update-space-ownership (layout range owner))
+\end{lstlisting}
+
+A dense space-function table, a two-level table, address tags, page descriptors,
+or a bounded interval trie are valid realizations.  A target deployment profile
+may require no allocation and no generic dispatch in lookup.  The representation
+is selected during construction; the specification does not mandate a global
+SFT whose size equals the entire machine address space.
+
+Ownership updates must be atomic with respect to any mutator or collector that
+can resolve the range.  A page cannot be returned, reassigned, or reused until
+all readers from the old ownership epoch have quiesced.
+
+\section{Object placement versus page residency}
+
+Moving an object changes the object reference or the mapping that gives it
+meaning and therefore belongs to Clamsara.  Migrating or evicting the frame
+behind an unchanged logical page belongs to Wonderworld.  A collector lease may
+temporarily require a set of pages to be resident; the lease is an integration
+operation, not a ``pinned object'' bit.
+
+The two operations may cooperate.  A remapping collector asks the mapping
+client to change page mappings, then corrects references according to its
+movement invariant.  Wonderworld observes the new logical-page ownership and
+preserves any versions required by checkpoints.  It must not reinterpret the
+collector move as application mutation.
+
+\section{Initial-image layout}
+
+An image implementation \must{} construct its first heap according to the
+selected Clamsara layout.  It is non-conforming to serialize a legacy heap and
+ask Clamsara to infer or adopt it during boot.  Static image objects, collector
+metadata, roots, and optional Wonderworld recovery metadata must already obey
+the selected layout before the first ordinary target allocation.

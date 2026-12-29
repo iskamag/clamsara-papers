@@ -1,198 +1,88 @@
-\chapter{Thread-Local Heaps and Publication}
+\chapter{Private Heaps, Visibility, and Publication}
 \label{chap:locality}
 
-This chapter realises Axis~6 of \Cref{chap:axes}. A private region is owned
-by one thread or one request and collected without a global pause. Iso
-\cite{iso2025} and the \claimore{} nursery share this mechanism. The
-central problem is moving a private region while another thread may at
-any moment take a reference to one of its objects. The handshake is
-already specified in \Cref{sec:publication-handshake}. This chapter
-attaches it to visibility.
+Owner-local collection requires a proof that moving or reclaiming a private
+region cannot invalidate an unobserved external reference.  Clamsara expresses
+that proof as a publication strategy.
 
-\section{Private, public, and mature}
-\label{sec:visibility}
+\section{Disjoint local graph}
 
-Three words name three different facts.
-
-\begin{description}
-  \item[Private.] Reachable by one owner only.
-  \item[Public.] Reachable beyond the owner.
-  \item[Mature.] Residing in shared storage outside any private region.
-\end{description}
-
-Public is a visibility fact. Mature is a location fact. Publication is
-the event that makes an object public. In \claimore{}, publication also
-places the object in mature storage. The words normally move together,
-but they are not one fact.
-
-\section{The DLG invariant}
-\label{sec:dlg}
-
-The strong disjoint local graph (DLG) invariant holds that no public
-object or public root references a private object. Under strong DLG a
-private region can be traced and compacted alone. Nothing outside it
-points in, so no external reference breaks under a move.
-
-\emph{Publication} is the event that would break DLG. It installs the
-first pointer to a private object into a public object or root.
-
-Strong DLG is what eager closure maintains. Two strategies weaken it to
-a read-guarded form, DLG-r, which admits a guarded edge.
+The strong disjoint-local-graph (DLG) invariant is:
 
 \begin{quote}
-A public object may reference a private object only through a guarded
-reference. The publication barrier records every guarded edge in the
-owner's published-roots set. The private collection scans that set.
-Guarded referents are pinned, or moved and healed through the off-heap
-forwarding table before the move completes.
+No public root or public object contains a reference to a private object.
 \end{quote}
 
-DLG-r is sound because every public-to-private edge is visible to the
-private collector, and every foreign read of a private referent passes
-through the read rule or a trap. A foreign thread cannot hold a bare,
-unrecorded private reference.
+Under strong DLG, an owner may collect its private region using owner roots
+only.  Publication is the event that would violate DLG; the write/root barrier
+must restore it before exposing the edge.
 
-Four conditions carry the weakening.
+A read-guarded variant, DLG-r, permits a public-to-private edge only when:
 
 \begin{enumerate}
-  \item The read rule resolves stale references. A child moved by the
-    private collection leaves its public-side slot at the old address.
-    A coloured pointer detects this by its colour. A bare pointer
-    consults the forwarding table for private-looking referents. The
-    rule is self-healing, so the lookup is paid once per slot.
-  \item The publication barrier registers the guarded edge before
-    exposing it. Before reclaim the owner seals the epoch, full-fences,
-    waits for the active-publisher count to reach zero, and drains the
-    published-roots set. A sealed publisher never writes to that set; it
-    copies the single referenced object into owner-owned evacuation
-    storage (\Cref{sec:hot-publish}). The handshake is
-    \Cref{sec:publication-handshake}. Draining twice is not one.
-  \item Entries record edges, not objects. Each published object is
-    recorded with the slots through which its private children are
-    reachable. The healing mechanism needs the slot, not just the child.
-  \item A guarded edge is opaque to public collection. A public trace
-    never follows a recorded edge into the private region. Liveness
-    comes from the private side, or from the read rule's publication.
+  \item the exact public reference location is registered in the owner's
+    published-root set before exposure;
+  \item every foreign read resolves through a rule or trap;
+  \item private collection scans the registered locations and seals concurrent
+    publishers with an epoch handshake;
+  \item moved referents remain resolvable until all guarded readers quiesce.
 \end{enumerate}
 
-The sanity checker verifies whichever form the plan declares
-(\Cref{chap:testing}).
+Recording an object without the location is insufficient for self-healing.
+A region-relation matrix summarizes regions and cannot account for an exact
+transitive private dependency, so no matrix is a publication proof.
 
-\section{Who publishes}
-\label{sec:who-publishes}
+\section{Strategies}
 
-Under strong DLG, only the owning thread can publish its own private
-objects, because only it holds references to them. A write barrier local
-to the owner detects publication. Under DLG-r this is no longer
-exclusive. A foreign read rule publishes a private child on demand, so
-publication becomes a joint act of the owner's write barrier and the
-readers' read rules. This is why the epoch handshake has two peers
-(\Cref{sec:publisher-protocol}).
+\begin{description}
+  \item[Eager closure.] Copy or promote the complete transitive closure into
+    public storage.  Strong DLG is restored immediately.  This is Iso's
+    baseline \cite{iso}.
+  \item[Lazy guarded publication.] Publish the root, register guarded outgoing
+    locations, and promote private children on first foreign read.  This reduces
+    write-barrier spikes but imposes a read rule and published-root processing
+    \cite{domani,marlow}.
+  \item[Public copy with private redirect.] Copy a complete public closure and
+    leave a private stand-in that redirects the owner's stale references.  The
+    stand-in is retained until no private reference can observe it.
+  \item[Public stand-in for private original.] Publish a guarded stand-in and
+    promote the original on first foreign access.  This is DLG-r and requires
+    exact registration and healing.
+\end{description}
 
-\section{Publication strategies}
-\label{sec:strategies}
+These strategies are not all proven suitable for Mezzano.  A plan marks
+experimental strategies and cannot claim owner-local conformance until the
+handshake and foreign-read coverage are tested.
 
-A strategy restores DLG when publication is detected. It is a pluggable
-primitive implementing the \code{publication-strategy} protocol, chosen
-per plan. \claimore{} treats the choice as an experimental parameter.
+\section{Publication handshake}
 
-\begin{lstlisting}[caption={Publication strategy protocol.}]
-(defclass publication-strategy () ())
-(defclass eager-closure (publication-strategy)
-  ((public-region :initarg :public-region
-                  :reader publication-public-region)))
+Each owner has a publication epoch, an active-publisher count, and lossless
+published-root storage.  A publisher joins the current epoch before reading
+owner state, reserves a record, installs the guarded/public replacement, and
+leaves.  To collect, the owner seals the epoch, fences, prevents new publishers
+from joining it, waits for its active count to reach zero, drains its records,
+and only then snapshots roots.  A late publisher joins the next epoch or uses a
+predeclared emergency promotion path.
 
-(defgeneric publish (strategy vm object)
-  (:documentation "Restore DLG for OBJECT becoming public."))
-(defgeneric publication-read-rule (strategy)
-  (:documentation "The read rule this strategy requires, or NIL."))
-(defgeneric copy-closure-to-public (strategy vm object))
-(defgeneric poison-as-error (strategy vm object))
+Draining twice without sealing is not equivalent: a publisher can always race
+between drains.  The simulator must schedule this boundary adversarially.
 
-(defmethod publish ((strategy eager-closure) vm object)
-  (copy-closure-to-public strategy vm object))
-\end{lstlisting}
+\section{Owner-local collection}
 
-\subsection{Eager closure}
+The stop scope contains the owner plus any publisher operation admitted to the
+sealed epoch.  Public objects encountered by a private trace are not reclaimed
+or moved merely because private roots reach them; their liveness belongs to the
+shared domain.  Guarded public-to-private locations enter as private roots.
 
-Eager closure publishes the whole transitive closure of the root at
-once. It sets the public bit on each object and, on a mark-region heap,
-opportunistically copies where convenient. Each object is published at
-most once, so amortised cost is constant per object \cite{iso2025}.
-Strong DLG holds and the published-roots set stays empty.
+Thread migration changes scheduler placement, not semantic ownership.  A
+thread-owned heap follows its owner descriptor.  NUMA affinity and physical
+page residence are separate allocation and Wonderworld policies.
 
-The cost is one closure walk in the write barrier. It is cheap on
-average and spikes on the first publication of a large graph. This is
-Iso's choice and the baseline.
+\section{Destruction and ownership transfer}
 
-\subsection{Lazy read rule}
-
-Lazy publication publishes only the root. The barrier records the root
-and its guarded outgoing slots in the published-roots set. A read rule
-promotes a private child on demand when another thread reads it out of
-the public object \cite{domani2002,marlow2011,filatov2020}.
-
-The immediate barrier work is one object. The price is a read rule on
-the public side and a scan of the published-roots set at every private
-collection. \code{publication-read-rule} returns the on-demand rule. Its admitted component
-tuple contributes the rule only when this strategy is selected; the frozen
-barrier EMFUN therefore contains no runtime strategy choice.
-
-\subsection{Trap and error-copy}
-
-\claimore{} explores two trap strategies. Both commit to one structural
-fact: a public object never holds a bare reference to a private one.
-The trap is the typed slot access of \Cref{chap:memory}. It is the same
-load barrier, not a circumvented one.
-
-\paragraph{Variant A: public copy, private poison.}
-On publication the strategy copies the root's closure into the public
-region and overwrites the private original with an error stand-in that
-points at the public copy. The copy is deep, so the public graph is
-self-contained and strong DLG holds.
-
-The owner's surviving references to the private original are not
-redirected. A later access through one sees the error stand-in, signals,
-and follows the redirect to the public copy. Each stale accessor pays
-once, because the redirect heals the reference. The stand-in is pinned
-until the private collection proves no live private reference reaches
-it.
-
-\paragraph{Variant B: private original, public stand-in.}
-The original stays private. The strategy installs an error stand-in in
-the public region whose edge to the original is a guarded published
-root. Reading the stand-in signals, and the handler promotes the
-original to a public copy at that moment, then heals the stand-in's
-slot. A second accessor re-traps, follows the redirect, and receives
-the same copy.
-
-The common case, the owner continuing to use the original, stays free of
-copy and redirection. All cost lands on the rarer cross-thread
-accessor. The original is pinned until first promotion.
-
-\section{Scope and collection}
-\label{sec:scope-collection}
-
-A space declares \code{scope}: \code{:global}, \code{:thread}, or
-\code{:request}. A private collection runs at the owner's local
-safepoint. Its root set is the owner's roots.
-
-The region's public objects are traced as roots, so they are marked but
-not moved or reclaimed. Their liveness is owed to the public side, and
-the private trace must not clear them. Read-guarded strategies add
-the published-roots set as guarded inbound edges, whose referents are
-pinned or moved and healed. Pinned stand-ins are skipped by the mover.
-
-The \claimore{} nursery is \code{:thread} owned and uses sliding OVC.
-Promotion to shared mature storage is publication. Publishing one object
-may expose a transitive private dependency chain across nursery metablocks.
-The selected strategy resolves that chain, either by publishing the exact
-object closure or by guarding every unresolved edge. The block and metablock
-matrices are not part of this publication proof.
-
-\section{Metaclass validation}
-
-A space with non-global scope requires a publication strategy. If that
-strategy's read rule is non-NIL, the barrier list must admit a read
-rule. The checks run at \code{finalize-inheritance}, before any code is
-generated.
+Explicit object destruction, if offered, is a request to end reachability; it
+does not immediately free storage.  Publication records, roots, finalizers,
+checkpoint retention, and replica obligations may postpone reuse.  Transferring
+an entire private region between owners requires the old publication epoch to
+quiesce and every root descriptor to change atomically; there is no cheap
+implicit transfer.

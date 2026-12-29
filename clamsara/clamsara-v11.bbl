@@ -1,0 +1,100 @@
+\newcommand{\etalchar}[1]{$^{#1}$}
+\begin{thebibliography}{WDMC23}
+
+\bibitem[BM08]{immix}
+Stephen~M. Blackburn and Kathryn~S. McKinley.
+\newblock Immix: A mark-region garbage collector with space efficiency, fast
+  collection, and mutator performance.
+\newblock In {\em PLDI}, 2008.
+
+\bibitem[Che70]{cheney}
+C.~J. Cheney.
+\newblock A nonrecursive list compacting algorithm.
+\newblock {\em Communications of the ACM}, 13:677--678, 1970.
+
+\bibitem[DGK{\etalchar{+}}02]{domani}
+Tamar Domani, Gal Goldshtein, Elliot~K. Kolodner, Ethan Lewis, Erez Petrank,
+  and Dafna Sheinwald.
+\newblock Thread-local heaps for java.
+\newblock In {\em ISMM}, 2002.
+
+\bibitem[Hc]{mezzano}
+Henry Harrigan and contributors.
+\newblock Mezzano: An operating system written in common lisp.
+\newblock \url{https://github.com/froggey/Mezzano}.
+
+\bibitem[IKM{\etalchar{+}}97]{squeak}
+Dan Ingalls, Ted Kaehler, John Maloney, Scott Wallace, and Alan Kay.
+\newblock Back to the future: The story of squeak.
+\newblock In {\em OOPSLA}, 1997.
+
+\bibitem[JHM11]{gc-handbook}
+Richard Jones, Antony Hosking, and Eliot Moss.
+\newblock {\em The Garbage Collection Handbook}.
+\newblock Chapman and Hall/CRC, 2011.
+
+\bibitem[KdRB91]{amop}
+Gregor Kiczales, Jim des Rivi\`eres, and Daniel~G. Bobrow.
+\newblock {\em The Art of the Metaobject Protocol}.
+\newblock MIT Press, 1991.
+
+\bibitem[MJ11]{marlow}
+Simon Marlow and Simon~Peyton Jones.
+\newblock Multicore garbage collection with local heaps.
+\newblock In {\em ISMM}, 2011.
+
+\bibitem[{Ope}]{zgc}
+{OpenJDK}.
+\newblock The z garbage collector.
+\newblock OpenJDK documentation.
+
+\bibitem[QB25]{iso}
+Tianle Qiu and Stephen~M. Blackburn.
+\newblock Iso: Request-private garbage collection.
+\newblock In {\em Proceedings of the ACM on Programming Languages}, volume~9,
+  pages 874--896, 2025.
+
+\bibitem[Sc]{sicl}
+Robert Strandh and contributors.
+\newblock Sicl: A common lisp implementation.
+\newblock \url{https://github.com/robert-strandh/SICL}.
+
+\bibitem[TIW11]{c4}
+Gil Tene, Balaji Iyengar, and Michael Wolf.
+\newblock C4: The continuously concurrent compacting collector.
+\newblock In {\em ISMM}, 2011.
+
+\bibitem[Ung84]{ungar}
+David Ungar.
+\newblock Generation scavenging: A non-disruptive high performance storage
+  reclamation algorithm.
+\newblock Technical report, University of California, Berkeley, 1984.
+
+\bibitem[WDMC23]{treesls}
+Fangnuo Wu, Mingkai Dong, Gequan Mo, and Haibo Chen.
+\newblock {TreeSLS}: A whole-system persistent microkernel with tree-structured
+  state checkpoint on {NVM}.
+\newblock In {\em SOSP}, 2023.
+
+\bibitem[Wil92]{wilson}
+Paul~R. Wilson.
+\newblock Uniprocessor garbage collection techniques.
+\newblock {\em Lecture Notes in Computer Science}, 1992.
+
+\bibitem[WK08]{mapping-collector}
+Michal Wegiel and Chandra Krintz.
+\newblock The mapping collector.
+\newblock In {\em ASPLOS}, pages 91--102, 2008.
+
+\bibitem[YBM22]{mmtk}
+Linzhe Yi, Stephen~M. Blackburn, and Kathryn~S. McKinley.
+\newblock {MMTk}: A memory management toolkit.
+\newblock {\em Proceedings of the ACM on Programming Languages}, 6(OOPSLA2),
+  2022.
+
+\bibitem[ZBM22]{lxr}
+Wenyu Zhao, Stephen~M. Blackburn, and Kathryn~S. McKinley.
+\newblock Low-latency, high-throughput garbage collection.
+\newblock In {\em PLDI}, 2022.
+
+\end{thebibliography}

@@ -1,166 +1,129 @@
-\chapter{The Collectors}
+\chapter{Reference Collector Configurations}
 \label{chap:collectors}
 
-Each collector below is presented through its spaces, each a point in the
-axis space (\Cref{chap:axes}): its coordinates, then what is distinctive. The
-textbook collectors are deliberately terse. They are the degenerate corner.
-Iso, the C4/ZGC-style collector, and \claimore{} get the space they need.
+The reference collectors test that each axis is a real component boundary.  A
+conforming implementation need not ship every plan, but a claimed plan must use
+the shared protocols rather than an algorithm hidden in its client binding.
 
-\section{The marking core (shared)}
+\section{NoGC}
 
-All tracing collectors share one work-queue marking loop, written once. The
-queue is a ring buffer in immortal storage; on overflow it links a fresh
-immortal chunk or signals \code{heap-exhausted}. It never drops a
-reference, which would let a live object be reclaimed.
+NoGC uses a monotone bump space and signals heap exhaustion when its assigned
+extent is full.  It still initializes object descriptors, participates in root
+stores and Wonderworld logging if coupled, and validates layout bounds.  It is the
+bootstrap and object-model test, and it allocates only inside the managed
+layout.
 
-\begin{lstlisting}[caption={Enqueue with immortal spill (no silent loss).}]
-(defun tracer-enqueue (tr ref)
-  (when (queue-full-p tr)
-    (tracer-link-overflow-chunk tr))   ; allocate from immortal; never drop
-  (queue-push tr ref))
+\section{SemiSpace}
+
+SemiSpace uses two contiguous spaces, Cheney tracing, and stop-the-world
+copying \cite{cheney}.  Roots and copied reference locations are rewritten to
+the to-space result.  Forwarding may use an offered header field or a side
+table.  Headerless objects require the latter.  Release swaps semantic roles
+only after no reference can name from-space without resolving forwarding.
+
+Required tests include cycles, shared children, interior or tagged references
+admitted by the client, weak objects, large objects, root updates, and exact
+to-space exhaustion.
+
+\section{MarkSweep}
+
+MarkSweep uses the shared trace, an object-start stratum, mark metadata, and a
+segregated free-list allocator \cite{wilson}.  Sweep coalesces adjacent dead
+runs without reading payload after the object descriptor is invalidated.  Mark
+state is cleared only after weak/finalizer judgment.  A free-list descriptor
+cannot be allocated from the heap it is attempting to repair unless reserved
+capacity proves the operation cannot recurse.
+
+\section{Immix}
+
+Immix divides mark regions into blocks and lines, bump-allocates within reusable
+holes, and may opportunistically evacuate sparse blocks \cite{immix}.  Object
+marks establish liveness; line marks summarize occupied lines.  A block is
+reusable only when every object spanning it is accounted for.  Defragmenting
+cycles use the ordinary forwarding lifecycle and metadata transfer.
+
+\section{Generational plans}
+
+GenCopy, GenMS, and GenImmix combine a copying nursery with a selected mature
+space: a semispace, a free-list space, and a mark-region space respectively.
+The nursery, remembered-set, and promotion machinery is shared; the mature
+spaces are the components of \Cref{chap:spaces}.  The card or slot remembered set records every mature-to-nursery edge.
+A minor traces nursery roots, remembered edges, and any selected owner/public
+roots, promotes according to age policy, and leaves mature liveness undecided.
+A major establishes complete liveness for all participating spaces.
+
+Sticky variants use one mixed-age space and logical age/log metadata; they do
+not require a client-level ``young pointer'' ABI.  In-place promotion changes
+metadata after all minor-cycle readers of the old age epoch quiesce.
+
+\section{Reference counting with backup trace}
+
+A reference-counting configuration composes a lossless increment/decrement rule,
+deferred reconciliation, candidate release, and a trace to collect cycles.  The
+counting unit and meaning must be explicit: object counts count strong incoming
+locations; region counts count external incoming locations.  Buffer overflow
+cannot discard a decrement or increment.  New references are never
+undercounted; conservative overcount delays release but remains safe.  LXR is a
+principal modern precedent for combining counting and tracing \cite{lxr}.
+
+\section{Iso}
+
+Iso combines a request-private mark-region space, opportunistic copying,
+owner-local stops, and eager-closure publication \cite{iso}.  Strong DLG lets a
+request collect at a boundary without scanning the global heap.  The public
+space is managed by the same plan but collected under its own scope.  Iso needs
+no read barrier in its baseline configuration.
+
+The conformance test must create cross-owner publication races, large published
+closures, abandoned request heaps, roots retained after request completion,
+weak referents spanning scopes, and request migration between scheduler workers.
+
+\section{Concurrent mark and relocation}
+
+A C4/ZGC-like plan combines concurrent tracing, off-object forwarding, a
+self-healing load-value barrier, and concurrent relocation \cite{c4,zgc}.  A
+particular plan states whether marking is SATB or incremental update and supplies
+the corresponding write/load rules; the paper does not attribute SATB to a
+collector that uses incremental update.
+
+The client need not provide coloured multi-mappings.  Pointer fields, side
+metadata, explicit load tests, or fault assistance are alternative mechanisms
+when their atomicity and coverage satisfy the same invariant.  Construction
+requires each capability separately.
+
+Relocation retires an old range only through the move epoch of
+\Cref{chap:execution-model}: publish forwarding, advance and await the epoch
+over every scope that can resolve the old location, then release.  Tests must
+force mutator/collector races at forwarding publication, register
+loads, root loads, slot healing, object copy completion, weak processing, and
+old-range retirement.  A reference held in a register must be corrected by the
+returned load-barrier value even when no writable slot exists.
+
+\section{Configuration examples}
+
+The following construction is illustrative; the normative interface is the
+protocol layer:
+
+\begin{lstlisting}[caption={Plans are component graphs.}]
+(make-instance 'generational-plan
+  :nursery (make-instance 'copy-space :extent '(64 :mib))
+  :mature  (make-instance 'immix-space :extent '(2 :gib))
+  :barriers (list (make-instance 'card-rule)))
+
+(make-instance 'iso-plan
+  :private (make-instance 'immix-space :scope :request)
+  :public  (make-instance 'immix-space :scope :global)
+  :publication (make-instance 'eager-closure))
 \end{lstlisting}
 
-The bitmap closure (\Cref{chap:strata}) is a coarse primitive. When a plan
-requests object-level reclamation it may use closure to bound this precise queue
-trace. Claimore's matrix probe can instead select whole-block MGC and let
-allocation continue without an object trace. No matrix result proves an
-individual object dead.
+Addresses, metadata locations, entry dispatch, and storage backing are absent
+because construction derives them from resources, client offers, and optional
+integration components.
 
-\section{Textbook collectors}
+\section{Coverage criterion}
 
-\begin{description}
-  \item[NoGC] contiguous / none / non-moving / global / STW. Bump-allocate; the
-    \code{prologue} signals \code{heap-exhausted}.
-  \item[SemiSpace] contiguous / trace / STW-copy / global / STW. Cheney
-    \cite{Cheney:1970:NML}; in-header forwarding; \code{release} swaps spaces.
-  \item[MarkSweep] free-list / trace / non-moving / global / STW
-    \cite{Wilson:1992:UGC}. \code{reclaim} walks object-start bits and rebuilds
-    free lists from unmarked runs.
-  \item[Immix] mark-region / trace / opportunistic / global / STW
-    \cite{Blackburn:2008:IMMIX}. Line/block strata; \code{reclaim} recycles dead
-    blocks and reclaims dead lines; \code{:defrag} cycles copy.
-  \item[GenCopy / GenMS / GenImmix] add a copying nursery and a card barrier; the
-    mature space is copy / mark-sweep / Immix respectively. Minor traces nursery
-    survivors and promotes by age; major collects all spaces.
-  \item[StickyImmix / StickyMS] one mixed-age space; the log bit splits young
-    from old; in-place promotion clears the log bit.
-\end{description}
-
-\section{Iso (request-private)}
-
-\textbf{Coordinates:} mark-region / trace / opportunistic / publication write
-barrier / request scope / STW-local.
-
-Iso \cite{iso2025} collects a request's private heap between requests, when that
-heap is small or empty, at near-zero cost. It maintains DLG with a publication
-write barrier and the \textbf{eager-closure} strategy (\Cref{chap:locality}), and
-uses opportunistic copying so that publication rarely forces an expensive
-evacuation. In \clamsara{} it is:
-
-\begin{lstlisting}[caption={Iso as configuration.}]
-(defplan iso
-  :spaces (list (private-immix :scope :request)
-                (immix-space  :name :public))
-  :publication (make-instance 'eager-closure :public-region :public)
-  :constraints (scope :request  write-barrier :publication
-                read-barrier :none))
-\end{lstlisting}
-
-The configuration listings abbreviate protocol calls. These include
-\code{copy-closure-to-public}, \code{poison-as-error}, and
-\code{satb-enqueue}, as defined in the referenced chapters. \code{defplan} is
-the boot-only configuration shorthand of \Cref{sec:defplan}; it expands space
-initargs like \code{:scope} and \code{:moving} into the space's constraint
-object (\Cref{chap:heap}) and contributes no collection behavior.
-
-It needs no read barrier (a deliberate Java-cost choice) and no VM tier above T0.
-This is the smallest collector that exercises the scope axis, and the recommended
-first concrete build.
-
-\section{A C4/ZGC-style collector}
-
-\textbf{Coordinates:} mark-region / trace / concurrent-relocate /
-incremental-update mark through the LVB / global / concurrent.
-
-Concurrent compaction \cite{c4-2011,zgc} marks through the load-value
-barrier with incremental update. It does not use SATB. It relocates
-concurrently with an off-heap forwarding table and a self-healing load
-barrier (\Cref{chap:barriers}). Colour bits carry mark and relocate
-state on a coloured-pointer VM. A bare-pointer VM uses side strata and a
-software tag test. On a T1 VM it multi-maps colour views
-(\code{vm-map-alias}). On a T0 VM it runs the pure software path. All
-paths simulate against the software MMU.
-
-\begin{lstlisting}[caption={ZGC-style as configuration.}]
-(defplan zgcish
-  :spaces (list (immix-space :name :default :moving :concurrent-relocate))
-  :constraints (read-barrier :lvb
-                forwarding :off-heap  concurrency :concurrent-relocate))
-\end{lstlisting}
-
-The marking is incremental update, so no marking write rule appears in
-the configuration. Generational C4 and ZGC add a store barrier only to
-track cross-generation references. SATB belongs to LXR (\Cref{chap:barriers}).
-
-\section{\claimore{}}
-
-\textbf{Coordinates:} sliding/OVC nursery + superblock hierarchy / mature
-mark-map-move with RC and matrix acceleration / fused publication and
-metadata barrier / thread-owned nursery + shared mature / concurrent mature.
-
-\claimore{} composes nearly every primitive in the framework:
-
-\begin{itemize}
-  \item \textbf{Nursery:} a configurable owner-local domain within one
-    superblock. Its capacity $H$, logical MGC granule $G$, node budget $N=H/G$,
-    probe boundary, MGC threshold, and maximum OVC boundary are experimental plan
-    parameters. The fixed-budget candidates include 1~MiB/4~KiB and
-    2~MiB/8~KiB at $N=256$; two contiguous 1~MiB metablocks plus a scrap or
-    reserve are only the current layout candidate. A matrix probe counts
-    recognised-dead occupied nodes. Enough recognised dead bytes selects
-    MGC/coarse OVC; too few selects precise OVC. MGC's physical action remains a
-    policy choice. OVC refreshes dirty nursery relation rows and physical matrix
-    indices; mature relation metadata is separate. Publication resolves exact
-    transitive private dependencies independently of the matrices.
-  \item \textbf{Mature/Fine:} a write clears the metablock's Fine bit before the
-    store, after which mature GC considers it. Mature reclamation runs mark,
-    map, and move in cost order (\Cref{sec:superblock}). Map is the common
-    case: it consolidates live blocks by page remapping with no copy, then
-    corrects the references the triage located. Move is the rare tail that
-    reads raw old objects and corrects references eagerly. Fine is survival
-    state, not a relocation target. Superblock RC is lazy but reconciled
-    exactly before release.
-  \item \textbf{Persistence:} Percival snapshots the image directly with COW;
-    its fence targets microseconds and page commits complete asynchronously over
-    milliseconds. It never serializes the object graph or forces relation cleanup.
-  \item \textbf{Concurrency:} ordinary nursery collection pauses its owning
-    thread. A concurrent mature trace must explicitly select snapshot or
-    incremental update. That choice, the publication strategy, and the
-    MGC physical action remain experimental parameters.
-\end{itemize}
-
-\begin{lstlisting}[caption={\claimore{} as configuration.}]
-(defplan claimore
-  :spaces (list (sliding-nursery  :name :nursery :scope :thread :moving :sliding-ovc)
-                (superblock-space :name :mature))
-  :publication <eager-or-lazy-or-trap-error-copy>
-  :constraints (scope :thread
-                write-barrier (:publication :claimore-metadata :page-dirty
-                               <satb-or-incremental-update>)
-                read-barrier (:lvb <publication-read-rule>)
-                forwarding :off-heap
-                concurrency :concurrent-relocate)
-  :requires-tier :t2)
-\end{lstlisting}
-
-\claimore{} is the stress test for the whole framework. If every line above is
-pure configuration over swappable primitives, and it is by construction, then
-the axes hold.
-
-\section{What proves the framework general}
-
-The same marking core, the same stratum operations, the same barrier protocols
-and method combination, and the same publication protocol serve NoGC and \claimore{} alike. The
-worked examples are configurations over those shared parts, not separate
-implementations. That is the concrete meaning of ``general and extensible''
-for \clamsara{}.
+The catalog proves architectural range only when the same tracing core,
+metadata operations, allocation protocol, barrier event model, root seam, weak
+phase, and layout builder serve the whole set.  A target-specific collector
+implementation reached through a plan-shaped wrapper does not satisfy that
+criterion.

@@ -1,0 +1,102 @@
+\chapter{Mezzano as the Primary Client}
+\label{chap:mezzano}
+
+The Mezzano goal is replacement, not compatibility.  Clamsara is the sole
+manager of ordinary objects and collector-consistent checkpoints.  Wonderworld,
+with Percival or another selected policy, supplies residency, WAL, durable
+commit, and recovery under Clamsara coordination.  There is no legacy collector
+plan, heap adoption, handoff collection, or second snapshot authority.
+
+\section{Soft refactor, hard semantic replacement}
+
+``Soft refactor'' describes separating reusable implementation mechanisms from
+old policy in reviewable steps.  It does not preserve the old collector's heap
+geometry, generations, semispaces, card table, allocation globals, or snapshot
+semantics.  Those policy facts are removed from Mezzano's permanent ABI.
+
+Mezzano retains:
+
+\begin{itemize}
+  \item pointer tags, headers, object descriptors, code-object representation,
+    and stack maps;
+  \item scheduler safepoints, interrupt entry, atomics, and memory ordering;
+  \item virtual-address reservations, page tables, TLB operations, frames,
+    faults, and device I/O;
+  \item compiler insertion of the selected allocation and barrier entries;
+  \item cold-image construction and physical image emission.
+\end{itemize}
+
+Clamsara replaces allocation policy, managed spaces, liveness, movement,
+barriers, weak and finalization policy, and object-manager checkpoint
+consistency.  Wonderworld replaces persistence and residency policy.  Old
+generation address tags, semispace constants, universal mark/card regions, and
+monolithic GC worker state must not remain as hidden correctness inputs.
+
+\section{Build-time sequence}
+
+A plausible end-state image build is:
+
+\begin{enumerate}
+  \item load portable Clamsara, Wonderworld, the selected plans, and the Mezzano
+    client definitions in the build environment;
+  \item construct and validate the combined ordinary CLOS configuration;
+  \item derive Clamsara's managed-layout requirements and combine them with
+    Mezzano's non-managed address reservations;
+  \item resolve every object, root, coordination, mapping, atomic, and storage
+    capability;
+  \item use Snowgrave, if required, to close the supervisor-reachable CLOS
+    compilation unit, then compile it through the normal Mezzano compiler;
+  \item have the cold-image builder create objects, roots, allocator state,
+    Clamsara metadata, and Wonderworld recovery state directly in the selected
+    layout;
+  \item validate the complete initial image and emit it normally.
+\end{enumerate}
+
+Snowgrave is a deployment assumption only.  It is neither a runtime service nor
+an interface into Clamsara.  Post-hoc patching of compiled build products and
+loader objects is forbidden by this design.
+
+\section{Target boot}
+
+Target boot initializes only non-object machine substrate before Clamsara:
+CPU state, enough paging/frame state to access the image, fault anchors, and
+required locks.  It then validates and activates the prebuilt Clamsara and
+Wonderworld configuration, installs allocation/barrier/checkpoint entries, and
+permits the first ordinary Lisp allocation.
+
+A raw non-collecting arena may exist only for machine bootstrap records that are
+not ordinary Lisp objects.  It cannot become a shadow object manager.  If Lisp
+objects are required before Clamsara activation, the cold build must precreate
+them or the bootstrap design is incomplete.
+
+\section{Compiler/runtime rewrite}
+
+Allocation sequences call selected Clamsara fast paths and bounded refill
+entries.  Reference/root stores and relevant loads execute the selected fused
+barriers.  Stack maps and safepoints implement the root/coordination protocols.
+Weak objects, finalizers, code constants, hash tables, foreign handles, and
+bulk operations are migrated to the same event model.
+
+The checkpoint entry calls Clamsara's consistency fence; Clamsara coordinates
+Wonderworld's seal and later receives commit status.  Direct calls to an old
+snapshot writer from unrelated runtime code are non-conforming.
+
+\section{Bootstrap acceptance gates}
+
+Before the old runtime can be removed, the new one must pass, on its own:
+
+\begin{itemize}
+  \item cold-image construction with no legacy heap representation;
+  \item first ordinary allocation, allocation exhaustion, and every escalation
+    branch;
+  \item complete root enumeration across interrupts, scheduler switches,
+    foreign calls, and compiler frames;
+  \item weak/finalizer, code object, cons, array, hash-table, and large-object
+    workloads;
+  \item first-call no-allocation checks for supervisor entries;
+  \item checkpoint, crash injection, recovery, and resumed collection;
+  \item full logs with no stack trace, skipped branch, or hidden fallback.
+\end{itemize}
+
+There is no handoff gate because there is no handoff.  A build either starts
+with the Clamsara layout and object manager or is not the target architecture.

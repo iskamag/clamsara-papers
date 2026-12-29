@@ -1,264 +1,95 @@
 \chapter{Design Axes}
 \label{chap:axes}
 
-This chapter is the spine of \clamsara{}. A collected region is not a
-bespoke class; it is a \emph{point} in a space of seven axes. A plan composes
-points. Each axis is a small set of primitives, and a region chooses one
-primitive on each axis. The axes are not formally orthogonal: a moving
-model selects the barriers and forwarding location it requires, and a
-concurrency model constrains both. They are, however, \emph{independently
-declarable, jointly constrained}: the validation machinery
-(\Cref{chap:heap}) checks every combination before any collection GF is
-frozen, and a
-new primitive on one axis composes with the others wherever validation admits
-it. The framework is ``general and extensible'' in a precise
-sense: \emph{every axis is a swappable primitive, and the worked-example
-collectors are configurations, not special cases}.
+A managed space is a point in seven jointly constrained axes.  The axes are not
+mathematically orthogonal: concurrent relocation requires a healing read
+barrier and forwarding state, while owner-local collection requires a
+publication discipline.  They are \emph{independently declarable and jointly
+validated}.  A new component on one axis composes wherever the full constraint
+set admits it.
 
-We fix the axes by checking them against the full target set: the textbook
-collectors, Iso \cite{iso2025}, C4/ZGC \cite{c4-2011,zgc}, and \claimore{}. A
-target the axes cannot express is a defect in the axes.
+\section{Axis 1: heap structure and allocation}
 
-\section{From coordinate to component}
-\label{sec:axis-components}
+This axis describes the managed region and how allocation packs objects:
+contiguous bump spaces, semispaces, free-list spaces, Immix mark regions,
+headerless-cons spaces, whole-page large-object spaces, monotone collector
+storage, sliding private nurseries, and hierarchical superblock spaces.
+Geometry is plan data unless correctness fixes it.
 
-An axis coordinate has four parts:
+\section{Axis 2: metadata placement}
 
-\begin{enumerate}
-  \item a behavior-bearing component class (or a data specification when no
-        behavior differs);
-  \item collection generic methods implementing the axis protocol;
-  \item boot constraints declaring required and excluded coordinates; and
-  \item any resource specifications, especially logical metadata and strata.
-\end{enumerate}
+Logical collector data may live in a side stratum, an implementation-offered
+header field, an implementation-offered pointer field, or a collector-owned
+table keyed by address or region.  The logical datum (mark, age, forwarding,
+publication, relation, count) belongs to Clamsara.  The client only describes
+the physical field and legal operations.  Changing placement \mustnot{} change
+the datum's semantics.
 
-A plan contains the selected components.  The simulator dispatches on their
-ordinary classes and methods.  Boot validates the joint constraints, links the
-resource specifications, enumerates the component-class tuples admitted by each
-collection protocol, computes their EMFUNs through the MOP, wires the participating
-components, GFs, and function state, and replaces the generic names with wired
-ordinary dispatcher functions (\Cref{chap:compilation}).
-Thus the table below is neither a hand-coded switch statement nor a demand for
-one subclass per row.
+\section{Axis 3: liveness and release}
 
-The common boot protocol is deliberately small:
+Tracing establishes object reachability.  Reference counts, matrix closure,
+line occupancy, and region summaries may establish or accelerate a
+coarser-grained \emph{release predicate}.  These facts are not interchangeable.
+A plan \must{} name both the authority for object liveness and the conditions
+under which each storage unit can be reused.  In particular, Claimore's
+superblock count may permit release after reconciliation but does not prove an
+individual object dead; a precise trace handles cycles.
 
-\begin{lstlisting}[caption={Axis-component boot protocol.}]
-(defclass axis-component () ())
-(defgeneric component-constraints (component))
-(defgeneric component-resources (component))
-(defgeneric component-collection-entries (component))
-(defgeneric component-collection-protocols (component))
-(defgeneric component-validate (component graph))
-\end{lstlisting}
+\section{Axis 4: movement}
 
-These methods describe composition.  They do not restate collection algorithms.
-Behavior remains in the axis-specific collection generics.  Entry descriptors
-name externally callable roots such as a fused barrier or allocation slow path;
-protocol descriptors declare every internal collection GF, admitted tuple source,
-and ordinary helper dependency.  They are safety/link metadata, not duplicate
-algorithm bodies.
+The movement coordinate is non-moving, stop-the-world copy, opportunistic copy,
+sliding/offset-vector compaction, remapping, concurrent relocation, or a
+triaged combination.  Movement components declare forwarding placement,
+reference-correction obligations, pinning behavior, and when the old location
+may be reused.
 
-\section{The seven axes}
+Remapping and Wonderworld eviction are distinct.  Remapping changes the
+logical address or placement relation used by the collector.  Eviction changes
+only whether the same logical page has a resident physical frame.
 
-\subsection{Axis 1: Heap structure}
+\section{Axis 5: barrier set}
 
-What a region of memory looks like and how its allocator packs objects.
+Write, read, allocation, root, and bulk-copy events can carry ordered rules.
+Examples are card marking, SATB logging, incremental update, publication,
+relation maintenance, reference-count deltas, relocation healing, and a
+Wonderworld WAL notification.  Rules compose through one store transaction;
+they are not a sequence of stores each believing it owns the slot.
 
-\begin{center}
-\begin{tabular}{@{}lll@{}}
-\toprule
-Structure & Allocator & Used by \\
-\midrule
-contiguous   & bump            & SemiSpace, copying nurseries \\
-mark-region  & Immix bump+line & Immix, Sticky, Iso, ZGC-like \\
-sliding      & bump + compactor& Claimore OVC nursery \\
-free-list    & segregated fit  & MarkSweep, GenMS \\
-large-object & page / treadmill& all \\
-immortal     & monotone bump   & GC bookkeeping (all) \\
-cons         & 2-word bump     & Mezzano headerless cons \\
-superblock   & hierarchical    & Claimore mature space \\
-\bottomrule
-\end{tabular}
-\end{center}
+\section{Axis 6: ownership and visibility}
 
-Mark-region remains the substrate for Immix, Iso, and ZGC-like plans. Claimore's
-nursery is different: it is a thread-private sliding space collected by
-offset-vector compaction (OVC), grown in metablock units. Its mature space is
-the independent hierarchy (superblock $\supset$ metablock $\supset$ block),
-detailed in \Cref{chap:heap}.
+A region may be global, thread-owned, request-owned, or otherwise actor-owned.
+Non-global ownership requires an explicit publication invariant.  Private,
+public, and mature are separate facts: ownership is who may collect; visibility
+is who may reach; mature is a placement designation.
 
-\subsection{Axis 2: Metadata location}
+\section{Axis 7: coordination and pause model}
 
-Where a piece of collector metadata physically lives. An ordinary accessor GF
-branches on the location component; boot asks the MOP for the admitted location
-EMFUNs and freezes its definition. Four locations:
+A plan may stop all mutators, stop one owner, mark concurrently, relocate
+concurrently, or combine bounded local pauses with concurrent shared work.
+The client supplies safepoint and epoch mechanisms.  The plan supplies the
+phase and barrier protocol that makes those mechanisms correct.
 
-\begin{center}
-\begin{tabular}{@{}lll@{}}
-\toprule
-Location & Examples & Surface \\
-\midrule
-side (stratum)  & mark, card, line, log, age, public & \Cref{chap:strata} \\
-in-header       & type tag, STW forwarding           & VM object model \\
-in-pointer      & C4/ZGC colour bits                 & \code{ref-colour} et al. \\
-off-heap table  & concurrent forwarding, refcounts   & keyed by address \\
-\bottomrule
-\end{tabular}
-\end{center}
-
-The test of this axis: a plan can move forwarding from in-header (stop-the-world)
-to an off-heap table (concurrent) \emph{without changing the marking code}. A
-useful corollary: an off-heap forwarding table makes headerless-cons forwarding a
-non-problem, since no forwarding word is stored inside the two-word cell.
-
-\subsection{Axis 3: Reclamation policy}
-
-How a space decides what is dead. Per space, not per plan.
-
-\begin{itemize}
-  \item \textbf{Trace} (marking): all textbook plans, Iso, C4.
-  \item \textbf{Reference counting}: Claimore counts incoming
-    cross-superblock pointer slots. New references cannot be undercounted;
-    decrements may be lazy, but the count is reconciled exactly before release.
-    A precise trace handles cycles.
-  \item \textbf{Metadata-assisted search}: Claimore's matrices are an optional
-  coarse accelerator. They produce a candidate live-block/metablock set; the
-  precise nursery OVC or mature trace remains the authority for object liveness.
-  \item \textbf{Hierarchical}: the superblock hierarchy composes trace,
-    reference counting, and search at three region granularities
-    (\Cref{chap:heap}). Each level names its own release predicate and the
-    precise trace remains the liveness authority.
-  \item \textbf{Generational discrimination} is a \emph{modifier} on tracing
-    (a log bit splits young from old), not a separate policy.
-\end{itemize}
-
-Every reclamation policy is explicit, so a space can be traced at one
-granularity and reference-counted at another. This is what admits
-\claimore{}'s mixed hierarchy, where different levels reclaim differently
-(\Cref{chap:heap}).
-
-\subsection{Axis 4: Moving model}
-
-Whether and how objects relocate. Per space, and possibly per cycle.
-
-\begin{itemize}
-  \item \textbf{Non-moving}: MarkSweep, the ZGC mark phase.
-  \item \textbf{Map}: remap compaction consolidates live blocks by
-    repointing page tables, freeing whole metablocks with no copy, then
-    corrects the references the triage located.
-  \item \textbf{Stop-the-world copy}: SemiSpace (Cheney), copying nurseries.
-  \item \textbf{Opportunistic copying}: moving objects when convenient and
-    leaving them in place otherwise, on a mark-region heap (Immix, Iso).
-  \item \textbf{Sliding/OVC}: Claimore first probes the nursery matrix. Enough
-  recognised-dead storage selects MGC and its optional granule offset vector; too
-  little selects precise OVC and object offsets. Capacity, granule, graph dimension,
-  probe boundary, and threshold are benchmark parameters. OVC also refreshes nursery
-  relation metadata invalidated by mutation or physical renumbering.
-  \item \textbf{Move}: C4/ZGC uses off-heap forwarding plus a self-healing load
-  barrier, and mutators run during relocation.
-  \item \textbf{Triaged map/move}: Claimore first attempts copy-free map and
-  uses move only as its rare hard tail, distinct from the Fine/Mature
-  persistence-state bit.
-\end{itemize}
-
-The moving model \emph{selects} which barriers (Axis~5) and which forwarding
-location (Axis~2) are required. They are coupled in any given configuration, but
-each remains an independent primitive, which is what lets new combinations exist.
-
-\subsection{Axis 5: Barrier set}
-
-A barrier-rule mixin declares a metadatum and trigger and supplies an ordinary
-qualified transfer method. A plan declares an ordered mixin list; its composite
-barrier class and method combination determine the effective method
-(\Cref{chap:barriers}).
-
-\paragraph{Write barriers.}
-\code{none} (SemiSpace, MarkSweep, Immix);
-\code{card} / points-to-younger (generational);
-\code{SATB} (LXR-style pre-write log) or incremental-update (C4/ZGC-style,
-mark through the load barrier) for concurrent marking;
-\code{field-log/RC} delta buffers (generic object RC);
-\code{publication} (Iso and Claimore, see Axis~6); and Claimore's fused
-Fine-demotion, relation, lazy-superblock-RC, and page-dirty rule. Under DLG-r,
-the nursery inbound set is the published-roots set of \Cref{chap:locality};
-strong DLG leaves no public-to-private inbound edge.
-
-\paragraph{Read/load barriers.}
-\code{none} (most plans; Iso \emph{deliberately} avoids read barriers);
-\code{LVB} self-healing load barrier (C4/ZGC): on load, test the pointer; if
-stale, consult the forwarding table, heal the slot, return the good reference.
-
-\subsection{Axis 6: Heap ownership (scope)}
-
-Who may collect a region and who may touch it.
-
-\begin{itemize}
-  \item \textbf{Global}: textbook plans, C4, \claimore{} mature.
-  \item \textbf{Thread-local / request-private}: Iso and the \claimore{}
-    nursery. A private region collects without a global pause, which requires a
-    \emph{publication invariant}: no \emph{unguarded} public-to-private
-    reference: strong DLG, or its read-guarded form
-    (\Cref{chap:locality}). The invariant is maintained by a publication
-    strategy (\Cref{chap:locality}), of which several exist and which
-    \claimore{} treats as an experimental parameter.
-\end{itemize}
-
-This axis is the core of the thread-local-pause goal shared by Iso and
-\claimore{}.
-
-\subsection{Axis 7: Concurrency / pause model}
-
-\code{stop-the-world}; \code{concurrent-mark}; \code{concurrent-relocate}
-(C4/ZGC, load barrier plus remap). The safepoint mechanism is a VM concern
-(\Cref{chap:vm-cap}); the plan declares which polls and barriers it needs.
-
-\section{Target collectors as points in the space}
-
-Reading a row across the axes defines a collector. Every cell is an independent
-primitive choice.
+\section{Collector coordinates}
 
 \begin{center}\footnotesize
-\setlength{\tabcolsep}{4pt}
-\begin{tabular}{@{}>{\raggedright\arraybackslash}p{2.0cm}
-                    >{\raggedright\arraybackslash}p{2.3cm}
-                    >{\raggedright\arraybackslash}p{1.7cm}
-                    >{\raggedright\arraybackslash}p{2.5cm}
-                    >{\raggedright\arraybackslash}p{2.0cm}
-                    >{\raggedright\arraybackslash}p{2.0cm}
-                    >{\raggedright\arraybackslash}p{1.8cm}@{}}
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}llllll@{}}
 \toprule
-Collector & 1 Struct & 3 Policy & 4 Moving & 5 W-barrier & 6 Scope & 7 Conc \\
+Plan & Structure & Liveness/release & Movement & Barriers & Scope/pause \\
 \midrule
-SemiSpace & contiguous & trace & STW copy & none & global & STW \\
-MarkSweep & free-list & trace & non-moving & none & global & STW \\
-Immix & mark-region & trace & opportunistic & none & global & STW \\
-GenImmix & mark-region & trace+gen & oppo.\ (nursery) & card & global & STW \\
-\textbf{Iso} & mark-region & trace & opportunistic & publication & private & STW-local \\
-\textbf{C4/ZGC} & mark-region & trace & conc.\ relocate & none & global & concurrent \\
-\textbf{\claimore{}} & sliding nursery + superblock & RC / search / trace & sliding + map + rare move & publication + metadata & thread nursery, shared mature & concurrent mature \\
+NoGC & bump & none & none & none & global \\
+SemiSpace & two bump & trace & STW copy & none & global STW \\
+MarkSweep & free list & trace & none & none & global STW \\
+Immix & mark region & trace/lines & opportunistic & optional & global STW \\
+GenImmix & nursery+Immix & trace/cards & copy+optional & card & global STW \\
+Iso & private mark region & trace & opportunistic & publication & owner-local \\
+C4/ZGC-like & mark region & trace & concurrent & LVB/update & concurrent \\
+Claimore & nursery+hierarchy & trace/RC/search & slide/map/move & composed & local+shared \\
 \bottomrule
 \end{tabular}
 \end{center}
 
-The table elides Axis~2 (metadata location) and the read-barrier component of
-Axis~5 for space; both follow from the moving model and are specified per
-collector in \Cref{chap:collectors}.
-
-The framework is satisfied when each column is a real, swappable primitive and
-the rows above are pure configuration. That is the operational definition of
-generality for this project, and the rest of the document builds the columns.
-
-\section{Consequences carried into the rest of the spec}
-
-\begin{enumerate}
-  \item Read/load barriers are first-class (\Cref{chap:barriers}), not a VM-only
-    afterthought; C4 is impossible otherwise.
-  \item Reference counting is a first-class reclamation policy (\Cref{chap:heap}).
-  \item In-pointer (coloured) metadata and off-heap forwarding tables are
-    required metadata locations (\Cref{chap:memory}).
-  \item Thread-local / request-private scope with pluggable publication
-    (\Cref{chap:locality}) exists from the start.
-  \item The textbook collectors are regression baselines; they must not be
-    allowed to shape the abstractions, or the harder targets will not fit.
-\end{enumerate}
+Metadata placement is omitted from the table because each plan may place
+different data differently.  Every row is a configuration over components;
+copying an algorithm into a plan subclass merely to change another coordinate
+is a design failure.

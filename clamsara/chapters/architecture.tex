@@ -1,0 +1,98 @@
+\chapter{Architecture and Ownership}
+\label{chap:architecture}
+
+Ownership follows semantics.  A facility
+belongs to Clamsara when changing collector or object-management policy should
+change it.  It belongs to the implementation client when changing the Lisp ABI
+or hardware should change it.  It belongs to Wonderworld when changing storage,
+residency, durability, or recovery policy should change it.
+
+\section{Ownership table}
+
+\begin{longtable}{@{}p{4.1cm}p{3.4cm}p{6.1cm}@{}}
+\toprule
+Concern & Owner & Reason \\
+\midrule\endhead
+Pointer tags, immediates, headers, object kinds & implementation & They are the
+language ABI and must be decoded before a collector can act. \\
+Object size and reference-slot discovery & implementation object model & They
+depend on representation, compiler layouts, and stack maps. \\
+Heap extent and division into managed spaces & Clamsara plan & They determine
+allocation, liveness, movement, and metadata. \\
+Nursery, mature, large-object, immortal, and collector-metadata geometry &
+Clamsara plan & They are selected object-management policy. \\
+Mark, age, remembered, relation, forwarding, and collector RC metadata &
+Clamsara & Their meaning is defined by collector components, even when stored
+in client-offered header or pointer bits. \\
+Virtual-address canonicality, kernel map, MMIO, DMA, page tables, stacks &
+implementation & They exist independently of managed objects. \\
+Logical page identity, residency, tiering, WAL, durable versions & Wonderworld
+& They describe transparent storage of one logical image. \\
+Frame allocation, mapping, fault delivery, device I/O & implementation clients
+& They are mechanisms on which Wonderworld policy runs. \\
+Object immobility & Clamsara & It constrains relocation. \\
+Physical page pinning/residency & Wonderworld plus its client & It constrains
+eviction and mapping, not object identity. \\
+Checkpoint consistency of the object manager & Clamsara & Clamsara must expose
+a collector-consistent object state. \\
+Checkpoint versioning, commit, replication, recovery & Wonderworld & They
+define durable image history. \\
+Class/GF closing for supervisor execution & Snowgrave & It is a reusable
+language transformation, not collection semantics. \\
+Code placement and calling convention & implementation compiler & They are
+target ABI decisions. \\
+\bottomrule
+\end{longtable}
+
+The word ``wired'' is therefore not a portable property.  It commonly conflates
+at least non-reclaimable, non-moving, physically resident, and included in a
+checkpoint.  Clamsara may request the first two; Wonderworld may request
+residency; checkpoint inclusion is a Wonderworld policy coordinated with
+Clamsara.  Mezzano translates those independent facts into its mechanisms.
+
+\section{System decomposition}
+
+The reference decomposition is a dependency discipline, not a demand for one
+ASDF system per line:
+
+\begin{verbatim}
+clamsara-protocol.object-model     clamsara-protocol.roots
+clamsara-protocol.coordination     clamsara-protocol.atomics
+clamsara-protocol.address-space
+                 \                 |                 /
+                  clamsara-core / component model
+                    /       |       |       \
+              metadata    spaces  barriers  tracing
+                    \       |       |       /
+                      collector configurations
+                        /                 \
+               clamsara-simulator   clamsara-wonderworld
+                                            \
+                                      mezzano integration
+\end{verbatim}
+
+Protocol systems \mustnot{} depend on collector configurations.  Portable
+algorithm systems \mustnot{} import Mezzano or SBCL internals.  The simulator is
+a client, not an alternate algorithm implementation.  Optional integrations
+are leaf systems: core Clamsara does not import Wonderworld, Snowgrave, or
+Mezzano.
+
+\section{Four layers}
+
+\begin{enumerate}
+  \item \textbf{Mechanism protocols} expose opaque references, locations,
+    roots, safepoints, virtual arenas, remapping, and atomics.
+  \item \textbf{Reusable mechanisms} implement metadata, allocators, tracing,
+    work packets, forwarding, barriers, publication, and phase coordination.
+  \item \textbf{Policies and plans} select components, declare resources and
+    constraints, and decide schedules.
+  \item \textbf{Integration} connects mutator operations, Wonderworld events,
+    and implementation bootstrap to one activated plan.
+\end{enumerate}
+
+An implementation primitive may be exposed at layer one, but its policy cannot
+leak upward as a fact.  For example, a client may offer spare header bits;
+Clamsara decides whether a selected mark or forwarding component uses them.
+Conversely, Clamsara may request page remapping; the client decides how its page
+tables implement it.
+

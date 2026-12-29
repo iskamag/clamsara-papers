@@ -1,350 +1,134 @@
 \chapter{Execution Model}
-\label{chap:execution}
+\label{chap:execution-model}
 
-This chapter fixes the vocabulary every later chapter borrows.
-It defines the two execution worlds, the events a collector must
-coordinate, the ordered phases they move through, and the one
-\emph{epoch} token that gates every deferred action.
+The object manager participates in mutator execution continuously.  Allocation,
+reference loads and stores, publication, root changes, faults, collection work,
+and checkpoints are events ordered by epochs and fences.
 
-\section{Two execution worlds}
-\label{sec:worlds}
-
-A collector runs in two worlds.
-
-\begin{description}
-  \item[Boot.] CLOS and the metaobject protocol are open.  Plans, spaces, axis
-    components, barriers, publication strategies, stratum specifications,
-    generic functions, and target descriptions are ordinary objects.  Boot may
-    allocate, compute EMFUNs, construct wired state, and mutate the component
-    graph before freeze.
-  \item[Collection.] Only entries in the committed frozen collection program may
-    run.  They use target-admitted memory and never call the Lisp heap allocator.
-    A singleton entry may call its EMFUN directly; otherwise dispatch goes
-    through the GF name after its definition has been replaced by a wired ordinary
-dispatcher whose tuple set, EMFUNs, placement, and miss behavior were closed at
-boot.
-\end{description}
-
-Every protocol is classified as boot-only or collection-reachable. Presence in
-a collection-protocol descriptor (\Cref{sec:compilation-input}) marks a
-protocol collection-reachable and supplies its execution profile; an absent
-protocol is boot-only and unavailable to collection.
-
-\begin{description}
-  \item[\code{boot}.] The operation runs only during composition, validation,
-    resource linking, or compilation.  It may use open CLOS and allocate.
-  \item[\code{collection}.] The operation is reachable from a collection entry.
-    Its generic protocols and ordinary helpers must be present in the frozen
-    registry and target callable audit.  It may not allocate from the Lisp heap,
-    discover or mutate methods, fill a dispatch cache, touch inadmissible target
-    memory, or enter an unaudited operation.
-\end{description}
-
-The descriptor classification is normative, not advisory. A collection
-operation that violates its entry's placement or callable profile is a
-specification defect.
-The MOP freezer (\Cref{chap:compilation}) turns a validated boot graph into the
-closed program that enforces the boundary.
-
-\section{The event set}
-\label{sec:events}
-
-A collector and the runtime coordinate eight events. Each event names
-who performs it and what it publishes to other components.
-
-\begin{center}
-\begin{tabular}{@{}llp{6.2cm}@{}}
-\toprule
-Event & Actor & Effect \\
-\midrule
-\code{store} & mutator & writes a reference slot \\
-\code{load} & mutator & reads a reference slot \\
-\code{publish} & owner or reader & makes a private object reachable
-  from a public source \\
-\code{seal} & owner & closes an epoch so no new record may enter it \\
-\code{drain} & owner & consumes every record admitted before the seal \\
-\code{relocate} & collector & moves an object and records its mapping \\
-\code{retire} & collector & withdraws a from-space or victim after
-  \code{reuse} is safe \\
-\code{reuse} & allocator & places a new object where an old one lived \\
-\bottomrule
-\end{tabular}
-\end{center}
-
-The ordering among these events is what the rest of the chapter
-establishes. A collector that observes them in a different order is
-freeing objects that a mutator can still reach.
-
-\section{Safepoints and the stop boundary}
-\label{sec:safepoint}
-
-A safepoint is a point at which a mutator has published its state and
-will not proceed until the collector releases it. The VM owns the
-mechanics. The plan owns the meaning.
-
-The primitive is \code{vm-safepoint}. A mutator polls at allocation
-sites and at backward branches. On a poll, the mutator acknowledges
-any outstanding stop request and suspends. The VM returns from the
-stop request only when every mutator has acknowledged, and it issues
-a fence before the coordinated action begins.
-
-The stop boundary is the fence at acknowledgement. Before the
-boundary, mutator stores may be reordered. After the boundary, the
-coordinator observes them. A concurrent phase that must not stop the
-world does not use the boundary at all. It captures mutation through
-a barrier (\Cref{chap:barriers}) and drains that barrier at a defined
-phase edge.
-
-This is the MMTk shape. The VM binding owns \code{vm-stop-mutators}.
-The plan owns when to call it. The barrier owns capture, and
-\code{flush} is the one mandatory drain point. MMTk cites these three
-seams through its \code{Collection} and \code{Barrier} traits
-\cite{mmtk}.
-
-\section{Epochs and grace}
-\label{sec:epochs}
-
-An epoch is a token that bounds a deferred action. It is not a clock
-and not a generation. It is a pair.
-
-\begin{quote}
-An epoch is open while mutation may enter it, and sealed once no new
-mutation may. A resource is released only after the epoch's grace
-condition closes.
-\end{quote}
-
-The publication seal, the move's retirement, and the reference-count
-reconciliation are three observations of this one pair. They differ in
-which event initiates them, not in structure.
+\section{Event set}
 
 \begin{center}\small
-\setlength{\tabcolsep}{4pt}
-\begin{tabular}{@{}l>{\raggedright\arraybackslash}p{4.0cm}>{\raggedright\arraybackslash}p{4.4cm}>{\raggedright\arraybackslash}p{3.6cm}@{}}
+\begin{tabular}{@{}p{2.3cm}p{2.5cm}p{9cm}@{}}
 \toprule
-Epoch & Opens with & Seals with & Grace closes with \\
+Event & Producer & Required effect \\
 \midrule
-publication & owner marks set writable & owner stores
-  \code{sealed} & drain plus install of every sealed publisher \\
-move & a map cannot restore the region & victim selected &
-  last thread's root update, then a full fence \\
-reference count & new external edge begins & pending source updates
-  sealed & exact in-degree reconciled \\
+allocate & mutator or collector & initialize object and allocation metadata before exposure \\
+load reference & mutator or collector & return a usable, healed reference if a read rule applies \\
+store reference & mutator or collector & execute all pre/post rules around one publication store \\
+root store & implementation & apply equivalent root barrier and visibility rules \\
+bulk copy & runtime or collector & account for every copied reference or use a proven bulk rule \\
+weak-field write & mutator or collector & defer to weak-phase judgment; never strengthen reachability \\
+code relocation & implementation & route through the root or bulk-copy seam with its descriptor \\
+publish & mutator & restore the selected private/public invariant \\
+safepoint & coordinator & expose a complete root and mutator-state snapshot \\
+trace work & collector & process a reference under the current trace semantics \\
+relocate & collector & publish forwarding, correct references, retire old storage safely \\
+checkpoint fence & integration & expose a collector-consistent image boundary \\
 \bottomrule
 \end{tabular}
 \end{center}
 
-Map has no epoch: it corrects every remapped reference before the old
-range is reused, so nothing needs to close. A
-resource has a grace condition. A moved page releases after correction
-closes and the reference count has reconciled. A page reuses after
-retirement, never before. The simulator's sanity checker
-(\Cref{chap:testing}) asserts every listed condition at its boundary.
+Every mutator operation that can create or destroy reachability must appear in
+this set.  Hidden implementation stores, hash-table rehashes, code relocation,
+weak-field writes, and root changes are not exempt.
 
-\section{The publication handshake}
-\label{sec:publication-handshake}
+\section{Mutator context}
 
-This is the load-bearing section. A private owner collects without a
-global stop. Other mutators may publish into its region at any moment.
-The owner must know which publications it has accounted for, and it
-must never free an object a publication has already made reachable.
+Each mutator has a context containing its selected allocation cursors,
+barrier-local buffers, owner identity, current epochs, and any private region.
+Fast allocation bumps a local cursor and initializes enough object state that a
+concurrent scanner can distinguish uninitialized storage.  Exhaustion enters a
+bounded slow path which may refill, collect the owner, request a global cycle,
+or signal heap exhaustion according to the plan.
 
-Draining the published-roots set twice does not close the race this
-section removes. A publication can read \code{open}, be preempted,
-and append after the owner has drained and released from-space.
+Mutator contexts are runtime state, not CLOS dispatch requirements.  A closed
+deployment may lower them to fixed records and direct calls.  Portable semantics
+are defined by the same component methods.
 
-\subsection{State}
-\label{sec:publication-state}
+\section{Collection phases}
 
-Each owner holds three fields in owner-owned storage. No foreign
-publisher allocates into them.
+Plans assemble only the phases they require from the following partial order:
 
-\begin{lstlisting}[caption={Owner publication state.}]
-owner-epoch        ; :open or :sealed, one word
-owner-active       ; count of publishers inside the section, one word
-owner-published    ; append-only set of (object . slot) edges
-\end{lstlisting}
+\begin{verbatim}
+prepare -> establish-roots -> trace -> weak/finalizer-judgment
+        -> reclaim-or-relocate -> correct -> release -> finish
+\end{verbatim}
 
-The set is owner-owned and append-only. Entries record edges, not
-objects. A guarded edge names the public slot whose referent may lie
-in the owner's region. The healing path needs the slot.
+Concurrent plans split phases into start, concurrent work, remark/reconcile,
+and release.  A phase name does not imply a global stop.  Every phase method
+declares its required stop scope, root epoch, allocation permission, and
+Wonderworld page lease.
 
-\subsection{Owner protocol}
-\label{sec:owner-protocol}
+Checkpoint is not a garbage-collection phase inserted into every plan.  It is
+an external coordination request whose Clamsara half establishes a consistent
+object-manager boundary (\Cref{chap:wonderworld}).
 
-The handshake assumes a memory model in which a release store orders
-prior writes in that thread, an acquire load orders later reads, and a
-full fence orders prior writes before later reads in that thread. This is
-the standard release/acquire discipline of C11, Java volatile, and the
-TSO model plus fences that x86 and Mezzano's compile targets provide. The
-same labels support all three.
+\section{Work and allocation discipline}
 
-The owner runs these steps, in order, at every private collection
-fence.
+Collection work is represented by bounded packet types: scan object, scan
+region, process remembered location, reconcile count, resolve weak object,
+correct reference, and plan-specific packets.  Queue overflow must spill into
+pre-reserved collector storage, trigger a safe escalation, or fail before any
+unsound reclamation.  Dropping work is forbidden.
 
-\begin{enumerate}
-  \item Release-store \code{sealed} to \code{owner-epoch}.
-  \item Full fence.
-  \item Wait until \code{owner-active} reads zero with an acquire load.
-  \item Drain \code{owner-published}. Every admitted edge is now a
-    root of the private trace, or pinned, or moved and healed.
-  \item Release from-space. Do not reuse it until retirement.
-\end{enumerate}
-
-The full fence in step 2 orders the \code{sealed} store before the
-\code{owner-active} poll, so a publisher whose increment preceded the
-fence is guaranteed to be observed by the poll. The publisher's full fence
-orders its increment before its \code{owner-epoch} load, so it cannot
-observe \code{open} and then have its increment appear only after the
-owner's fence. The acquire load in step 3 pairs with the release stores
-made by publishers that observed \code{open}. Once \code{owner-active} is
-zero, every publisher has finished, and its decrement is last. No
-publisher that observed \code{sealed} wrote to the set, and every such
-publisher has installed its forwarding or evacuation before the decrement.
-Nothing is missed, and nothing is drained half-finished.
-
-\subsection{Publisher protocol}
-\label{sec:publisher-protocol}
-
-A publisher is any mutator that would install the first public witness
-of a private object. The active-count decrement is its acknowledgement.
-It is the last step, after either recording or installing.
-
-\begin{enumerate}
-  \item Release-increment \code{owner-active}.
-  \item Full fence.
-  \item Acquire-load \code{owner-epoch}.
-  \item If \code{open}, record the edge with a release store.
-  \item If \code{sealed}, hot-publish (\Cref{sec:hot-publish}). Never
-    write to \code{owner-published}.
-  \item Release-decrement \code{owner-active}.
-\end{enumerate}
-
-The publisher performs one increment and one decrement per
-publication. Publications are rare. The pointer store itself needs no
-compare-and-swap. It remains one release store. Because the decrement
-is last, a zero \code{owner-active} observed by the owner means every
-publisher has fully recorded or installed its reference. The owner
-never drains a half-finished publication.
-
-\subsection{Hot publish}
-\label{sec:hot-publish}
-
-A sealed publisher never appends to the owner's set. It copies the
-single referenced object into owner-owned evacuation storage, records a
-forward from the old object to the copy, and installs the copy's address.
-It never walks the object's transitive closure: the copy's outgoing slots
-may still point into the owner's private region, and the owner resolves
-those edges in its own trace because the forward makes the copy reachable.
-
-The copy happens before the publisher's release-decrement of
-\code{owner-active}, which the owner observes as zero before it drains and
-collects. The publisher therefore never copies an object the owner has
-already moved or released. Evacuation space is owner-owned. A sealed
-publisher may reserve a range there without synchronizing on any shared
-mature allocator, so the foreign mutator never blocks. It pays the cost of
-the single-object copy once, at publication time, and the owner later
-folds the evacuated range into shared storage at its own fence.
-
-The two safe arms of publication are therefore one protocol. A racing
-publication either records into an open epoch or copies the single object
-into owner-owned evacuation storage. It never blocks, never writes to a
-closed set, and never traverses the owner's private graph.
-
-\section{The forwarding-table lifecycle}
-\label{sec:forwarding-lifecycle}
-
-Mature reclamation is expressed at three budgets, ordered by frequency.
-They share one input: the block metadata, occupancy bits, matrices, and
-escape bits. No operation reads payload until the triage has bounded
-where it must.
+Every entry declares one of:
 
 \begin{description}
-  \item[Map.] The common case. Live blocks are grouped into contiguous
-    virtual ranges by rewriting page-table entries, freeing whole
-    metablocks with no object copy. The triage then probes the grouped
-    blocks at word or line granularity to correct the references that
-    pointed at their old addresses. This is the Mapping Collector's
-    operation \cite{wegiel2008mc}, made native on a VM that owns its page
-    tables.
-  \item[Fault.] The rare lazy backstop. A stale read into a slid nursery
-    object faults, the handler heals the slot, and the mutator resumes.
-    It is used where the event is rare, not where it is common.
-  \item[Move.] The hard tail. It copies the survivors of an old raw
-    region into a new layout, then corrects references eagerly in mature
-    and Fine metablocks. A move across a superblock boundary also
-    reconciles the RC table. It runs only when map cannot restore a tidy
-    heap.
+  \item[No allocation.] All storage is preallocated; failure uses the fatal
+    path.  Required for selected Mezzano supervisor entries.
+  \item[Collector allocation.] Allocation may use a dedicated non-collected or
+    separately managed arena whose exhaustion is handled explicitly.
+  \item[Ordinary allocation.] Permitted only outside phases that depend on a
+    fixed heap or would recursively enter collection.
 \end{description}
 
-Off-heap forwarding is relocation metadata only, used by move. It lives
-in a victim-local table, not in a header word, so headerless cons cells
-forward the same way headered objects do.
+The declaration is checked transitively for a deployment profile.  Merely
+measuring zero allocation after warm-up is not a structural proof.
 
-Healing a move returns a corrected reference. It also heals the slot in
-place only when the slot is writable and the value is atomic. A reference
-held in a register or a stack slot cannot be healed in place. The read
-rules therefore split into two duties. The first returns a corrected
-value. The second heals a writable slot where present. Correctness of
-the corrected value never depends on the slot write.
+\section{Forwarding lifecycle}
 
-A moved page retires only after its correction closes. The last thread
-that could hold a stale reference rewrites its roots at its next local
-safepoint, and a full fence follows before the retirement decision. No
-stale reader or writer may still reach the victim. The retired page
-returns to the page resource only after retirement, never before. Map has
-no such wait: it corrects every remapped reference before reuse.
+Every moving component implements the same lifecycle:
 
-\section{Root and scan fences}
-\label{sec:fences}
+\begin{enumerate}
+  \item select victim storage and prevent its reuse;
+  \item allocate destination storage;
+  \item copy or establish remapped contents;
+  \item publish exactly one forwarding result per moved object or unit;
+  \item make roots and heap references resolve to the result;
+  \item advance the move epoch of every scope that can observe the old
+    location and await its grace;
+  \item transfer logical metadata according to each datum's rule;
+  \item retire forwarding state and release the old storage.
+\end{enumerate}
 
-A root fence is the point at which a collector reads roots. The VM
-supplies precise stack maps. A frame without a map is scanned
-conservatively, which is safe but blocks reclamation of anything the
-scan over-approximates. A precise concurrent phase requires a map for
-every frame that may be live at the fence.
+The move epoch is the retirement contract between a mover and the client.
+\code{await-epoch} returns when every thread admitted before the forwarding
+publication has quiesced, which is the condition under which no reader can
+still name the old contents.  A client with epoch or grace capability hosts
+concurrent movers; a client whose only coordination is a global stop hosts
+stop-the-world movers.  Construction rejects a concurrent mover whose client
+offers neither epoch grace nor a stop scope covering the old range.
 
-A scan fence is the point at which a collector moves its mark frontier
-between stop-the-world and concurrent work. Every transition crosses a
-safepoint, so the collector observes a consistent mutator state there.
-The phase state is owner-owned. The VM supplies only the stop
-boundary.
+Concurrent resolution is idempotent.  A load rule returns the healed reference
+even if it cannot update the original slot.  Headerless objects use side or
+off-object forwarding; the object model must not be altered to create a spare
+header solely for the collector.
 
-\section{The invariant catalogue}
-\label{sec:invariants}
+\section{Invariant catalogue}
 
-Each invariant names its bound and the sanity test that would catch
-its violation (\Cref{chap:testing}).
+At every externally visible point:
 
-\begin{description}
-  \item[Publication seal.] Before from-space release, the epoch is
-    sealed, \code{owner-active} is zero, every admitted edge is
-    drained, and every sealed publisher has installed its copy or
-    forward. Test: no edge reachable after the fence is absent from the
-    drained set or from a sealed publisher's copy.
-
-  \item[Relocate versus mutate.] A mutator reading a reference sees
-    the new copy or is healed. On a typed target the tag names the
-    state. On a T2 target page protection forces healing on fault.
-    Test: no mutator dereferences a stale copy without healing.
-
-  \item[DLG.] No public object or public root references a private
-    object. This holds in strong form for eager closure and trap
-    Variant A, and in read-guarded form otherwise. Test: the declared
-    form holds at every publication event.
-
-  \item[Forwarding grace.] A victim table is live until its grace
-    condition closes, and a retired from-space is not reused before
-    retirement. Test: no forwarding entry remains once retirement is
-    asserted.
-
-  \item[Snapshot fence.] At the checkpoint fence the heap reference
-    state is consistent. In-flight relocation is quiesced or exposed,
-    and all writes prior to the fence are visible. Test: replaying the
-    captured image reconstructs a live heap.
-\end{description}
-
-Later chapters are consequences of this model. Barriers
-(\Cref{chap:barriers}) are event handlers. Publication and DLG
-(\Cref{chap:locality}) are the seal protocol applied to visibility.
-Compilation (\Cref{chap:compilation}) is the mechanism that moves each
-protocol across the boot-to-collection boundary.
+\begin{enumerate}
+  \item each allocated object belongs to exactly one active space;
+  \item every exposed reference is valid under the current movement epoch;
+  \item no storage is reused while a root, slot, forwarding reader, checkpoint,
+    or replica obligation can still name its old contents;
+  \item every reachable object is either marked/forwarded or protected by a
+    declared conservative release rule;
+  \item private/public edges satisfy the selected DLG invariant;
+  \item logical metadata has one authoritative location;
+  \item mutation logging and collector barriers observe the same final store
+    value and order;
+  \item weak and finalizer decisions use liveness information complete for the
+    collection scope.
+\end{enumerate}

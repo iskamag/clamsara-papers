@@ -1,0 +1,94 @@
+\chapter{Validation and Coverage Matrix}
+\label{chap:validation}
+
+Construction validation prevents impossible plans; runtime checks detect broken
+algorithms; deployment checks prove the actual target path.  None substitutes
+for another.
+
+\section{Construction checks}
+
+Every plan checks:
+
+\begin{itemize}
+  \item component dependency closure and initialization order;
+  \item unique, compatible logical metadata and resource declarations;
+  \item complete managed-layout solution with checked arithmetic;
+  \item object-model support for every admitted object kind and movement;
+  \item root scopes sufficient for every collection scope;
+  \item exact safepoint/epoch and atomic capabilities;
+  \item acyclic barrier order and sufficient lossless capacity paths;
+  \item forwarding/read-rule agreement;
+  \item publication strategy for non-global ownership;
+  \item complete weak/finalizer lifecycle for claimed object kinds;
+  \item Wonderworld retention and recovery classification when coupled;
+  \item deployment-profile closure and allocation obligations when claimed.
+\end{itemize}
+
+\section{Protocol tests}
+
+Each client protocol has independent contract tests.  The object model is tested
+against compiler-generated layout fixtures, not only hand-built objects.  Root
+tests suspend at every compiler safepoint form.  Mapping tests validate aliases,
+permissions, remap atomicity, and TLB visibility.  Coordination tests race stop,
+publication, and interrupt delivery.  Atomic tests run litmus cases under the
+target memory model.
+
+\section{Collector coverage}
+
+\begin{longtable}{@{}p{3.2cm}p{3.4cm}p{7.6cm}@{}}
+\toprule
+Configuration & Mechanisms exercised & Mandatory differentiating checks \\
+\midrule\endhead
+NoGC & layout, bump, object init & bounds, first allocation, exact exhaustion \\
+SemiSpace & copy, roots, forwarding & sharing/cycles, root rewrite, from-space retirement \\
+MarkSweep & mark, starts, free list & spanning objects, coalescing, descriptor exhaustion \\
+Immix & blocks/lines, opportunistic move & line occupancy, holes, evacuation metadata \\
+Generational & age, remembered sets & every old-to-young store/root/bulk path, minor scope \\
+Sticky & mixed age metadata & in-place promotion, minor/major mark clearing \\
+RC with backup trace & lossless deltas, cycles & never-low count, exact reconcile, cycle collection \\
+Iso & owner roots, strong DLG & publication races, large closure, owner migration \\
+Concurrent relocation & LVB, forwarding epochs & register return, heal races, retirement grace \\
+Claimore & matrices, OVC, hierarchy, map/move & no missing relation, RC release, Fine demotion, recovery \\
+\bottomrule
+\end{longtable}
+
+\section{Cross-system coverage}
+
+\begin{longtable}{@{}p{3.2cm}p{4cm}p{7cm}@{}}
+\toprule
+Boundary & Producer/consumer & Evidence required \\
+\midrule\endhead
+Managed layout & Clamsara/client & reproducible solve, no overlap, target installation dump \\
+Object ABI & compiler/Clamsara & generated object corpus and exact slot maps \\
+Barrier sites & compiler/plan & insertion manifest covering heap, roots, bulk, runtime internals \\
+Checkpoint fence & Clamsara/Wonderworld & event trace proving records, roots, relocation, seal order \\
+Recovery & Wonderworld/Clamsara & crash matrix then allocation and full collection \\
+Closure & Snowgrave/Mezzano & authored/deployed differential calls and no open CLOS path \\
+Supervisor safety & Mezzano deployment & first-call allocation, interrupt and priority-context runs \\
+\bottomrule
+\end{longtable}
+
+\section{Claim-to-evidence discipline}
+
+A source-level path is not a target run.  A simulator collection is not a
+Mezzano boot.  A browser-driven image test is not a hardware fault test.  An
+allocation measurement is empirical unless backed by transitive call analysis.
+Reports state exact plan, build, workload, branches exercised, passes, skips,
+exit status, complete-log scan, and remaining boundary.
+
+\section{Acceptance sequence}
+
+The recommended order is:
+
+\begin{enumerate}
+  \item protocol contract tests;
+  \item sequential reference collector tests;
+  \item adversarial scheduler and randomized traces;
+  \item Wonderworld fault/crash matrix;
+  \item Snowgrave authored/deployed differential tests;
+  \item Mezzano cold build and bounded branch-complete boot tests;
+  \item real workloads, long-running stress, and performance measurements.
+\end{enumerate}
+
+Failure at an earlier layer is repaired there; target-specific workarounds must
+not hide a portable invariant violation.

@@ -1,0 +1,169 @@
+\chapter{Implementation Client Protocols}
+\label{chap:client-protocols}
+
+There is no monolithic \code{vm-binding}.  A client implements small protocols
+whose instances may be supplied by different subsystems.  The protocols carry
+semantics rather than a fixed representation.
+
+\section{Object-model protocol}
+\label{sec:object-model}
+
+Clamsara treats references, objects, and reference locations as opaque values.
+It does not require integer addresses, a universal header word, or a header on
+cons cells.
+
+\begin{lstlisting}[caption={Object-model seam.}]
+(defgeneric valid-reference-p (object-model reference))
+(defgeneric object-start-p (object-model reference))
+(defgeneric object-size (object-model reference)) ; bytes, checked
+(defgeneric object-kind (object-model reference))
+(defgeneric map-reference-locations
+    (object-model reference function))
+(defgeneric load-reference (object-model location))
+(defgeneric store-reference-raw (object-model location new-reference))
+(defgeneric initialize-object (object-model destination kind size descriptor))
+(defgeneric copy-object-representation
+    (object-model source destination))
+(defgeneric reference-equal (object-model left right))
+\end{lstlisting}
+
+\code{map-reference-locations} is authoritative.  It visits every strong
+reference location for the requested object kind; weak, ephemeron, code
+relocation, and foreign fields are described by explicit descriptors.  The
+object kinds are declared at construction: each admitted kind names its size
+rule, its reference-location descriptor, and the metadata fields it carries.
+A conservative client may visit extra word-like locations only if its declared
+plan permits false retention and the locations can be updated safely.
+
+A client that admits interior or tagged references defines their
+normalization.  \code{object-start-p} and space resolution receive the
+normalized start reference, and normalization is idempotent.
+
+\code{copy-object-representation} copies implementation payload and ABI fields.
+It \mustnot{} decide that mark, age, public, or forwarding metadata survives:
+the selected Clamsara movement component transfers logical collector data.
+
+The client may advertise physical metadata fields:
+
+\begin{lstlisting}[caption={Optional representation fields.}]
+(defgeneric offered-metadata-fields (object-model))
+(defgeneric field-read (object-model field object-or-reference))
+(defgeneric field-write (object-model field object-or-reference value))
+(defgeneric field-cas (object-model field object-or-reference old new))
+\end{lstlisting}
+
+Each field declares width, admissible values, atomicity, interaction with GC
+copying and checkpoint recovery, and which object kinds possess it.  Clamsara
+chooses whether a logical datum uses the field.  There are no client methods
+named \code{object-old-p}, \code{object-marked-p}, \code{object-rc}, or
+\code{object-forwarding-pointer}; those are collector-policy accessors.
+
+\section{Root protocol}
+\label{sec:roots}
+
+Roots are locations, not merely values, because a moving collector must update
+them.
+
+\begin{lstlisting}[caption={Root seam.}]
+(defgeneric with-root-snapshot (root-client scope function))
+(defgeneric map-root-locations (root-snapshot function))
+(defgeneric load-root (root-client root-location))
+(defgeneric store-root (root-client root-location reference))
+(defgeneric root-location-kind (root-client root-location))
+\end{lstlisting}
+
+\code{scope} names all mutators, one owner, one request, globals, handles, or an
+explicit union.  A snapshot carries an epoch.  The client guarantees that every
+root location visited remains valid until the snapshot is released and that no
+unreported root mutation escapes the selected coordination protocol.
+
+Stacks, registers, TLS, special bindings, global cells, foreign handles, code
+constants, and implementation queues must either be enumerated precisely or be
+named exclusions that prevent moving plans.  A root value copied into a hidden
+temporary without a stack-map entry is a client defect.
+
+\section{Coordination protocol}
+\label{sec:coordination}
+
+\begin{lstlisting}[caption={Coordination seam.}]
+(defgeneric request-safepoint (coordinator scope reason))
+(defgeneric await-safepoint (coordinator token))
+(defgeneric release-safepoint (coordinator token))
+(defgeneric current-mutator (coordinator))
+(defgeneric begin-epoch (coordinator domain))
+(defgeneric await-epoch (coordinator epoch))
+(defgeneric publish-fence (coordinator))
+\end{lstlisting}
+
+A stop token identifies exactly which mutators are stopped and which may still
+publish references.  Stop-the-owner is not represented as a cheaper global
+stop.  Epoch completion means all pre-epoch operations in the named domain have
+quiesced.  Plans state which stop or epoch protects each root and forwarding
+operation.
+
+The client may implement polls, interrupts, traps, scheduler cooperation, or a
+combination.  The protocol does not promise asynchronous suspension at arbitrary
+instructions unless the client advertises valid roots there.
+
+\code{publish-fence} orders every prior write of the calling thread before any
+later observation by threads in the scope.  An epoch domain is a named set of
+threads and the operations they run; \code{begin-epoch} opens one, and
+\code{await-epoch} returns when every operation admitted before it has
+quiesced.  Epoch grace is the primitive that concurrent movers and publication
+handshakes retire storage against.  The client documents its memory model and
+states, for each atomic operation it offers, whether it provides acquire,
+release, or sequential ordering.  A plan's liveness argument may assume only
+the progress guarantees the client states, and construction rejects a plan
+that needs more than the client documents.
+
+\section{Atomic and memory-order protocol}
+
+Clamsara requires explicit operations for atomic word load/store, compare and
+swap, fetch-add, bit set/clear, and fences with acquire, release, and sequential
+ordering where a component needs them.
+
+\begin{lstlisting}[caption={Atomic seam (reference names).}]
+(defgeneric atomic-load (atomics place order))
+(defgeneric atomic-store (atomics place value order))
+(defgeneric atomic-cas (atomics place old new order))
+(defgeneric atomic-fetch-add (atomics place delta order))
+(defgeneric atomic-bit-set (atomics place index order))
+(defgeneric atomic-bit-clear (atomics place index order))
+(defgeneric fence (atomics order))
+\end{lstlisting}
+
+Ordinary Common Lisp reads and writes
+are insufficient to specify races.  A component declaration identifies each
+shared datum's writer set and required ordering.  Construction rejects a client
+that only provides weaker operations.
+
+\section{Mapping protocol}
+
+Page remapping and fault-based healing are optional client capabilities, not
+conformance tiers:
+
+\begin{lstlisting}[caption={Optional mapping mechanisms.}]
+(defgeneric reserve-virtual-range (mapping-client range))
+(defgeneric map-logical-pages (mapping-client range source access))
+(defgeneric unmap-logical-pages (mapping-client range))
+(defgeneric remap-logical-pages (mapping-client source destination count))
+(defgeneric protect-logical-pages (mapping-client range access))
+(defgeneric flush-address-translations (mapping-client range))
+\end{lstlisting}
+
+The semantics of \code{source} are supplied by the volatile page provider or
+the Wonderworld integration: a logical-page handle or a client-interpreted
+descriptor, never a raw disk offset.  \code{flush-address-translations}
+returns after no processor in the stated scope can still observe a stale
+translation for the range, or reports its completion token when visibility is
+asynchronous.  Fault delivery and
+context suspension belong to the Wonderworld client unless a collector's
+movement strategy itself uses faults; the two users must compose through the
+implementation rather than install competing handlers.
+
+\section{Clock, diagnostics, and fatal failure}
+
+Statistics may use a monotonic clock and event counters, but correctness must
+not depend on wall-clock progress.  Every client provides an allocation-free
+fatal diagnostic path for corrupt heap state.  A supervisor deployment must be
+able to report the violated invariant without invoking the allocator or CLOS.

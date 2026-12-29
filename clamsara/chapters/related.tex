@@ -3,79 +3,57 @@
 
 \section{MMTk}
 
-MMTk \cite{mmtk} is the primary architectural influence.  The correspondences
-are direct: MMTk Plan to plan, Space/Policy to space plus axis policies,
-Allocator to allocator, \code{SideMetadataSpec} to stratum specification, SFT
-to SFT, \code{VMBinding} to VM binding, \code{PlanConstraints} to validated
-axis constraints, \code{MutatorContext} to mutator context,
-\code{PolicyTraceObject} to the tracing-policy protocol, and GCWork packets to
-the scheduler/work-packet layer.
+MMTk is the primary architectural model \cite{mmtk}.  Its Plan, Space, Policy,
+Allocator, SideMetadataSpec, SFT, MutatorContext, VMBinding, and work packets
+correspond to Clamsara plans, spaces/policies, allocators, metadata
+specifications, address-to-space realizations, mutator contexts, small client
+protocols, and work packets.  Clamsara differs by using CLOS composition and by
+splitting the binding into independent protocols.  It also makes managed layout
+and an external persistent-image coupling first-class.
 
-MMTk obtains much of its executable composition from Rust traits, generic types,
-and plan wiring; Rust/LLVM monomorphizes selected policy code.  \clamsara{}
-keeps its CLOS component dispatch.  Boot enumerates the closed component tuples,
-asks the MOP for their EMFUNs, and replaces GF definitions with ordinary frozen
-dispatchers.  The seven axes make the selectable coordinates explicit, while
-strata unify scalar and matrix metadata through one resource linker.  Multiple
-frozen plans may coexist in one image through the union of their admitted GF
-tuples.
+\section{Collector algorithms}
 
-The trade is real.  MMTk is mature and obtains strong static and memory-safety
-checks from Rust.  \clamsara{} gains reflective, image-time composition and
-ordinary class/method authoring, but retains a bounded dispatch and must prove
-exhaustive tuples, transitive wired placement, safe ordinary callees, mutation
-freeze, and pre/post-freeze semantic agreement.  A plan class that copies policy
-algorithms instead of configuring components would lose this advantage and
-reproduce MMTk's architecture less safely.
+Cheney, Wilson, Ungar, Immix, and the GC Handbook supply the conventional
+algorithmic foundation \cite{cheney,wilson,ungar,immix,gc-handbook}.  Iso
+supplies request-private collection and eager publication \cite{iso}.  Domani
+and Marlow supply thread-local heap and guarded-publication precedent
+\cite{domani,marlow}.  C4 and ZGC supply concurrent relocation and healing load
+barriers \cite{c4,zgc}; LXR supplies a modern counting-plus-tracing and SATB
+design point \cite{lxr}.  The Mapping Collector supplies page-remapping
+compaction precedent \cite{mapping-collector}.
 
-\section{Iso and thread-local collection}
-Iso \cite{iso2025} contributes request-private collection with opportunistic
-copying and a publication write barrier; it is a first-class target and the model
-for \Cref{chap:locality}. The lazy read-barrier publication lineage
-\cite{domani2002,marlow2011,filatov2020} supplies the alternative strategies the
-framework makes swappable.
+Clamsara's claim is not invention of these algorithms.  It is that their
+mechanisms can be expressed as reusable coordinates with explicit client,
+layout, and cross-system contracts.
 
-\section{C4, ZGC, and LXR}
-C4 \cite{c4-2011} and ZGC \cite{zgc} contribute the load-value barrier,
-coloured pointers, and concurrent relocation. Their marking is incremental
-update through the load barrier, not a snapshot write log. LXR \cite{lxr2022}
-contributes snapshot-at-the-beginning reasoning for a reclaiming trace and a
-reference-counting policy with a backup trace. \claimore{} borrows both the
-incremental-update load barrier and the count-plus-trace division.
+\section{CLOS and SICL}
 
-\section{Remapping compaction}
-The Mapping Collector \cite{wegiel2008mc} reclaims and consolidates free
-space by virtual page remapping, avoiding object copies, and reports that
-dead clusters make page-granular reclamation practical. \clamsara{} keeps the
-no-copy property: it remaps live blocks into contiguous ranges and corrects
-the references into them, so no object is copied during map. The VM owns page
-tables natively and free is expressed by setting bitmap bits. Hard moves
-follow the C4 path and run only when remapping cannot restore a tidy heap.
+AMOP provides the metaobject vocabulary for representing plans as ordinary
+classes and methods \cite{amop}.  Clamsara does not require runtime MOP mutation
+after activation.  Snowgrave's closing transformation is external.
 
-\section{Persistence}
-TreeSLS \cite{treesls2023} motivates coupling persistence to the components that
-already track state (the allocator and the collector's dirty metadata) rather
-than bolting a snapshot system on top. Percival applies that coupling to a
-direct memory-image, dirty-page/COW, log-structured checkpoint; it does not add
-an object serialization layer.
+SICL motivates separately reusable Common Lisp systems, production definitions
+reused during bootstrap, and clean dependency direction \cite{sicl}; Clamsara
+adopts those properties directly.  It does not assert an interface to a
+hypothetical future SICL compiler or assume SICL will need Snowgrave.
 
-\section{Foundations}
+\section{Images and persistence}
 
-Squeak \cite{squeak} supplies the simulate-then-deploy model.  SICL
-\cite{sicl} supplies the metacircular, image-based perspective.  Clamsara needs
-only the target Common Lisp compiler's ordinary method functions plus MOP hooks
-for applicable methods, EMFUN construction, dependents, and GF definition
-replacement; Cleavir/HIR is not part of the v10 contract.
+Squeak demonstrates an image-based system developed through simulation and
+self-hosting \cite{squeak}.  Mezzano makes the image and privileged Common Lisp
+runtime the immediate target \cite{mezzano}.  TreeSLS motivates managing
+whole-system persistent state through transparent write-ahead and checkpoint
+mechanisms rather than serializing application objects \cite{treesls}.
 
-Verna \cite{verna2018,verna2023} supplies reifiable and alternative method
-combination machinery.  It is relevant inside a MOP's EMFUN construction, not
-to method-body capture.  Shinmera \cite{shinmera-shaders} demonstrates CLOS
-composition of explicit target representations, but Clamsara's frozen artifact
-is the target MOP's already compiled EMFUN rather than a separately authored
-method representation.
+Wonderworld is the intended home of the persistence architecture.  Clamsara's
+novel boundary is to expose object lifetime, relocation, and checkpoint
+consistency without owning residency, WAL representation, or durable commit.
 
-The GC Handbook \cite{Jones:2011:GCH:2025255} and the classic algorithms
-\cite{Blackburn:2008:IMMIX,Cheney:1970:NML,Ungar:1984:GENGC,
-Dijkstra:1976:ODP,Wilson:1992:UGC} supply the collector foundations.  AMOP
-\cite{Kiczales:1991:AMP:574212} supplies the metaobject protocols through which
-component classes, methods, dependents, and freeze/invalidation are exposed.
+\section{Database analogy}
+
+The future shared image borrows DBMS responsibilities (buffer/residency
+management, WAL, checkpoint, replication, recovery, and indexing) without
+introducing a relational model.  Objects and collection data structures remain
+the application model.  Existing persistent object stores and single-level
+stores are relevant comparisons for future work; their distributed consistency
+and evolution problems remain open.

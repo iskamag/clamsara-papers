@@ -1,260 +1,98 @@
-\chapter{Barriers}
+\chapter{Barrier Composition}
 \label{chap:barriers}
 
-A barrier observes a mutator memory operation. Sometimes it redirects the
-operation. This is Axis~5 of \Cref{chap:axes}. A plan declares an ordered list
-of ordinary barrier-rule mixin classes.  Its metaclass forms one concrete
-barrier component class with those mixins in declaration order; this is derived
-configuration, not a generated algorithm body.  Transfer algorithms are
-ordinary qualified methods on \code{barrier-note-write},
-\code{barrier-note-read}, or \code{barrier-note-alloc}.
+A barrier is a derived transaction over one mutator event.  Its component rules
+are ordinary CLOS methods during composition, but their effective order is
+validated and fixed when the plan activates.  The same semantic barrier serves
+the simulator, hosted execution, and a closed target deployment.
 
-The \code{barrier-rules} method combination includes every applicable
-\code{:rule} method and orders it by the validated rule-class precedence,
-which is the plan's declared mixin order. At boot the target MOP computes the resulting barrier EMFUN.  The linker wires it,
-replaces the generic definition with an ordinary closed function, and installs
-that function at the mutator insertion site (\Cref{chap:compilation}).
+\section{Events and rule contract}
 
-\begin{lstlisting}[caption={Barrier configuration and protocol.}]
-(defclass barrier-rule-mixin (axis-component) ())
-;; The rule metaclass records each mixin's logical metadatum and trigger.
-(defclass card-rule-mixin (barrier-rule-mixin)
-  ((card-stratum :initarg :card-stratum :reader barrier-card-stratum)))
-(defclass satb-rule-mixin (barrier-rule-mixin) ())
-(defclass publication-rule-mixin (barrier-rule-mixin)
-  ((strategy :initarg :publication
-             :reader barrier-publication-strategy)))
-(defclass lvb-rule-mixin (barrier-rule-mixin)
-  ((forwarding :initarg :forwarding :reader barrier-forwarding)))
-
-(defgeneric barrier-note-write (barrier vm src slot old new)
-  (:method-combination barrier-rules))
-(defgeneric barrier-note-read (barrier vm slot reference)
-  (:method-combination barrier-rules))
-(defgeneric barrier-note-alloc (barrier vm object)
-  (:method-combination barrier-rules))
-
-;; Derived configuration only; rule bodies remain the methods below.
-(defclass plan-write-barrier
-    (publication-rule-mixin card-rule-mixin) ())
+\begin{lstlisting}[caption={Barrier event protocol.}]
+(defgeneric barrier-write (barrier context location old new))
+(defgeneric barrier-read (barrier context location reference))
+(defgeneric barrier-allocate (barrier context object))
+(defgeneric barrier-root-write (barrier context root old new))
+(defgeneric barrier-bulk-copy
+    (barrier context source destination descriptor))
 \end{lstlisting}
 
-\section{Write barriers}
+\code{barrier-read} returns the usable reference.  \code{barrier-write} returns
+the final replacement to store; publication may change it.  Neither writes the
+slot independently.  The derived store path performs exactly one exposure store
+after all mandatory preconditions are secured.
 
-A write barrier runs on a reference store. The fused sequence reads the
-pre-store value, reserves lossless capacity for every rule that may emit
-a record, resolves or publishes the replacement, fills the reserved
-records, and performs one release store. Reserve failure spills, forces a
-handshake, or fails the allocation. It never drops an edge. Publication
-installs its replacement once, and the marking and RC rules see the
-correct old and replacement values.
+Each rule declares trigger, required old/new values, reservation needs, ordering
+before or after exposure, replacement behavior, atomicity, and whether
+collector-internal writes are included.  Construction topologically sorts
+ordering constraints and rejects a cycle or two competing replacement owners.
 
-Collector-internal stores may bypass this path only when the relocation
-phase has already established publication, RC, relation, occupancy,
-Fine/Mature, and dirty-page state for the copy before it is exposed.
+\section{Lossless store transaction}
 
-\subsection{None}
-
-SemiSpace, MarkSweep, Immix, and NoGC install no rule.
-
-\subsection{Card}
-
-Generational plans mark the source card when an old object is made to
-point at a young one. The \claimore{} nursery inbound set is the
-published-roots set of \Cref{chap:locality}, not a card stratum.
-
-\begin{lstlisting}[caption={Card rule method.}]
-(defmethod barrier-note-write :rule
-    ((barrier card-rule-mixin) vm src slot old new)
-  (declare (ignore slot old))
-  (when (and (vm-object-old-p vm src)
-             (vm-object-young-p vm new))
-    (s-set-bit (barrier-card-stratum barrier) src))
-  new)
-\end{lstlisting}
-
-Card scanning iterates set cells, finds object starts, and reports slots
-into the collected generation. Persistence derives its dirty page set by
-\code{s-project} from the card stratum to the page stratum
-(\Cref{chap:persistence}).
-
-\subsection{Snapshot-at-the-beginning}
-
-Snapshot-at-the-beginning (SATB) is a pre-write log. On a store it
-records the overwritten value. The marker then sees the graph as it was
-when marking began. This is the Yuasa lineage that LXR uses for its
-reclaiming trace \cite{lxr2022}, and it is a plan-visible choice here.
-
-\begin{lstlisting}[caption={SATB rule method.}]
-(defgeneric satb-enqueue (barrier reference))
-(defmethod barrier-note-write :rule
-    ((barrier satb-rule-mixin) vm src slot old new)
-  (declare (ignore src slot))
-  (when (and old (not (zerop old))
-             (vm-valid-reference-p vm old))
-    (satb-enqueue barrier old))
-  new)
-\end{lstlisting}
-
-SATB is not what C4 or ZGC do. C4 and ZGC mark through their load
-barrier and use incremental update, not a write log. See
-\Cref{sec:load-barriers}.
-
-\subsection{Superblock reference counting}
-
-\claimore{} does not run a per-field object reference-count rule. Its
-counting unit is a cross-superblock pointer slot. A new cross-superblock
-target is accounted before the pointer is exposed, or the target's
-release is inhibited. Decrements may be deferred, so the table is
-conservatively high. Before a zero-count release, \claimore{} seals
-pending source changes and reconciles the exact cross-superblock
-in-degree.
-
-The count is a release predicate. It says a superblock may be folded
-once reconciled. It does not prove any object dead. The precise mature
-trace is the liveness authority, and it also handles cycles.
-
-\subsection{Publication}
-
-Iso and \claimore{} maintain the invariant that no public object
-references a private one. The rule fires when a private object is about
-to become reachable from a public source. The responding strategy is
-pluggable and is specified in \Cref{chap:locality}. Here we note only
-the trigger.
-
-\begin{lstlisting}[caption={Publication rule method.}]
-(defmethod barrier-note-write :rule
-    ((barrier publication-rule-mixin) vm src slot old new)
-  (declare (ignore slot old))
-  ;; The method combination threads this replacement to later rules.
-  (if (and (vm-public-source-p vm src)
-           (not (vm-object-is-public-p vm new)))
-      (publish (barrier-publication-strategy barrier) vm new)
-      new))
-\end{lstlisting}
-
-The rule does not write the slot. The fused sequence accounts for the
-final replacement and stores it once.
-
-Under a read-guarded strategy the rule also records the published object
-and its guarded outgoing slots in the owner's published-roots set. That
-set is the owner's remembered set of guarded inbound edges
-(\Cref{chap:locality}).
-
-\subsection{\claimore{} metadata maintenance}
-
-A private nursery store uses owner-local metadata. It adds the relation
-bit before the pointer store, marks the source graph node dirty when an
-old relation may have vanished, and marks the physical page dirty for
-Percival. No shared RC, Fine bit, or mature invalidation epoch is
-involved.
-
-A store that exposes a write into shared \claimore{} storage runs four
-steps in the fused rule.
+The reference store sequence is:
 
 \begin{enumerate}
-  \item Clear the source metablock's Fine bit if set, and mark the page
-    dirty.
-  \item Account for a new cross-superblock target or inhibit its
-    release.
-  \item Set each newly required mature block and metablock relation and
-    outbound summary, or mark the relation conservatively unknown.
-  \item Publish the final pointer with one release store.
+  \item read the old value if any rule requires it;
+  \item reserve capacity for every lossless log or delta the event may emit;
+  \item resolve the new reference through movement and publication rules;
+  \item publish conservative metadata that must precede exposure;
+  \item fill reserved records using the final old/new pair;
+  \item issue one release store to the location;
+  \item execute post-store notifications whose semantics permit delay.
 \end{enumerate}
 
-A write cannot clear an overwritten matrix bit. Its stale bit is safe. A
-missing new bit is not. Nursery OVC supplies the periodic deletion
-repair. The mature deletion protocol is a Claimore design parameter
-(\Cref{sec:relation-epochs}). A concurrent precise mature trace selects
-snapshot or incremental-update semantics before it reclaims.
+Reservation failure spills, requests a safe handshake, or fails the mutator
+operation before exposure.  It never drops SATB entries, count increments,
+publication roots, relation edges, or Wonderworld WAL obligations.
 
-\section{Read and load barriers}
-\label{sec:load-barriers}
-
-Most plans install no read barrier. Iso avoids one on purpose
-\cite{iso2025}.
-
-C4 and ZGC depend on the load-value barrier (LVB)
-\cite{c4-2011,zgc}. The LVB is self-healing. On load it checks the
-reference. If the reference is stale it heals the value.
-
-\begin{lstlisting}[caption={LVB rule method.}]
-(defgeneric heal (barrier vm reference))
-(defmethod barrier-note-read :rule
-    ((barrier lvb-rule-mixin) vm slot-addr reference)
-  (if (ref-good-colour-p vm reference)
-      reference
-      (let ((healed (heal barrier vm reference))) ; forwarding table
-        (setf (ref-u64 vm slot-addr) healed)       ; optional slot heal
-        healed)))                                  ; corrected value
-\end{lstlisting}
-
-\code{heal} follows the forwarding table and is idempotent. Concurrent
-heal of the same slot is therefore safe.
-
-The corrected value does not depend on the slot write. A reference held
-in a register or stack slot cannot be healed in place. The rule returns
-a corrected value and, where the slot is writable and atomic, heals the
-slot too. Correctness of the returned value never waits on the slot
-write.
-
-\subsection{Where each read mechanism lives}
-\label{sec:two-read-mechanisms}
-
-A trap and a checked load are different mechanisms, and they live in
-different places.
+\section{Reference rules}
 
 \begin{description}
-  \item[Typed slot access.] Public loads on a DLG plan run through the
-    type system. Reading a reference slot dispatches on the object's
-    tag. A stale or poisoned reference carries a distinct tag, so a
-    checked access signals, the handler follows the forwarding entry,
-    and the slot heals. On the simulator the same test is written out as
-    a tag check, because the host heap has no type dispatch.
-  \item[Fault backstop.] The nursery uses a trap for the rare foreign
-    read of a slid object. A stale read faults, the handler heals the
-    slot, and the mutator resumes. The event is rare, so the trap is
-    cheap in aggregate.
+  \item[Card/remembered.] Before an old-to-young edge can be missed, mark the
+    source card or log the source location.  The plan supplies generation as a
+    metadata query; the object model stays outside it.
+  \item[SATB.] Record the overwritten strong reference during a concurrent
+    snapshot-at-the-beginning trace.  The queue is lossless.
+  \item[Incremental update.] Mark or enqueue a newly exposed reference when the
+    destination is behind the concurrent mark frontier.  Some load-barrier
+    collectors integrate this with reference healing.
+  \item[Publication.] When a public source would point into a private region,
+    invoke the selected publication strategy and thread its replacement value
+    to later rules.
+  \item[Count/relation.] Account for new cross-region targets before exposure.
+    Decrements or deletions may be deferred only conservatively.
+  \item[Fine/dirty.] Demote a persistence-clean or Fine region before a mutable
+    store becomes visible; notify the external storage integration as required.
+  \item[Healing read.] If a loaded reference is stale, resolve forwarding,
+    optionally CAS the location, and always return the resolved value.
 \end{description}
 
-Mature relocation does proper correction instead of a lazy trap.
-A move rewrites references eagerly, so no mature read needs a fault.
-The trap is the private nursery's backstop, not a per-site public-load
-choice. Map corrects every remapped reference before the old range is
-reused, so it needs no read rule or trap.
+SATB and incremental update are different marking invariants and must not be
+treated as interchangeable optimization flags.  A plan states which proof it
+uses.
 
-C4 and ZGC mark through the LVB. Their marking is incremental update.
-A mutator load can install a white reference behind the mark frontier,
-so the LVB colours or marks the loaded object before the mutator uses
-it. There is no marking write log. Generational C4 and ZGC add a store
-barrier only to track cross-generation references, not to snapshot the
-graph. This correction matters: SATB is LXR's mechanism, not theirs.
+\section{Allocation and root barriers}
 
-\section{Barrier compilation and per-mutator state}
-\label{sec:barrier-compilation}
+An allocation barrier initializes mark/color state for concurrent cycles,
+records object creation for Wonderworld when required, and establishes
+visibility before the object escapes.  A root store executes movement,
+publication, marking, and WAL rules equivalent to a heap store.  Implementations
+must route global symbol values, handles, stack-spill publication, and other root
+updates through this seam or prove they occur only at a protecting safepoint.
 
-Each \code{mutator-context} holds the plan's barrier state. At boot the MOP
-computes the combined \code{barrier-note-write},
-\code{barrier-note-read}, and \code{barrier-note-alloc} EMFUNs. Rules of the same trigger compose in
-declaration order. The linker wires their complete state, replaces the generic
-names with ordinary functions, and installs those functions at the target's
-mutator load/store/allocation sites. Program dependency invalidation covers these insertion sites. The relocation LVB, or its fault-driven replacement, runs before a
-publication read rule, so a stale reference is healed before the rule tests it.
+\section{Bulk operations}
 
-SATB and RC buffers are pre-allocated in immortal storage and spill
-there on overflow. They are never silently dropped
-(\Cref{chap:collectors}).
+A bulk copier may use a specialized rule only when it describes the exact
+reference layout and preserves the scalar barrier invariant.  Otherwise it must
+invoke the scalar transaction for every reference location.  ``Collector
+internal'' is not a blanket exemption: relocation and initialization may use a
+special path only after establishing all mark, publication, relation, count,
+and Wonderworld obligations before exposing the destination.
 
-\section{Metaclass validation}
+\section{Deployment}
 
-\code{barrier-metaclass} checks that the rule list is consistent with the
-plan.
-
-\begin{itemize}
-  \item An LVB read rule requires a forwarding-table location and a
-    moving model that uses it.
-  \item A publication rule requires a non-global scope and a chosen
-    publication strategy.
-  \item An RC rule requires a space whose policy admits reference
-    counting.
-\end{itemize}
+The implementation compiler installs the derived barrier at every relevant
+load, store, allocation, root, and bulk-copy insertion point.  Clamsara names
+the semantics and required entries; it does not patch compiler IR or loader
+objects.  A deployment conformance test compares the compiler's insertion-site
+manifest against the selected rules and rejects a missing site.

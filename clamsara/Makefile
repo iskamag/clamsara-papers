@@ -1,20 +1,17 @@
-all: clamsara-v10.pdf
+PDFLATEX ?= pdflatex
+BIBTEX ?= bibtex
+TARGET = clamsara-v11
 
-clamsara-v10.pdf: clamsara-v10.tex chapters/*.tex clamsara.bib
-	pdflatex -interaction=nonstopmode clamsara-v10.tex
-	bibtex clamsara-v10
-	pdflatex -interaction=nonstopmode clamsara-v10.tex
-	pdflatex -interaction=nonstopmode clamsara-v10.tex
+.PHONY: all clean
 
-# Opt-in working document. The experiments chapter is non-normative and remains
-# excluded from the default specification above.
-experiments: clamsara-experiments.pdf
+all: $(TARGET).pdf
 
-clamsara-experiments.pdf: clamsara-v10.tex chapters/*.tex clamsara.bib
-	pdflatex -interaction=nonstopmode -jobname=clamsara-experiments '\def\includeexperiments{1}\input{clamsara-v10.tex}'
-	bibtex clamsara-experiments
-	pdflatex -interaction=nonstopmode -jobname=clamsara-experiments '\def\includeexperiments{1}\input{clamsara-v10.tex}'
-	pdflatex -interaction=nonstopmode -jobname=clamsara-experiments '\def\includeexperiments{1}\input{clamsara-v10.tex}'
+$(TARGET).pdf: $(TARGET).tex clamsara.bib chapters/*.tex
+	$(PDFLATEX) -interaction=nonstopmode -halt-on-error $(TARGET).tex
+	$(BIBTEX) $(TARGET)
+	$(PDFLATEX) -interaction=nonstopmode -halt-on-error $(TARGET).tex
+	$(PDFLATEX) -interaction=nonstopmode -halt-on-error $(TARGET).tex
 
 clean:
-	rm -f *.aux *.bbl *.blg *.log *.out *.toc *.pdf
+	rm -f $(TARGET).aux $(TARGET).bbl $(TARGET).blg $(TARGET).log \
+	      $(TARGET).out $(TARGET).toc $(TARGET).pdf
