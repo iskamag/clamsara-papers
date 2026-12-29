@@ -1,0 +1,245 @@
+(in-package #:clamsara.relocation-probe)
+
+;;; A private coordinate view is captured before roots or payload are changed.
+;;; It owns OLD keys and is not derived again from current membership mid-move.
+
+(defun require-view (view)
+  (when (eq (view-phase view) :expired) (error "Old-coordinate view has expired")))
+(defun view-count (view) (require-view view) (slot-value view 'count))
+(defun view-start (view index) (require-view view) (aref (slot-value view 'starts) index))
+(defun view-object (view index) (require-view view) (aref (slot-value view 'objects) index))
+(defun view-size (view index) (require-view view) (aref (slot-value view 'sizes) index))
+(defun view-live-p (view index)
+  (require-view view) (= 1 (aref (slot-value view 'marks) index)))
+(defun view-target (view index) (require-view view) (aref (slot-value view 'targets) index))
+(defun mark-view-index (view index)
+  (unless (view-live-p view index)
+    (setf (aref (slot-value view 'marks) index) 1)
+    t))
+(defun assign-view-target (view index start)
+  (setf (aref (slot-value view 'targets) index) start))
+(defun enter-view-phase (view phase) (setf (slot-value view 'phase) phase))
+(defun note-destructive-effect (plan) (setf (slot-value plan 'phase) :destructive))
+(defun record-root-correction (plan) (incf (slot-value plan 'root-writes)))
+(defun record-transport (plan) (incf (slot-value plan 'moved)))
+(defun root-repair-capacity (repairer) (length (slot-value repairer 'root-seen)))
+
+(defun canonical-repair-site (owner location)
+  (multiple-value-bind (storage key) (repair-site-identity owner location)
+    (unless (and storage (integerp key) (<= 0 key))
+      (error "Owner violated the canonical repair-site identity contract"))
+    (values storage key)))
+
+(defun root-site-repaired-p (repairer storage key)
+  (loop for index below (root-repair-capacity repairer)
+        thereis (and (= 1 (aref (slot-value repairer 'root-seen) index))
+                     (eq storage (aref (slot-value repairer 'root-storage-identities) index))
+                     (eql key (aref (slot-value repairer 'root-site-keys) index)))))
+
+(defun reset-view (view space)
+  (dolist (slot '(starts objects targets)) (fill (slot-value view slot) nil))
+  (fill (slot-value view 'sizes) 0)
+  (fill (slot-value view 'marks) 0)
+  (setf (slot-value view 'count) 0
+        (slot-value view 'base) (space-base space)
+        (slot-value view 'limit) (space-limit space)
+        (slot-value view 'phase) :capturing))
+
+(defmethod visit-allocation ((view old-coordinate-view) space start extent object state)
+  (declare (ignore space state))
+  (let ((index (view-count view)))
+    (when (= index (length (slot-value view 'starts))) (refuse :view-capacity))
+    ;; Insertion keeps the private old view in ADDRESS order, regardless of the
+    ;; authority provider's enumeration order; this is not an ordinal ABI.
+    (loop while (and (plusp index) (> (view-start view (1- index)) start))
+          do (dolist (slot '(starts objects sizes))
+               (setf (aref (slot-value view slot) index)
+                     (aref (slot-value view slot) (1- index))))
+             (decf index))
+    (setf (aref (slot-value view 'starts) index) start
+          (aref (slot-value view 'objects) index) object
+          (aref (slot-value view 'sizes) index) extent)
+    (incf (slot-value view 'count))))
+
+(defun old-index (view model value)
+  (require-view view)
+  (multiple-value-bind (start reference-p) (reference-start model value)
+    (when (and reference-p (<= (slot-value view 'base) start)
+               (< start (slot-value view 'limit)))
+      (or (position start (slot-value view 'starts) :end (view-count view))
+          (error "Reference has no old allocation")))))
+
+(defun retain-reference (policy view model value)
+  (let ((index (old-index view model value)))
+    (when (and index (not (view-live-p view index)))
+      (let ((tail (slot-value policy 'tail)))
+        (when (= tail (length (slot-value policy 'work)))
+          (error "Admitted retention work exhausted"))
+        (mark-view-index view index)
+        (setf (aref (slot-value policy 'work) tail) index)
+        (incf (slot-value policy 'tail))))))
+
+(defmethod visit-root-site ((policy precise-retention) owner location key state)
+  (declare (ignore key))
+  (destructuring-bind (view model) state
+    (retain-reference policy view model (read-reference owner location))))
+(defmethod visit-location ((policy precise-retention) owner location state)
+  (destructuring-bind (view model) state
+    (retain-reference policy view model (read-reference owner location))))
+
+(defmethod establish-retention ((policy precise-retention) view model roots)
+  (unless (<= (view-count view) (length (slot-value policy 'work)))
+    (refuse :retention-capacity))
+  (setf (slot-value policy 'head) 0 (slot-value policy 'tail) 0)
+  (fill (slot-value policy 'work) nil)
+  ;; Hosted visitor state. A native profile would bind a preadmitted record.
+  (let ((state (list view model)))
+    (map-root-sites roots policy state)
+    (loop while (< (slot-value policy 'head) (slot-value policy 'tail))
+          for index = (aref (slot-value policy 'work) (slot-value policy 'head))
+          do (incf (slot-value policy 'head))
+             (map-object-locations model (view-object view index) policy state))))
+(defmethod establish-retention ((policy all-allocated-retention) view model roots)
+  (declare (ignore model roots))
+  (dotimes (index (view-count view)) (mark-view-index view index)))
+
+(defmethod assign-destinations ((policy address-order-placement) view model space)
+  (let ((cursor (space-base space)))
+    (dotimes (index (view-count view))
+      (when (view-live-p view index)
+        (let* ((object (view-object view index)) (size (view-size view index))
+               (alignment (object-alignment model object))
+               (target (* alignment (ceiling cursor alignment))))
+          ;; This family admits copy-preserving extents and leftward movement.
+          (unless (and (= size (object-size model object))
+                       (<= target (view-start view index))
+                       (<= (+ target size) (space-limit space)))
+            (refuse :unsupported-copy-shape))
+          (assign-view-target view index target)
+          (setf cursor (+ target size))))))
+  (enter-view-phase view :planned))
+
+(defun resolve-old-reference (view model old-value)
+  "Consume an OLD encoding once. A numerically equal current value is not input."
+  (require-view view)
+  (unless (member (view-phase view) '(:planned :repairing :transporting :held))
+    (error "Destination assignment is unavailable"))
+  (let ((index (old-index view model old-value)))
+    (if index
+        (progn
+          (unless (view-live-p view index) (error "Retained reference targets a dead allocation"))
+          (rebuild-reference model old-value (view-target view index)))
+        old-value)))
+
+(defmethod visit-root-site ((repairer reference-repairer) owner location key plan)
+  (let ((seen (slot-value repairer 'root-seen)))
+    (unless (and (integerp key) (<= 0 key) (< key (length seen)))
+      (error "Provider violated admitted root-site key domain"))
+    (multiple-value-bind (storage site) (canonical-repair-site owner location)
+      (if (= 1 (aref seen key))
+          (unless (and (eq storage (aref (slot-value repairer 'root-storage-identities) key))
+                       (eql site (aref (slot-value repairer 'root-site-keys) key)))
+            (error "Provider changed the physical meaning of a root-site key"))
+          (let ((already-repaired (root-site-repaired-p repairer storage site)))
+            ;; Keep canonical identities before a possibly unknown write exit.
+            ;; They also prevent the object walk from correcting this root's
+            ;; physical field a second time under OLD interpretation.
+            (setf (aref seen key) 1
+                  (aref (slot-value repairer 'root-storage-identities) key) storage
+                  (aref (slot-value repairer 'root-site-keys) key) site)
+            (unless already-repaired
+              (let* ((old (read-reference owner location))
+                     (new (resolve-old-reference (plan-view plan) (plan-model plan) old)))
+                (unless (eql old new)
+                  (note-destructive-effect plan)
+                  (write-reference owner location new)
+                  (record-root-correction plan)))))))))
+(defmethod visit-location ((repairer reference-repairer) owner location plan)
+  (multiple-value-bind (storage site) (canonical-repair-site owner location)
+    (unless (root-site-repaired-p repairer storage site)
+      (let* ((old (read-reference owner location))
+             (new (resolve-old-reference (plan-view plan) (plan-model plan) old)))
+        (unless (eql old new)
+          (note-destructive-effect plan)
+          (write-reference owner location new))))))
+
+(defmethod repair-references ((repairer reference-repairer) plan)
+  (let ((view (plan-view plan)))
+    (enter-view-phase view :repairing)
+    (fill (slot-value repairer 'root-seen) 0)
+    (fill (slot-value repairer 'root-storage-identities) nil)
+    (fill (slot-value repairer 'root-site-keys) nil)
+    (map-root-sites (plan-roots plan) repairer plan)
+    ;; Each old live object's physical field site is enumerated exactly once.
+    ;; No payload is transported until this old-coordinate walk completes.
+    (dotimes (index (view-count view))
+      (when (view-live-p view index)
+        (map-object-locations (plan-model plan) (view-object view index) repairer plan)))))
+
+(defmethod transport-allocations ((transport leftward-transport) plan)
+  (let ((view (plan-view plan)) (space (plan-space plan)) (model (plan-model plan)))
+    (enter-view-phase view :transporting)
+    ;; Dead allocation metadata/bytes may occupy destination starts. They are
+    ;; retired before moving any live object, under the complete retention proof.
+    (dotimes (index (view-count view))
+      (unless (view-live-p view index)
+        (note-destructive-effect plan)
+        (retire-object model (view-object view index))
+        (release-allocation space (view-start view index) plan)))
+    (dotimes (index (view-count view))
+      (when (and (view-live-p view index)
+                 (/= (view-target view index) (view-start view index)))
+        (note-destructive-effect plan)
+        (let ((new-object (transport-one transport model (view-object view index)
+                                         (view-target view index) view)))
+          ;; The leftward proof ensures no untransported allocation is hidden by
+          ;; this target. Current membership is updated; old keys remain in VIEW.
+          (release-allocation space (view-start view index) plan)
+          (publish-allocation space (view-target view index) (view-size view index)
+                              new-object plan)
+          (record-transport plan))))))
+
+(defun preflight (plan)
+  (unless (and (stable-root-sites-p (plan-roots plan))
+               (<= (root-site-bound (plan-roots plan))
+                   (root-repair-capacity (plan-repairer plan))))
+    (refuse :root-site-identity))
+  (unless (roots-writable-p (provider-roots (plan-roots plan))) (refuse :read-only-roots))
+  (when (model-read-only-p (plan-model plan)) (refuse :read-only-model))
+  (unless (object-sites-unique-p (plan-model plan)) (refuse :object-site-enumeration))
+  (unless (and (repair-site-identities-p (plan-model plan))
+               (repair-site-identities-p (provider-roots (plan-roots plan))))
+    (refuse :repair-site-identity))
+  (when (plusp (length (pinned-starts (plan-pins plan)))) (refuse :pinned-unsupported)))
+
+(defun run-relocation (plan)
+  (when (space-held-p (plan-space plan)) (error "Relocation domain is held"))
+  (unless (member (plan-phase plan) '(:idle :complete :refused))
+    (error "Relocation context is unresolved"))
+  (let ((settled nil) (view (plan-view plan)))
+    (setf (slot-value plan 'phase) :acquiring)
+    (unwind-protect
+         (handler-case
+             (progn
+               (acquire-space (plan-space plan) plan)
+               (setf (slot-value plan 'phase) :preflight
+                     (slot-value plan 'moved) 0 (slot-value plan 'root-writes) 0)
+               (preflight plan)
+               (reset-view view (plan-space plan))
+               (map-allocations (plan-space plan) view nil)
+               (establish-retention (plan-retention plan) view (plan-model plan) (plan-roots plan))
+               (assign-destinations (plan-placement plan) view (plan-model plan) (plan-space plan))
+               (setf (slot-value plan 'phase) :running)
+               (repair-references (plan-repairer plan) plan)
+               (transport-allocations (plan-transport plan) plan)
+               (setf (slot-value plan 'phase) :complete settled t)
+               :complete)
+           (relocation-refusal (condition)
+             (unless (eq (plan-phase plan) :preflight) (error condition))
+             (setf (slot-value plan 'phase) :refused settled t)
+             (values :refused (refusal-reason condition))))
+      (if settled
+          (progn (enter-view-phase view :expired)
+                 (release-space (plan-space plan) plan))
+          (progn (setf (slot-value plan 'phase) :held)
+                 (enter-view-phase view :held))))))

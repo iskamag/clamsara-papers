@@ -1,0 +1,417 @@
+\section{Conditional references and finalizer ownership}
+\label{sec:conditional}
+
+A weak field does not retain its referent. An ephemeron retains its value only
+when its owner is retained and its key has the required reachability. A
+finalizer can require an otherwise unreachable object to survive until its
+callback completes. These are different reasons for keeping bytes. Forwarding
+or a mark can represent physical survival without proving the language's
+ordinary reachability judgment.
+
+This section extends the exclusive precise family. The language binding selects
+a conditional-semantics component, an action with the observation operations
+below, and, when needed, a finalizer registry. Their ordinary methods supply
+the cooperation. A weak-field layout does not secretly select an ordering
+policy, and a method combination does not infer that policy from class names.
+Cold binding rejects incompatible semantics, insufficient correction rights,
+or missing descriptor coverage. A strong-only assembly needs none of the
+conditional enumeration, phase views or finalizer storage described here.
+
+\subsection{Borrow fields instead of building descriptor lists}
+
+The model separates ordinary strong fields from conditional fields. Its
+conditional enumeration does not trace either member of an ephemeron pair.
+
+\begin{lstlisting}
+(defgeneric map-conditional-locations
+    (model object visitor state))
+(defgeneric map-entry-conditionals
+    (choice stop visitor state))
+(defgeneric visit-weak-location
+    (visitor owner identity location cleared-value state))
+(defgeneric visit-ephemeron-locations
+    (visitor owner identity key-location value-location active-p state))
+(defgeneric deactivate-ephemeron
+    (owner identity key-location value-location state))
+\end{lstlisting}
+
+\code{map-conditional-locations} receives an initialized retained object's
+current encoded reference, with the same model, allocation authority and
+protection as ordinary scanning. It calls the appropriate visitor exactly
+once for each weak descriptor or ephemeron pair, and returns no values after
+complete enumeration. A pair is one descriptor, not two unrelated weak fields.
+\code{map-entry-conditionals} does the same for relevant conditional sources
+outside the collected domain. The choice owns completeness of that incoming
+coverage, including registered conditional roots. Those sources count as
+retained boundary owners for this partial collection; their keys do not
+thereby become strong references.
+
+The owner supplies \code{read-reference} and \code{write-reference}. Locations
+are borrowed only within their visitor invocation and expire on every exit.
+Both pair locations are simultaneously valid during that invocation. Identity
+names the logical descriptor within its protected owner/representation epoch,
+independently of callback order; it need not be a permanent cross-movement
+handle. Identity alone grants no address or lifetime authority.
+Re-enumeration obtains fresh locations after movement. No newly allocated
+list, pair record, closure or location object is required: an authored visitor
+object and run state can be provisioned before collection. Reentrant mapper
+storage follows the borrow rules of Section~\ref{sec:tracing}.
+The two descriptor visitor methods return no values.
+
+For a weak field, \code{cleared-value} is an admitted cleared encoding which
+cannot refer to reclaimable storage: an immediate or a permanently valid
+out-of-domain value. The owner accepts it as the cleared representation. An already immediate field
+does not require liveness. For an ephemeron, \code{active-p} is a strict boolean
+supplied by the model's descriptor semantics. It must not be inferred merely
+because the value equals NIL or another possible immediate: an active
+ephemeron can legitimately contain that value.
+
+\code{deactivate-ephemeron} returns no values after installing the owner's
+valid inactive representation. It clears the value and either clears the key
+or makes its old bits inaccessible to every language operation and scanner.
+The owner defines that representation, including any activity bit; the
+collector does not guess it from offsets. Under the held writer exclusion,
+the call is bounded, nonallocating and non-failing. Its pair locations and
+identity must come from the current callback. It does not run application
+code or reenter a mutator barrier. A partial update followed by an unexpected
+exit holds the collection owner and stop, rather than exposing half a pair.
+
+While conditional judgment runs, the protection contract excludes mutation
+of descriptor layout, activity, fields and the relevant finalizer registry.
+Missing, duplicate, substituted or nonwritable descriptors violate the
+binding. Treating conditional fields as strong is not a recovery strategy.
+
+\subsection{Ask about liveness without creating it}
+
+\begin{lstlisting}
+(defgeneric reference-status (action value view state))
+(defgeneric retention-version (action state))
+(defgeneric map-retained-objects (action visitor state))
+(defgeneric visit-retained-object (visitor object state))
+(defgeneric seal-reachability-view (action state))
+\end{lstlisting}
+
+\code{reference-status} returns exactly three values: a status, a current
+encoding, and \code{write-p}. Status is one of the following.
+
+\begin{tabular}{P{28mm}P{124mm}}
+\toprule
+Status & Meaning and other results\\
+\midrule
+\code{:immediate} & Admitted nonreference; original encoding, false.\\
+\code{:outside} & Admitted reference outside this judgment's collected domain;
+original encoding, false. The partial profile treats it as live.\\
+\code{:retained} & Referent belongs to the view; its current encoding and
+whether that differs from the input encoding.\\
+\code{:unretained} & Referent does not belong to the view; NIL, false. NIL is
+not a usable replacement reference in this result.\\
+\bottomrule
+\end{tabular}
+
+The query never marks, copies, enqueues work or strengthens a reference.
+Unlike calling \code{trace-reference}, testing a weak referent cannot make it
+live. Both old and corrected encodings belonging to this protected run are
+accepted; reconstruction preserves flavor and displacement. A malformed or
+foreign encoding is a contract fault, not evidence of death. The action and
+model retain the interpretation needed to answer until correction is finished;
+overwriting a source header cannot erase the information needed by this query.
+Domain classification follows the referent's identity in this run, including
+its forwarding equivalence. A destination reference to an in-domain source
+does not become \code{:outside} merely because its new address lies outside
+the source extent.
+
+This value-only query requires unambiguous old/current encoding domains, as
+with the disjoint copying assembly or nonmoving objects. Admission rejects an
+ambiguous binding. An overlapping relocation family must pass an explicit
+source/current interpretation or an equivalent owner-provided token; it cannot
+infer that interpretation from the numerical encoding alone.
+
+The view argument \code{:survival} observes the action's current retained objects.
+Its negative answers are provisional until the required closure finishes.
+\code{seal-reachability-view} instead returns one preadmitted run-owned view
+whose membership is exactly the retained set at that completed closure and
+remains unchanged during subsequent finalizer retention. It returns that view
+as its sole value, allocates nothing, and is called only with work drained.
+The view expires when the run is settled or disposed; it is not a retained
+heap snapshot or a cross-run capability. Its membership can remain fixed
+while its observation operation returns corrected encodings.
+Reusing bounded backing cannot make an expired run identity valid again.
+An incarnation value or a nonreissued preadmitted identity can enforce this;
+the contract does not require allocation of a fresh handle inside the run.
+
+A frozen view is requested only when later decisions need the earlier set
+after physical survival grows. Selection completed before that growth can
+use \code{:survival} directly; it does not itself require a snapshot.
+
+An action must implement the selected views concretely. A copying action can
+sometimes distinguish a completed ordinary destination prefix from later
+copies using its allocation order. A nonmoving action can use admitted mark
+states or another explicit representation. Neither a second bitmap nor an
+unexplained oracle is compulsory. If the selected semantics needs a distinction
+the action cannot represent within its admitted resources, binding fails.
+Coarse region survival alone cannot substitute for an exact object judgment
+unless the language binding explicitly permits that conservative delay.
+
+For the repeated-pass closure below, \code{retention-version} returns one
+nonnegative bounded integer. It increases
+on every first retention and never on an ordinary repeated encounter; it
+cannot wrap during the run. The selected profile admits its bound before
+destructive entry. \code{map-retained-objects} calls
+\code{visit-retained-object} once for every object retained before that mapper
+entry, using current references, and returns no values. Objects discovered
+during the call may be visited in the same pass or the next; each is visited
+at most once in that pass. The operation requires coverage, not a snapshot of
+the entry membership. The action may traverse its copy
+interval, allocated objects with marks, or another public retained traversal;
+it need not retain a universal discovery list.
+The retained-object visitor returns no values.
+
+\subsection{An ephemeron requires the least fixed point}
+
+First drain ordinary strong tracing. Repeatedly enumerate entry conditionals
+and the conditionals of every currently retained owner. For each active
+ephemeron, observe its key without retaining it. An immediate or out-of-domain
+key is live under this profile; an in-domain key is live only with
+\code{:retained} status in the judgment view. Only then trace the value using
+the ordinary retention action. Do not trace the key through this operation.
+Drain newly created strong scan work and repeat the complete conditional pass
+until the retention version is unchanged across the pass and that drain.
+Each pass includes newly retained ephemeron owners on the following replay.
+
+During this computation the judgment view is the evolving ordinary retained
+set, not a prematurely sealed snapshot. The finite monotone process therefore
+computes the least fixed point generated by ordinary roots, strong edges and
+enabled ephemeron values. A worklist implementation may replace repeated
+passes if it proves the same descriptor coverage and activation condition.
+Its indexes and queues are additional admitted storage, not required metadata
+on every heap object.
+That alternative can use its own proved completion condition without a
+separate per-retention version counter.
+
+For example, a rooted ephemeron owner E has key K and value V; V has a strong
+edge back to K. Neither K nor V has another incoming path. Initially only E
+is live. The key test fails, so the value is never traced: the V-to-K edge
+cannot justify the pair that would first make V live. Both can die. If a
+second ordinary root reaches K, the pair activates, V becomes live, and its
+back edge is harmless. Tracing every value before testing its key computes
+a different, incorrect answer.
+
+No weak or inactive-pair clearing occurs during this growing closure.
+Reclamation waits for the semantics component's complete judgment, including
+the selected finalization ordering below.
+
+\subsection{The language selects the judgment order}
+
+After ordinary strong and ephemeron closure, call the resulting set $L$.
+Finalizer eligibility is judged against this completed ordinary reachability,
+before any newly eligible referent is retained for a callback. Let $S$ denote
+the physical survivors after that additional retention and its required
+closure. In general $L\subseteq S$; forwarding alone does not distinguish them.
+
+The reference finalization policy selects every active in-domain registration
+whose referent is absent from $L$. It completes that selection before tracing
+any selected referent. If unreachable registered A strongly refers to
+unreachable registered B, retaining A while still selecting candidates must
+not suppress B's eligibility. An out-of-domain referent is conservatively
+live and is not newly selected by this partial collection.
+
+Two explicit conditional-order bindings fit this family:
+
+\begin{itemize}
+\item With \emph{weak judgment before finalizer retention}, freeze $L$ and
+  decide weak fields and ephemeron keys against $L$. Retaining a selected
+  referent for its callback does not restore a weak reference already judged
+  dead. For every physically retained owner, including a newly retained
+  finalizer referent, retain an active ephemeron's value only if its key passes
+  the frozen $L$ test. Repeat complete conditional passes and strong drains
+  until the retention version is unchanged, using $L$ for every key test.
+  Such physical support
+  can enlarge $S$ without enlarging $L$.
+\item With \emph{weak judgment after finalizer retention}, keep the eligibility
+  decision against $L$, but compute $S$ by retaining selected referents and
+  repeating strong and ephemeron closure with the evolving $S$ key test.
+  Final weak and pair decisions use completed $S$. A weak field can therefore
+  still name a physically retained finalizable object until a later collection.
+\end{itemize}
+
+These are distinct observable language contracts. The cold semantics binding
+names the selected one; the object model supplies field representation, not
+the choice between them. Languages with additional weakness kinds, finalizer
+dependency orders or a different eligibility rule must bind their actual
+decision procedure and necessary views explicitly. Neither callback order
+nor descriptor enumeration order is allowed to choose those semantics by
+accident. Without finalizers, $L=S$ and neither an eligibility batch nor a
+separate frozen membership representation is required.
+
+\subsection{The registry owns selected and pending callbacks}
+
+The reference registry admits currently allocated managed referents;
+registration rejects immediates or invalid representations before publication.
+An active registration's referent is conditional, rather than an ordinary
+root. In this reference policy its callback closure and support objects are
+ordinary registry roots while the registration is active. A callback that
+captures the referent can consequently keep it ordinarily reachable; the
+registry must not hide managed captures to force finalization. Pending and
+running registrations additionally root their referents. These registry roots
+participate in \code{map-entry-locations}, including movement correction.
+
+The registry supplies the following cooperation, using its own preadmitted
+bounded records and token identities.
+
+\begin{lstlisting}
+(defgeneric open-finalizer-selection (registry state))
+(defgeneric map-registry-roots (registry visitor state))
+(defgeneric map-finalizer-registrations (registry visitor state))
+(defgeneric visit-finalizer-registration
+    (visitor registry token owner referent-location state))
+(defgeneric select-finalizer
+    (registry batch token expected-referent state))
+(defgeneric map-selected-finalizer-locations
+    (registry batch visitor state))
+(defgeneric freeze-finalizer-selection (registry batch state))
+(defgeneric publish-finalizer-batch (registry batch state))
+(defgeneric cancel-finalizer-selection (registry batch state))
+\end{lstlisting}
+
+\code{map-registry-roots} lends the registry's strong locations through
+\code{visit-location}. Active registrations root callback/support state, not
+their weak referents. Frozen, pending and running records also root their
+retained referents and required invocation arguments. Enumeration completes
+before normal return, returns no values, and obeys the ordinary location
+borrow/correction laws. The entry-provider composition invokes it under the
+same protection as other roots, including during a callback's nested
+collection. Binding must preserve identity between the registry judged for
+selection and the registry contributing these roots.
+
+\code{open-finalizer-selection} runs before destructive collection work. It
+returns exactly \code{batch,:ready,nil}, or \code{nil,:refused,reason} without
+any retained claim or registry change. The ready batch reserves the maximum
+simultaneous eligible records, corrected referents and pending queue capacity,
+including existing pending/running work. It need not copy the registry:
+owner-local reserved fields or bits can represent selection. The batch is
+run-owned and cannot outlive settlement or be reused by another run.
+Backing reuse must preserve this distinction from an earlier batch identity.
+
+Under the frozen registration writers,
+\code{map-finalizer-registrations} visits every active registration exactly
+once through \code{visit-finalizer-registration}; both mapper and visitor
+return no values. The referent location is borrowed for that callback and
+uses the ordinary raw operations. A live ordinary referent is corrected using
+\code{reference-status}; an unretained referent is selected using its token
+and exact expected encoding. \code{select-finalizer} returns no values after
+recording that registration in the private batch, without retaining its
+referent or making its callback runnable. Duplicate selection is idempotent
+only for the same batch, token and expected encoding, and preserves any
+candidate correction already performed. A stale token or changed
+referent is a held contract fault under this exclusion.
+
+After eligibility enumeration finishes,
+\code{map-selected-finalizer-locations} presents each selected referent to the
+ordinary \code{(owner location state)} retention visitor. Its slots belong to
+the batch, and remain protected until ownership transfers or cancellation
+completes. Their correction does not require keeping a borrowed registration
+location. The mapper returns no values after complete enumeration.
+Trace those referents and drain their strong work, then complete the
+selected conditional-order closure for $S$. Callback/support roots have already
+been retained through ordinary entry tracing.
+
+\code{freeze-finalizer-selection} returns no values after rechecking the
+complete selected token/expected-reference set and installing corrected
+referents as strong registry-owned frozen records. Its result is custody, not
+permission to execute callbacks. \code{publish-finalizer-batch} returns no
+values after transferring the entire frozen batch to the reserved pending
+queue. Repeating either completed operation on the same batch has no further
+effect. Their admitted successful paths are bounded, nonallocating and
+non-failing; an unexpected exit retains the batch, registry and collection
+protection. There is no successfully published prefix followed by a normal
+capacity refusal.
+
+Cancellation returns no values, is idempotent and can release only private
+unfrozen selection state. It neither undoes root/representation changes nor
+cancels a frozen or pending callback. Calling it after custody has transferred
+is a contract fault. The wrapper may resume mutators only after the action,
+conditional corrections, registry roots and pending publication all satisfy
+their postconditions. These registry methods do not impose a detached commit
+pass on the rest of the collector.
+
+For this family the run closes $S$, freezes the selected registry roots,
+finishes conditional correction, and only then authorizes source retirement
+or sweep. It publishes the pending batch after storage-specific completion
+while callback execution is still excluded. The batch owns its corrected
+referents until the registry takes them; the registry owns them before any
+mutator or callback can run. This is the selected finalization handoff, not
+a required sequence for an assembly without finalizers.
+
+\subsection{Correct or clear before releasing interpretation}
+
+After the chosen judgment closes, enumerate fresh conditionals of every
+physical survivor and the incoming conditional sources. A weak immediate
+stays unchanged. An out-of-domain referent retains its exact encoding. A
+referent retained in the chosen judgment view is corrected only when
+\code{write-p} is true; an unretained referent receives the descriptor's
+cleared encoding. None of these decisions calls retention.
+
+For an active ephemeron whose key passes that view's test, its value has
+already been retained by the appropriate closure. Correct its key and value
+through the nonretaining physical-survival view, preserving each encoding;
+their in-domain referents must be physically retained. For a failed key test,
+deactivate the pair through its owner. An inactive pair exposes no dead key or
+value through either language reads or scans. Ordinary strong fields,
+conditional fields, live registrations, frozen/pending callback roots and
+required shared metadata all acquire their postmovement meanings before old
+interpretation or source storage is retired.
+
+Final decisions can be installed directly under the held exclusion; a full
+descriptor-update vector is not required. An action promising recoverable
+failure may choose staging with stable source/descriptor identities and fresh
+re-enumeration, charging that storage. It cannot retain borrowed locations
+instead. Sliding or other deferred-movement families must provide equivalent
+nonretaining correction, with explicit old/current interpretation, at their
+actual fixup boundary; no earlier negative
+query permits discarding their required source interpretation.
+
+\subsection{Callback execution and resurrection}
+
+The reference registry publishes selected callbacks in registration order;
+other language bindings state their own ordering and executor. Its lifecycle
+is active, frozen, pending, running, and terminal. Registration publishes a new
+unique token only after callback/support roots and capacity are owned; refusal
+publishes nothing. Cancellation succeeds only while active. Once selected,
+the attempt belongs to the collection/queue owner, not to a racing canceller.
+Token reuse cannot let an old token cancel a later registration.
+
+A drain runs only in an admitted ordinary execution context, after collection
+protection permits it. It claims a pending record exactly once before invoking
+application code, while referent, callback, support and invocation arguments
+remain roots. Dequeue is not permission to drop them. A nested collection
+corrects those roots as well; the executor cannot keep stale unrooted local
+encodings. Normal return or an admitted handled callback error ends that
+attempt, records its outcome and releases its roots only after the execution
+owner permits that cleanup. The reference policy records an ordinary callback
+error and continues other queued attempts; it does not retry the same token.
+A nonlocal escape preserves its control transfer and settles the claimed
+record through the execution owner's cleanup. If a nested operation has held
+the domain closed, the running record and its roots stay owned instead of
+being recycled. Invocation custody covers the whole acquisition and release,
+including unknown exits before one owner's hold flag is set or after it is
+cleared. One idle registry flag does not prove all participating spaces and
+owners settled. No such exit retroactively changes collection success.
+
+This policy permits resurrection: a callback publishes a new ordinary root
+through the normal root/store barrier before its temporary roots are released.
+Future collections then follow that root normally. Previously cleared weak
+fields are not reconstructed. A terminal registration does not run again
+merely because its object is resurrected; another attempt requires an explicit
+new registration. A language forbidding resurrection must supply an enforceable
+different callback contract, not assume application code cannot retain an
+object it was given.
+
+The collector never invokes or drains callbacks. Registration, cancellation,
+conditional writers and callback claims remain excluded for as long as this
+run's judgment and publication require. A destructive collection failure keeps
+that exclusion, source interpretations, phase views and frozen/pending custody
+with the held stop. A concurrent profile needs a separate writer/epoch and
+termination protocol; a stopped traversal is not evidence for it. A checkpoint
+either captures this complete lifecycle and continuation under established
+coverage, or settles/rejects it before capture. Restoring queue bytes without
+their roots, token ownership and callback/code bindings is not activation.

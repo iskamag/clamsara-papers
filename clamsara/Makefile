@@ -1,19 +1,15 @@
 PDFLATEX ?= pdflatex
-BIBTEX ?= bibtex
-TARGET = clamsara-v16
+SBCL ?= sbcl
+TARGET = clamsara-rewrite
 
-.PHONY: all check clean
+.PHONY: all check replay
 all: $(TARGET).pdf
 
-check:
-	python3 check-paper.py
+check: all
 
-$(TARGET).pdf: $(TARGET).tex clamsara.bib $(wildcard chapters/*.tex)
-	$(PDFLATEX) -interaction=nonstopmode -halt-on-error $(TARGET).tex
-	$(BIBTEX) $(TARGET)
-	$(PDFLATEX) -interaction=nonstopmode -halt-on-error $(TARGET).tex
-	$(PDFLATEX) -interaction=nonstopmode -halt-on-error $(TARGET).tex
+replay:
+	CL_SOURCE_REGISTRY='$(abspath ..)/:' $(SBCL) --noinform --no-sysinit --no-userinit --non-interactive --eval '(require :asdf)' --eval '(asdf:test-system :clamsara)'
 
-clean:
-	rm -f $(TARGET).aux $(TARGET).bbl $(TARGET).blg $(TARGET).log \
-	      $(TARGET).out $(TARGET).toc $(TARGET).pdf
+$(TARGET).pdf: $(TARGET).tex chapters/raw-memory.tex chapters/concurrency-fastpath.tex ../engine/cheney.lisp
+	$(PDFLATEX) -interaction=nonstopmode -halt-on-error $(TARGET).tex
+	$(PDFLATEX) -interaction=nonstopmode -halt-on-error $(TARGET).tex

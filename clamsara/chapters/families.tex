@@ -1,0 +1,205 @@
+\section{Different families require different cooperation}
+\label{sec:families}
+
+Space ownership, generation membership, collection unit and protection domain
+are distinct. A plan selects a collection domain for an operation; that domain
+can be an object predicate, selected regions, a generation, or a hierarchy.
+The selection includes its incoming-reference evidence, destination policy,
+proof lifetime and completion rule. It need not materialize one record per
+object or one global matrix.
+
+The precise driver is one reusable family. Its promise that discovery can
+return a surviving reference suitable for immediate correction is useful for
+Cheney copying and nonmoving marking. Other families share the model, location,
+space and metadata protocols while using different discovery, address and
+completion operations. The following boundary tests evaluate the proposed
+framework; they are not implementation claims.
+
+\subsection{Promotion changes the next collection's boundary}
+
+Suppose a minor collection finds root $\to$ A $\to$ B. It promotes A and keeps
+B in a young survivor population. Correcting A's copied field establishes a
+new mature-to-young edge. The next minor must discover that field through its
+incoming-reference evidence, even though no mutator store created it.
+
+Collector writes that bypass the mutator barrier therefore have explicit
+substitute obligations. Before a consumer runs, movement and initialization
+must establish the remembered facts of the resulting layout. Recording old
+source fields is insufficient when those locations moved. A card, source
+object or exact field set can supply the evidence, provided its enumeration
+and rescan rules are sound.
+
+The destination policy can route survivors to young storage, promotion
+storage, pinned storage or large-object storage. It uses the model's copy
+shape and each allocator's public reservation contract. Minor selection
+authorizes reclamation only of its own population. It does not authorize
+sweeping mature objects because their marks were untouched by the minor.
+
+\subsection{In-place generations and independently collected increments}
+
+Immix includes an in-place generational variant using sticky marks, alongside
+its copying-nursery composition~\cite{immix}. Old and young objects can share
+one physical space. If old O and young Y occupy one block, a minor can select
+Y while preserving O without discovering it in that minor. Allocation
+membership, age membership and this run's discovery evidence have distinct
+semantics and reset rules, even when a representation shares bits among them.
+An old remembered source may need rescanning without becoming newly young or
+newly discovered. The protocol cannot identify generations solely by space.
+
+Beltway separates age grouping from collection increments: FIFO belts contain
+independently collected increments, and survivors can remain on a belt or
+move to another~\cite{beltway}. Consider older increment I0 containing A and
+newer I1 containing B, both on one mature belt, with B $\to$ A. Collecting I0
+alone needs the incoming edge from I1. A rule recording only
+old-generation-to-young-generation references loses it.
+
+The plan declares independently selectable units and the relation between
+source and target collection order. Changing order, moving objects or
+reusing units must preserve or rebuild the affected incoming evidence.
+Safe partial collections also need a progress policy: cycles spanning units
+must eventually encounter an adequate collection or other complete release
+proof. Reclaiming safely on every call does not alone prove eventual release.
+
+\subsection{Opportunistic movement succeeds by retaining in place}
+
+Immix combines block/line reclamation with opportunistic evacuation. A pinned
+object can remain in place, and an exhausted evacuation allowance can stop
+copying while marking continues~\cite{immix}. Suppose A has already moved,
+B is pinned, and C is found after that allowance is exhausted. All three can
+be successfully retained: A at its destination, B and C at their original
+addresses.
+
+A bound action can choose move or leave-in-place per allocation or unit.
+Its work provider scans both populations; its reclaim operation preserves
+every occupied line needed by either. An opportunistic movement allowance
+has a different failure contract from a reserve that must evacuate the entire
+selected source. The mandatory-reserve bound of the worked semispace action
+does not apply to every action that sometimes moves objects.
+
+\subsection{Address-order sliding separates retention from destination}
+
+Let dead D occupy bytes $[0,16)$, live A occupy $[16,32)$, and live B occupy
+$[32,48)$, with root $\to$ B and B $\to$ A. Address-order sliding puts A at 0
+and B at 16. Discovery sees B first. Copying B immediately to 0 chooses the
+wrong order; placing B immediately at 16 destroys A before it is interpreted.
+
+A sliding family establishes retention, derives destinations in address order,
+repairs references under the old/new interpretation rules, and transports
+representations with an overlap-safe schedule. Destination lookup is a
+nonretaining query: it cannot discover an object and change the liveness
+proof whose prefix offsets it depends on. A returned destination address
+does not imply that the destination representation is already initialized.
+
+Lookup consumes an original-source interpretation. In the example, old B32
+maps to 16, while old A16 maps to 0. Chasing a corrected value 16 through the
+old map again changes B's reference into A's. The repair protocol must visit
+each site once, distinguish old/new interpretations, or supply a sound
+idempotent equivalent. Numerical address equality alone cannot do that.
+
+Repair can install future-coordinate encodings before their destination
+bytes are initialized, while the exclusive family owns the entire interval.
+Such roots and fields are unavailable to ordinary current-object interpreters
+until transport completes. Duplicate root enumeration therefore needs stable
+physical-site identity or another sound once-only correction rule; saving a
+borrowed location descriptor does not extend its lifetime.
+The rule spans traversals: a source field can be reported as an entry and
+later by object scanning. Unique entries and unique object fields separately
+do not prevent that cross-traversal double correction. Canonical site
+identities must agree across aliases supplied by different owners/views.
+
+Transport must also settle model-owned source indexes. A move of bytes
+$[16,88)$ to $[0,72)$ overlaps itself: clearing the complete old range after
+an overlap-safe transfer would erase part of the new object. Raw transfer,
+current allocation authority and model-specific retirement must cooperate
+without conflating the held old-coordinate view with moving membership.
+
+The Compressor is a primary example of deriving destinations from live-data
+offset information~\cite{compressor}; its particular virtual-memory transport
+is not imposed on Claimore OVC. OVC's independently bound retention,
+destination and transport components can reuse the object scanner and root
+location protocol without pretending to use the eager correction visitor
+during discovery. Its chosen marks/offsets are charged to that family.
+
+\subsection{Concurrent work needs producer termination}
+
+An empty scan queue is not concurrent completion while a mutator can still
+publish work or hold an unflushed barrier buffer. The execution/liveness
+family declares its root handshake, allocation treatment, marking invariant,
+producer/buffer epochs and termination rule. Buffer exhaustion has an admitted
+flush, assist or bounded fallback. A stopped family need not reserve those
+buffers or poll their phases.
+
+A snapshot-at-the-beginning rule must preserve a snapshot edge when a mutator
+overwrites the last not-yet-scanned reference to its target. An insertion or
+regray rule instead addresses newly introduced reachability under its own
+invariant. Neither effect can be substituted for the other by renaming a
+method qualifier. The exact ordering proof belongs to the selected family,
+including fine-grained races and machine memory ordering.
+
+Concurrent relocation binds mutator reference resolution, heap/root healing
+and source-reader quiescence. A scanner's raw read operation does not
+instrument mutator loads. Compare-and-swap and bulk-copy paths have their own
+observation/result events: successful atomic effects, failed attempts and
+overlapping copies cannot be modeled by blindly wrapping one scalar store.
+Barrier mixins compose at the actual operation's events with the required old,
+proposed, observed and stored values.
+
+The held-stop failure rule applies to a run that owns a covering stop. A
+concurrent failure protocol must obtain the required fencing/quiescence or
+enter its admitted terminal action, retaining state needed by existing
+readers. It cannot report that actors are stopped merely because its worker
+exited.
+
+\subsection{Counting and tracing can have different proof lifetimes}
+
+LXR combines reference-counting epochs, concurrent decrement processing,
+occasional tracing for cycles and selected copying~\cite{lxr}. Each proof
+therefore has its own release domain and lifetime. A count epoch can establish
+acyclic reclamation while a cycle trace is still in flight. One universal
+reset/trace/queue-empty/sweep context cannot stand for both epochs.
+
+The counting family defines increments, deferred decrements, root
+participation, pending logs, saturation/unknown states and the conditions for
+release. Its cycle proof cooperates without becoming mandatory whole-heap
+tracing in every count epoch. A region count alone does not answer exact weak
+reference or finalizer eligibility for objects inside the region.
+
+Claimore's nursery relation proof, OVC offsets, mature local matrices,
+cross-superblock counts and image-version facts likewise have separate
+domains. A nursery operation creating an incoming mature edge must join the
+appropriate mature accounting epoch before that epoch authorizes release.
+Giving both operations one global cycle number does not establish that
+handoff. Physical remapping that preserves logical byte addresses/reference
+encodings and relocation that changes them have separately declared effects.
+
+\subsection{Visibility and physical ownership can disagree}
+
+Iso permits private and public objects in local blocks while keeping public
+objects stationary during local collection~\cite{iso}. A block's allocator
+owner does not determine which objects outside actors can observe.
+Publication includes fields, arrays, native references and runtime roots
+according to the selected host/object model.
+
+For Evha, a heap or definition environment can have multiple participating
+actors and share objects with others. An external actor may load H's object
+into a register and then clear the heap field that supplied it. The incoming
+heap-edge directory can be empty while that register still needs protection.
+Local collection needs an exposure/root handoff, an admitted
+publication/ownership invariant, or another complete protection proof.
+An environment identity alone supplies none of them.
+
+\subsection{A family becomes admitted through a complete assembly}
+
+Each family states its membership and incoming evidence; retention and
+representation queries; destination/transport rules; mutation and producer
+effects; failure custody; progress/completeness argument; and charged backing.
+MOP composition binds implementations of those roles and checks their
+compatibility. A new family extends those protocols without requiring the
+precise driver to acquire fields and phases it cannot use.
+
+The examples above are specification tests: execute the promotion case over
+two minors, mix old and young in one block, collect one same-belt increment,
+exhaust opportunistic copying, slide a reversed-discovery graph, terminate
+with pending producers, overlap counting and tracing epochs, and retain an
+external register across heap-edge removal. Each must have a concrete
+contract-level explanation before the framework claims that family.

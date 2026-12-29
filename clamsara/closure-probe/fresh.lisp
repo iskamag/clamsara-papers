@@ -1,0 +1,38 @@
+;;;; Runtime-only execution of an emitted diagnostic artifact.
+(require :asdf)
+(let* ((directory (uiop:pathname-directory-pathname *load-truename*))
+       (paper (uiop:pathname-parent-directory-pathname directory))
+       (repository (uiop:pathname-parent-directory-pathname paper))
+       (snowgrave (merge-pathnames "Snowgrave/" (uiop:pathname-parent-directory-pathname repository))))
+  (asdf:initialize-source-registry
+   `(:source-registry (:directory ,snowgrave) :ignore-inherited-configuration))
+  (asdf:initialize-output-translations
+   `(:output-translations (t ,(merge-pathnames ".cache/" directory))
+     :ignore-inherited-configuration)))
+(asdf:load-system "snowgrave")
+
+(defun emitted-entry (metadata name)
+  (let* ((entry (find name (getf metadata :entries) :test #'string=
+                      :key (lambda (record) (symbol-name (getf record :name)))))
+         (key (getf entry :code-key)))
+    (unless entry (error "Missing artifact entry ~A" name))
+    (fdefinition (or (find-symbol (second key) (first key))
+                     (error "Missing emitted function ~S" key)))))
+
+(destructuring-bind (source metadata-file boot entry expected) (uiop:command-line-arguments)
+  (assert (not (find-package "CLAMSARA.CLOSURE-CONTROL")))
+  (assert (not (find-package "CLAMSARA.CLOSURE-COMBINATION")))
+  (load source)
+  (let* ((*read-eval* nil)
+         (metadata (with-open-file (stream metadata-file) (read stream)))
+         (result (funcall (emitted-entry metadata entry)
+                          (funcall (emitted-entry metadata boot)))))
+    (assert (= result (parse-integer expected))))
+  (dolist (package '("CLAMSARA.CLOSURE-CONTROL" "CLAMSARA.CLOSURE-COMBINATION"))
+    (when (find-package package)
+      (dolist (name '("COUNTER" "DOUBLED-COUNTER" "OBSERVER"))
+        (let ((symbol (find-symbol name package)))
+          (when symbol (assert (not (find-class symbol nil))))))))
+  (let ((adapter (find-symbol "CLOSE-SOURCE" "SNOWGRAVE.SBCL")))
+    (assert (or (null adapter) (not (fboundp adapter)))))
+  (format t "FRESH ARTIFACT OBSERVATION VERIFIED~%"))

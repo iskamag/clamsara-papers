@@ -1,0 +1,1150 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,microtype,amsmath,booktabs,array,listings,xcolor}
+\usepackage[margin=24mm]{geometry}
+\usepackage[colorlinks=true,linkcolor=blue,urlcolor=blue]{hyperref}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+\setlength{\emergencystretch}{2em}
+\newcommand{\code}[1]{{\ttfamily #1}}
+\newcolumntype{P}[1]{>{\raggedright\arraybackslash}p{#1}}
+\lstset{language=Lisp,basicstyle=\small\ttfamily,breaklines=true,
+ columns=fullflexible,keepspaces=true,showstringspaces=false,frame=single}
+\title{Clamsara: the collector engine}
+\author{}
+\date{1 December 2026}
+\begin{document}
+\maketitle
+
+\textbf{Scope.} This is the specification for the v18 composable Clamsara
+engine on \code{master}, targeting 64-bit machines exclusively (Mezzano
+ring-0 supervisor and SICL native images, with full hosted simulation on
+SBCL, CCL, and ECL). Its normal \code{clamsara} ASDF system currently
+implements a precise strong tracing engine with Cheney copying, nonmoving
+mark/sweep, region-age copying minor/full collection with nonmoving mature
+storage, in-place sticky mark/sweep generations, and GenImmix (copying
+nursery with block/line mature reclamation and opportunistic mature
+evacuation). Sections~\ref{sec:raw-memory} and~\ref{sec:concurrency-fastpath}
+specify the 64-bit raw-memory client protocol, ring-0/VM capability mixins,
+MOP metadata separation, TLAB fast paths, tiered barriers, work-packet
+concurrency, and hot-loop invariants required to host Claimore, Iso, G1, and
+concurrent collectors cleanly. Section~\ref{sec:remaining} preserves remaining
+implementation and deployment obligations. Hosted tests do not establish
+Mezzano admission.
+
+\section{Begin with the algorithms}
+
+A root points to A, A points to B, and B points back to A. C is unreachable.
+Cheney copies A on first discovery, forwards the root, and records A's target
+in A's source representation. The copy joins the unscanned destination
+interval. Scanning it discovers B; scanning B's copy encounters A's forwarding
+address. The destination interval now contains the repaired cycle. No copy
+of C exists. The collector retires the source interval in one operation and
+swaps the semispaces.
+
+This algorithm needs source and destination bounds, the destination bump
+cursor, the scan cursor, forwarding, and the model's physical layout. It does
+not need a separate allocation index, mark map, source queue, live-object
+vector, or root snapshot. A reference's tag can preserve its alias flavor;
+the collector must not silently normalize every reference to one tag.
+
+Mark/sweep establishes the same strong closure using first marks and pending
+scan work. Its allocations remain in place. Afterwards it asks its allocator
+for the current allocations and returns each unmarked allocation to that
+allocator. Its marks and pending state are algorithm state. Allocation
+inventory and free storage remain allocator state.
+
+The previous probe made three per-object vectors part of every allocated
+space and consulted them while following references and advancing the Cheney
+frontier. Optimizing that index would preserve an unnecessary dependency.
+The engine instead implements the operations each algorithm actually needs.
+
+\section{Owners and construction}
+
+\begin{tabular}{P{32mm}P{118mm}}
+\toprule
+Owner & Contract\\
+\midrule
+Protection domain & One physical address namespace and the actors whose
+access must be excluded during collection. The host owns stopping and resuming.\\
+Object model & Reference encoding, physical layout, reference locations,
+copying, forwarding and free-cell representation.\\
+Allocator & One admitted region, placement, allocation count, allocation
+inventory, and reclamation into its own free storage.\\
+Collector family & The retention proof and its algorithm state. Cheney owns
+its scan cursor and semispace roles; mark/sweep owns marks and pending work.\\
+Root provider & All protected incoming reference locations into the selected
+collection boundary, including incoming heap fields when collection is partial.
+Their storage remains valid throughout the operation; repeated enumeration
+under the same protection covers the same locations.\\
+\bottomrule
+\end{tabular}
+
+Components are ordinary CLOS objects. Cold factories validate their explicit
+roles and only then publish collection-use claims; \code{validate-binding}
+admits the common lifecycle cells of any collector, and third-party
+construction follows the same order. New representations, allocators and
+metadata providers supply methods on their public protocols. The engine does
+not inspect a model's private words or an allocator's private free chain.
+
+\code{admit-allocator} validates the model's backing coverage, aligned extent
+and nonoverlap with other admitted allocator regions of the same protection
+domain. It retains the allocator itself as the region owner in a cold list.
+The list costs one entry per region and is never queried during allocation or
+tracing. Claims last for the domain's lifetime; retiring construction claims
+is not implemented. A failed free-cell formatter retains its claim rather
+than making partly formatted memory available to another allocator.
+Collector binding validates each required allocator's identity in that existing
+domain registry before publishing collection-use claims. Matching a class and
+declared geometry is not proof that backing/nonoverlap/request admission ran;
+raw unadmitted allocator instances are refused by the public family factories.
+
+Cold allocator and mark bindings normally permit serialized consumers under
+the same protection. A family with persistent facts instead claims its allocator
+regime and facts exclusively. The binding retains one immutable cold identity
+token, a foreign-user flag and an exclusivity flag. It does not retain each
+past collector or its work arrays. A pure compatibility refusal precedes claim
+publication; failure during effectful formatting/initialization may quarantine
+claims. Explicit claim retirement remains unimplemented. Aliased physical fact
+providers must admit their common ownership at the native ABI boundary.
+
+A model's \code{model-covers-extent-p} must prove access to the whole claimed
+interval. Aliased physical views must use the same protection domain. The
+native host must establish that fact; creating two domain objects does not
+make shared physical storage independent.
+
+Cold lifecycle admission additionally requires stock standard-class storage
+for the bound, instance-allocated PHASE and OWNER cells, with effective type T.
+Custom metaclasses and altered lifecycle slot realizations are rejected before
+activation. The native target must still admit its actual closed realization.
+
+Bindings and representation geometry stay fixed while admitted code can run.
+Changing classes, methods, backing or domain membership requires a new cold
+admission. An overriding method must preserve its protocol, including the
+preconditions on the calls it makes. Ordinary CLOS dispatch alone is not a
+proof that arbitrary client code conforms.
+
+\section{The physical object boundary}
+
+The current dense allocation protocol has a uniform power-of-two quantum.
+Object extents are positive multiples of it; allocation inserts no unformatted
+alignment holes. A representation requiring different alignment geometry must
+supply a different allocator/frontier contract rather than hide an index here.
+
+Each allocator binds one immutable \code{request-language}. The fixed
+\code{allocation-request-valid-p} facade, taking allocator and byte extent, delegates to its
+\code{valid-request-p(language, bytes)} membership operation. That pure query
+returns exactly true or false; it reserves nothing and runs no host events.
+Extensions change the language owner, not an independent validity predicate.
+The language's finite \code{request-maximum} bounds all its members.
+
+The stock \code{quantized-requests} representation denotes exactly the multiples
+of its request quantum between its minimum and maximum, inclusive. Its quantum
+describes allowed extents; it does not promise stronger start-address alignment.
+Cold \code{requests-aligned-p(language, physical-quantum)} proves every member
+fits the model's extent quantum. A stricter request quantum may be a multiple
+of that physical quantum. Bound buffers use \code{request-maximum} from
+this same language; no duplicate limit accessor supplies another answer. Pool
+stride remains physical cell geometry and must contain every admitted request.
+
+For example, \code{make-quantized-requests(8, 16, 40)} admits exactly 16, 24,
+32 and 40 bytes. If its source region can hold a 40-byte object, a destination
+whose maximum is 32 cannot receive every source object, even when the
+destination region has more free bytes.
+The singleton \code{make-quantized-requests(8, 16, 16)} admits only 16 bytes,
+so it also fits a physical quantum of 16; its nominal request step of 8
+introduces no additional members to misalign.
+
+\code{requests-cover-p(destination-language, source-language, span-bound)} is
+an exact-true cold inclusion proof for every possible source extent no greater
+than the source region's physical byte span. Byte capacity and pending capacity
+remain separate obligations. Stock range proofs recognize their exact stock
+representation: a subtype overriding membership cannot silently inherit a
+successful stock inclusion proof. Independent language representations provide
+their own membership, alignment and inclusion methods; unknown proofs refuse.
+The stock cold proofs validate the range shape even for direct CLOS construction;
+calling its convenience maker is not an admission prerequisite or a substitute
+for that validation.
+Their complete effective methods must preserve those laws. Languages and their
+admitted method realizations remain fixed for the binding lifetime.
+
+The dense bump reservation law is stronger than an upper bound: every valid
+request fitting the remaining bytes succeeds at the current cursor and advances
+by exactly that extent. A pool with a free cell accepts each valid request into
+one cell. Hidden allocation-count quotas or arbitrary additional OOM policies
+do not conform to these allocator classes; they require another capacity
+contract. These laws are what make byte and cell capacity proofs meaningful.
+
+\begin{tabular}{P{54mm}P{96mm}}
+\toprule
+Operation & Required information or effect\\
+\midrule
+\code{reference-address} & Canonical byte address and pointer-present flag.
+Zero is a valid address; immediates are not conservative pointer candidates.\\
+\code{rebuild-reference} & Rebuild an original reference at a new address,
+preserving its admitted tag/flavor.\\
+\code{reference-at} & Scan reference at a known allocation start. Its type
+comes from a physical header or the region's segregated format.\\
+\code{object-span} & Physical allocation extent before source forwarding.
+Forwarded source payload need not preserve the old layout.\\
+\code{copy-object} & Copy the complete physical extent without forwarding.\\
+\code{forwarded-address}, \code{install-forwarding} & Read presence separately
+from the target value; install only after the copy is complete.\\
+\code{map-object-references} & Enumerate strong reference locations once
+each, excluding scalar payload. Call the supplied visitor with borrowed
+owner/location arguments; construct no location list or closure.\\
+\code{map-root-references} & Stream protected writable root locations.
+Physical storage remains stable across collection passes; borrowed designators
+are consumed synchronously by the visitor. Repeated locations are permitted:
+marking and forwarding must tolerate an already-repaired value. No census or
+root identity table is required.\\
+\code{load-reference}, \code{store-reference} & Access the borrowed location
+with the owner's physical representation and admitted write permission.\\
+\bottomrule
+\end{tabular}
+
+Valid precise references denote current object starts. The model and mutator
+must not manufacture stale or interior references and rely on this engine to
+validate them with a universal membership lookup. Address reuse is not a
+persistent object identity. Handles that survive protection require their
+own incarnation or indirection protocol.
+
+The example system supplies two independent physical formats over word memory.
+Headered objects store extent and reference count in two words; variable
+reference and scalar payload words follow. Segregated pairs occupy exactly
+two words with no object header. Their region's format supplies their type.
+Both preserve all eight low-bit alias flavors. Private symbol markers simulate
+reserved free/forwarding bit patterns and cannot be stored as ordinary client
+data. The word vector is hosted backing, not a native memory adapter.
+
+\section{Protection and the family entry}
+
+The caller acquires the collection's protection domain before
+\code{collect(collector, roots)}. It must protect source and destination
+storage, model state, root locations and the family's mutable metadata. Roots
+cover every incoming edge across the selected collection boundary. References
+outside the boundary pass through; this does not discover their outgoing
+edges. No generational or remembered-set completeness claim follows from this
+strong-root entry alone.
+
+\code{collect} and \code{collect-major} are nongeneric lifecycle boundaries.
+They share one invocation wrapper, passing their fixed named family operation.
+The wrapper requires held protection
+and phase \code{:idle} or \code{:complete}, sets \code{:running}, and invokes
+the complete effective \code{collect-body} or \code{collect-major-body} method.
+Only normal return from
+that entire invocation publishes \code{:complete}. It returns zero values.
+Failure custody splits at \code{begin-collection-mutation}: a nonlocal exit
+before the first irreversible change runs \code{abort-collection} and restores
+the previous phase, leaving the heap untouched so the collector may be retried
+or released normally. A nonlocal exit after \code{begin-collection-mutation}
+transitions the collector to \code{:failed} and retains protection; there is
+no rollback of copied bytes or already corrected roots, reentry and ordinary
+release are forbidden, and the host must discard the heap and call
+\code{abandon-protection}. All Threst and hosted adapters must preserve this
+same pre-mutation versus post-mutation boundary.
+
+\code{collect-body} is the family extension point, not an independent public
+runtime entry. Its preconditions include held protection and phase
+\code{:running}. The outer lifecycle boundary covers \code{:before},
+\code{:after} and \code{:around} methods, including an outer method that fails
+after its primary returned. A nontracing family implements its own body on a
+\code{collector} subclass; it need not inherit object-model or tracing state.
+
+A \code{precise-collector} adds the model and supplies the shared strong body:
+prepare, visit roots, drain pending objects through model reference visits,
+then finish. Its visitor loads a reference, asks \code{trace-reference} to
+retain it, and stores only a changed result. \code{next-pending-object} returns
+a retained reference and a separate presence flag. These two operations do
+not prescribe the family's storage representation.
+
+Success leaves protection held so the host can complete its own publication
+and release. Native host release must have its specified noninterruptible
+publication interval. The supplied \code{local-domain} is single-threaded
+hosted protection only; its owner check is not an SMP lock or a safepoint
+implementation. It rejects releasing a failed or running collector. A native
+host must prove its complete acquisition/release behavior, including all
+selected method qualifiers and interruption paths.
+
+\code{domain-owner} is a public accessor for the canonical owner cell.
+An external protection provider publishes and clears that cell through its
+writer; it must not maintain a second owner value. Before uncertain acquisition
+it publishes a non-NIL quarantine identity that authorizes neither mutator
+allocation nor collection. Only a complete stop permits publishing the requested
+collector as owner. Failure retains quarantine and exclusion or restores the
+previous state.
+Release must coordinate reopening the host and clearing the cell in its
+admitted publication interval. The writer's complete effective method must
+preserve this contract and be closed for supervisor execution.
+
+\section{Cheney's state and proof}
+
+The concrete Cheney family binds disjoint equal-size dense bump allocators
+using the exact same model. The collector model must be that model. Both
+allocators are admitted region owners. The destination is empty on entry.
+Their equal capacities prove that copying every allocated source byte fits;
+no source-object enumeration or per-object reservation bound is needed.
+Cold admission also proves request-language inclusion in both directions,
+because the semispace roles exchange. Equal byte capacity alone does not prove
+that a destination accepts every source object span. Incompatible size limits,
+minimum extents or request quanta refuse before binding publication or copying.
+
+For a reference inside the allocated source interval, an existing forwarding
+address rebuilds that reference's flavor at the target. Otherwise the family
+reads its original span, reserves that many destination bytes, copies the
+representation, installs forwarding and rebuilds the reference. References
+outside the interval pass through.
+
+The pending set is exactly the initialized interval from scan to destination
+bump. \code{reference-at} and \code{object-span} advance directly through it.
+An object is copied and scanned once. After draining it, no protected incoming
+reference names source storage. Bulk source reset and role exchange complete
+the collection. Later destination reuse overwrites old forwarding state before
+its memory becomes a current object again.
+
+Space demand is two semispaces plus bounded scalar component state. The
+example forwarding representation reuses two source words; it allocates no
+side forwarding table. Other layouts may provide their own explicitly charged
+forwarding storage. Time is proportional to retained representation bytes and
+visited reference locations, without an allocation-index factor.
+
+\lstinputlisting[caption={The actual Cheney implementation}]{../engine/cheney.lisp}
+
+\section{Mark/sweep's state and proof}
+
+The concrete family binds an allocator, marks and preallocated pending storage.
+First discovery marks the canonical address and pushes the reference together
+with that already decoded address. Aliases share the mark. Popping supplies a
+scan reference for its physical reference locations. The allocator's
+allocation count bounds first discoveries; capacity is checked again on every
+collection because mutator allocation may have occurred since construction.
+Pending storage never grows during collection.
+
+\code{pending-storage} is the domain-bound provider base. Its generic operations
+are \code{pending-capacity}, \code{reset-pending},
+\code{push-pending(storage, reference, address)}, and \code{pop-pending}, which
+returns a scan reference and presence. \code{pending-covers-p(storage, allocator)}
+must return exactly true as a pure, stable cold proof of the allocator's complete
+start geometry and model scan representation. Capacity is a maximum work count,
+separate from its physical byte cost. The collector keeps queued objects valid,
+unretired and unreused until popped or reset. Order is unspecified; duplicate
+addresses may coalesce while pending, but a push after pop schedules work again.
+The capacity proof cannot assume coalescing. A provider has no mandatory debug
+counter or peak slot.
+
+The \code{pending-stack} stores references in a heap-allocated vector; its
+name describes LIFO order, not placement on the machine stack.
+\code{make-pending-storage} chooses compact pool work for a pool allocator;
+its general allocator method uses a reference vector.
+\code{make-pool-pending(allocator)} instead binds exactly one admitted pool and
+uses the same sparse index-set hierarchy as remembered cards, with one gray bit
+per pool cell plus summary words. It uses the supplied address without decoding
+the reference again. Pop clears the work bit and calls \code{reference-at} at
+that known current start. This scan-equivalent reference never replaces a client
+root or changes its alias flavor. Gray work is separate from mark/age state.
+The provider also covers sticky M/S work and promotion into that pool. It does
+not cover the full-generation family's disjoint young regions: that family's
+major-work coverage proof includes Eden, both survivor roles and mature.
+The full family now separates this work from promotion work, as specified below.
+For $N$ pool cells the gray plane has $N$ logical leaf bits plus summary words;
+push and pop follow at most the hierarchy depth. This trades the stack's
+constant-time operations for smaller backing, without a per-object reference
+array. The compact provider is the pool default. Its complete execution cost,
+including scan-reference reconstruction, must still be measured.
+
+The allocator supplies \code{next-allocated(cursor)} returning a reference,
+the next cursor and presence. It permits removing the current allocation.
+Sweep invokes \code{reclaim-unmarked}. Its default method releases each
+unmarked allocation through \code{release-object}; a mark-region allocator
+reclaims lines in a batch. Neither builds a replacement heap or a second
+allocation inventory.
+
+The first allocator is a segregated fixed-cell pool. Its free chain occupies
+free cells, and enumeration walks cells using the model's free representation.
+Cold construction verifies that the stride fits
+\code{free-cell-minimum-span} before formatting any cell. Allocation pops the
+free chain; release formats a cell and links it back. Reserved cells must be
+initialized before any collection or further allocation can intervene.
+
+Default marks use one bit per pool cell. They do not require four bits per
+heap granule. A model-owned header mark provider can replace them if it also
+preserves extent decoding and correctly clears the whole admitted geometry.
+Both marks and pending storage bind to the protecting domain during cold
+validation. Sharing them across independently protected domains is rejected:
+a nested collection could otherwise clear another run's live marks or work.
+
+For a pool of $N$ cells, default auxiliary storage is $N$ mark bits and
+$N$ gray bits plus the gray hierarchy summaries. An explicitly selected
+reference stack instead retains up to $N$ references. The pool's existing free-cell words
+are not additional allocated-object headers. Cell slack, the client's object
+headers and host vector representations remain real costs. Stack capacity is
+a property of this concrete traversal; other tracing strategies require their
+own implementation. Marking visits retained edges once; reset and sweep walk
+the selected mark/cell geometry.
+
+\section{Region-age nursery collection}
+
+This implemented family has Eden, two survivor buffers and a nonmoving mature
+pool. All share one model and protection domain. A minor selects Eden and the
+current survivor buffer. Reachable Eden objects copy into the empty spare;
+reachable previous survivors promote into mature cells. The old survivor is
+retired and the survivor roles exchange. Region membership supplies this
+specific aging policy; there is no object-age table. This is not a protocol
+for every generational collector.
+
+Generational collection must cover old-to-young stores; Appel discusses store
+lists and modified pages as incoming-root evidence, as well as Cheney's
+copied interval as pending work.\footnote{Andrew W. Appel, \emph{Simple
+Generational Garbage Collection and Fast Allocation}, 1988 revision,
+\url{https://sites.cs.ucsb.edu/~ckrintz/racelab/gc/papers/appel88simplegen.pdf},
+pp.~3--6.} The region-age policy and fixed-cell mature binding here are this
+engine's concrete choices, not claims of implementing that paper's full system.
+
+\subsection{Two routes and two frontiers}
+
+\begin{tabular}{P{39mm}P{55mm}P{55mm}}
+\toprule
+Source & Retention destination & Required capacity bound\\
+\midrule
+Eden & Empty survivor-to & Eden's used byte extent.\\
+Previous survivor-from & Mature pool cells & At most survivor-from's allocated
+count, including pending slots for those new promotions.\\
+\bottomrule
+\end{tabular}
+
+Every young buffer has an enforced request language. Eden's possible object
+spans are accepted by both physical survivor buffers; each survivor's possible
+spans are accepted by mature storage. Both future routes are proved at cold
+admission, including minimum extents and request quanta as well as maxima.
+Survivor capacities agree and each can contain all of Eden. These checks are
+cold. Before any copy or root correction, each minor checks an empty spare,
+free promotion cells and pending capacity against the previous survivor count.
+It does not charge Eden objects against mature capacity or previous survivors
+against spare bytes. The minor-only family fails closed on an insufficient
+bound. The full-capable family can select its full operation before minor work,
+as described below.
+The default promotion work covers the mature pool with gray bits. Its
+capacity is the pool cell count. A selected reference stack must cover the
+actual promotion bound; equal survivor byte extents alone do not establish
+equal object-count bounds.
+
+Forwarding in each source proves first discovery. The survivor destination's
+initialized interval is its scan frontier. New mature copies enter an explicit
+bounded pending storage: mature allocation may fill arbitrary free-list holes,
+so a numeric mature frontier cannot identify just those new copies. Existing
+mature objects do not enter this storage merely because they occupy mature
+storage. Scanning either frontier can extend both; the strong loop drains them
+to closure. Rebuilding retains the encountered reference's alias flavor.
+
+\subsection{Actual writes and incoming evidence}
+
+The model mixin \code{remembering-model} binds object cards to its actual
+mature allocator. Mutator pointer stores use \code{mutator-store-reference};
+collector repairs use the primitive store. The supplied constructors and
+public reference-field setters call this mutator entry, including direct
+mature initialization. The barrier records a mature cell before the physical
+store, conservatively regardless of its value. A partly visible failing store
+cannot lose incoming evidence. Mutator writes are excluded while protection
+is held.
+
+Locations remain opaque. The model's \code{reference-location-address}
+translates a location to the physical address used by the card geometry. The
+word client's address-to-location encoder is used consistently by constructors,
+setters and scanners; an alternate negative-fixnum codec exercises all of them.
+Interpreting an arbitrary location token as a byte address is not admitted.
+Raw physical reference stores by other clients require their own barrier
+admission; the framework cannot infer them from payload writes.
+
+The card owner belongs to this one generation family, even when other
+collectors use the same protection domain. Sharing one relevance set between
+different young boundaries would let one minor discard another's evidence.
+Cold attachment seeds existing mature allocations, so fields initialized
+before barrier attachment remain covered.
+
+\subsection{Remembered-storage protocol}
+
+\code{remembered-storage} binds one allocator and one family. Cold
+\code{remembered-covers-p} proves complete start coverage for both epochs,
+including future allocations. \code{remember-store} maps a physical field
+address to its containing object; this geometry belongs to the provider.
+\code{set-remembered} updates a known start in either named epoch;
+\code{next-remembered} removes a start and returns a separate presence flag.
+\code{remembered-empty-p}, \code{clear-remembered} and
+\code{rotate-remembered} complete the epoch interface. Rotation requires empty
+incoming storage. Duplicate sets coalesce; enumeration order is unspecified.
+All operations execute under the established mutator/collector protection.
+The provider must neither allocate during these operations nor silently drop
+entries on exhaustion. Free-cell entries may survive until enumeration; the
+family checks current allocation state before scanning them.
+
+The stock object-card provider owns two sparse index hierarchies. Families
+access neither hierarchy slots nor their capacity fields. An independent test
+provider, in a separate package, uses dense bit vectors and descending
+enumeration through public operations only. Both minor/full generation and
+sticky graph oracles execute with it. This establishes storage substitution
+for this two-epoch, known-start contract; it does not establish arbitrary
+concurrent barriers or per-target-region remembered sets.
+
+\subsection{Sparse epochs and current allocations}
+
+The remembered set has separate active and incoming sparse bit hierarchies.
+At minor entry their roles exchange; the incoming population is drained while
+repaired old objects rebuild the active set only when a resulting field still
+points to survivor-to. During collection, \code{remembered-p} observes the
+active set; it is not an absence proof for unconsumed incoming evidence.
+New promotions are scanned after incoming enumeration.
+Reusing a free mature cell clears both sets' old membership before its new
+copy is published. This prevents a stale cell entry from causing that new
+promotion to be scanned as an old incoming source. Unreachable mature objects
+may conservatively retain young objects in a minor; mature liveness needs the
+major proof.
+
+Each hierarchy has one leaf bit per mature cell and one summary bit per
+nonempty child word, recursively. Empty traversal reads the root word only;
+it does not sweep the whole mature bitmap. A dirty visit or update touches at
+most the tree depth. Storage uses fixnum-width words, capped at 32 bits, so
+bit updates do not require bignum allocation. For word width $w$, two trees
+cost approximately $2Nw/(w-1)$ payload bits for $N$ cells, plus rounding,
+arrays and bounded component records. Promotion work is separately charged
+to its actual selected provider. This is remembered-edge storage for
+this family, not a universal allocation index or per-granule state encoding.
+
+Bulk reset calls \code{retire-region(model,base,used-limit)} before reuse,
+letting the representation retire its own auxiliary state without prescribing
+an object-by-object walk. The example formats have no such side state.
+
+The minor-only profile is exclusive and strong, with bounded-size young objects
+and one mature pool. The full-capable subclass below adds automatic escalation;
+variable-size mature routing, other aging policies and concurrent incoming
+evidence remain requirements.
+The separate sticky family below retains survivors in place.
+
+\section{Full collection of the region-age family}
+
+\code{full-copying-generation} extends this family with a full operation.
+Ordinary \code{collect} compares current free mature cells with the gross
+previous-survivor count. If that bound fits, it performs the minor. Otherwise
+it invokes the complete effective \code{collect-major-body} operation before
+card rotation, forwarding, reclamation or root correction. This is a decision
+under the same held protection and running lifecycle, not an attempt to catch
+and recover from a failed minor. The major may still reject its exact live
+capacity bound. Explicit \code{collect-major} always selects the full operation.
+Either route holds
+the same family and domain through marking, old reclamation, young evacuation
+and completion. It does not nest independently releasable collectors.
+
+The first phase traces all three populated regions from external roots.
+Its borrowed marking visitor has no lifecycle or authority cells. It visits
+model fields without correcting references or touching cards. In particular,
+it does not call the copying family's card-maintaining object scanner.
+Dirty old objects are not full-collection roots: an unreachable old/young
+cycle must die. Young-to-old paths are traced, so an old object reachable
+only through a young object survives.
+
+Let $C$ be mature cell capacity, $L_O$ the marked old population and $L_S$
+the marked previous-survivor population. Before releasing any old cell,
+the operation proves $C-L_O\ge L_S$. It also checks an empty spare, settled
+incoming-card epoch and a nonempty bounded marking queue. These checks cover the following evacuation's
+ordinary capacity prerequisites. Marking drains completely before its work
+storage is reused. Insufficient capacity fails under held protection.
+
+The allocator then releases unmarked old objects. Evacuation uses the exact
+$L_S$ proof for promotion capacity, rather than charging unreachable survivor
+objects. For example, three survivor allocations with only one live object
+need one mature cell after sweeping. External roots are enumerated again;
+the remaining old incoming objects and the two evacuation frontiers are
+drained as in a minor. Every surviving old object was proved reachable in
+the first phase. Newly promoted objects are scanned regardless of old mark
+bits, which describe only the pre-promotion population. Both card planes are
+cleared when a cell is reused.
+
+The external root provider must support both passes over stable locations
+under the same protection. Root storage cannot disappear through this
+collection's movement or reclamation. This is a provider admission obligation,
+not a collector-owned root snapshot. References outside the full three-region
+boundary pass through; their incoming fields must be supplied as external roots.
+
+Default full marking adds one bit per allocation quantum in Eden and each
+physical survivor buffer, plus one bit per mature cell. Only valid object
+starts are marked; the young bitmaps are not allocation inventories. Their
+sizing and coverage use the extent's possible starts even when an allocator supplies a
+tighter object-count upper bound through \code{allocation-capacity}. Clearing
+these maps costs their whole geometry. A model-owned mature mark provider may
+replace its bitmap. These maps belong to the full subclass: standalone Cheney
+and minor-only families do not carry them. If young capacities are $B_E,B_S$
+bytes, allocation quantum is $q$ and mature capacity is $C$, their default
+payload is $B_E/q+2B_S/q+C$ bits, plus rounding and provider records. The default major queue has 64 reference entries, independent of heap size;
+\code{:marking-work} selects an alternative. The default promotion work is a
+mature pool gray provider. An explicit \code{:pending} without
+\code{:marking-work} retains the older shared-provider option; the two uses
+are serialized. Cards and physical heap capacity remain separately charged.
+
+When a first mark finds the major queue full, the visitor records a deferred
+rescan instead of pushing. It never claims that the object was scanned.
+After draining queued work, a deferred pass enumerates current allocations in
+Eden, current survivor and mature, scanning marked objects. Any further first
+marks either queue work or request another pass. Reclamation starts only when
+both queued work and deferred passes finish. Termination follows from a finite
+protected population and monotonic first marks: every newly requested pass
+accounts for a new discovery. With $N$ objects and $E$ fields, a conservative
+worst-case bound is $O(N(N+E))$; this is a memory/time tradeoff, not a claim of
+linear tracing under arbitrary overflow. Scanning callbacks must permit repeat
+visits. The independent graph tests run with a one-entry queue to exercise the
+fallback. Neither the queue nor the scalar rescan flag allocates during tracing.
+A lawful provider may cover several disjoint regions in the same domain;
+live-population counters derive from address membership, not provider identity.
+
+\code{make-generation-pending(eden, survivor, spare, mature)} supplies a
+selectable sparse gray provider for all four physical allocator identities.
+Its ordinal slices stay attached to those identities across survivor role
+exchange. Young slices cover the extent's possible $q$-aligned starts;
+the mature slice covers actual pool cells. These are geometry bounds, not
+\code{allocation-capacity}: a tighter object-count bound cannot identify
+variable-size objects' possible start positions. Only previously enqueued
+current starts can pop, using the model's \code{reference-at} scan representation.
+The slices follow constructor order, independent of physical address order or
+gaps between admitted regions.
+
+This provider includes both survivor slices even though the spare is empty at
+entry. Its leaf bound is $B_E/q+2B_S/q+C$ bits plus sparse summary words and
+bounded region/prefix records; the family's simultaneous work bound remains
+the current Eden, survivor and mature allocation counts. Marking drains before
+old reclamation; work resets before young evacuation and drains again before
+source retirement and survivor exchange. No queued start is reinterpreted
+after movement or reuse. This all-region provider remains optional; it is no longer the full-family default.
+
+An error after old release, copying, root repair or retirement still poisons
+the same family and retains protection. Successful completion publishes only
+after the entire effective major body, including outer method qualifiers,
+returns normally. There is no recovery by releasing a partially changed heap.
+
+\section{Sticky mark/sweep generations}
+
+Region-age copying is not the only generational shape. Blackburn and McKinley's
+Immix paper evaluates both mark/sweep and Immix with sticky-mark in-place
+generations, using remembered modified old objects.\footnote{Stephen M. Blackburn
+and Kathryn S. McKinley, \emph{Immix: A Mark-Region Garbage Collector with Space
+Efficiency, Fast Collection, and Mutator Performance}, PLDI 2008,
+\url{https://www.steveblackburn.org/pubs/papers/immix-pldi-2008.pdf},
+Section~5.3.} The implementation here is a fixed-cell sticky mark/sweep family;
+it does not implement Immix's line/block reclamation or opportunistic movement.
+
+\code{sticky-mark-sweep} extends mark/sweep with an exclusively bound
+\code{sticky-pool-allocator}, persistent facts and object cards. At a settled
+boundary, mark~1 denotes an old allocation and mark~0 a current young
+allocation. Retained young objects become old without moving. All existing
+allocations are seeded as young during cold activation, including allocations
+made after an earlier barrier attachment. Revalidation preserves established age.
+
+\subsection{Birth belongs to the allocator}
+
+Pointer stores alone cannot record births: a pointer-free object may execute
+no such store. The pool invokes the complete effective
+\code{prepare-pool-reservation} hook on a known free cell before unlinking it
+or increasing its allocation count. The sticky hook resets that address's fact,
+clears stale card membership and records its birth. It admits only mutator
+reservations outside collection; this nonmoving family has no allocation route
+inside its marking or sweeping epoch. OOM and invalid requests do not run the
+hook. \code{make-pool-allocator}'s cold \code{:class} option supplies the
+specialized pool without another free-chain implementation.
+
+Preparation must not allocate, reenter allocation, or alter the pool's head,
+count or free links. A failure in any hook qualifier leaves the actual cell
+free. Partly written side evidence must remain safe for a free cell; collection
+checks the free representation before asking its mark provider. This is a
+before-publication failure boundary, not rollback for arbitrary outer
+\code{reserve} methods or client formatters that fail after reservation.
+
+The fact provider must admit \code{birth-marks-cover-p} and implement
+\code{clear-object-mark}. Its law covers free/uninitialized storage and the
+client's later formatter preserving mark~0. The default bitmap clears one bit.
+The header-provider test leaves a free symbol sentinel intact, relying on its
+admitted extent formatter to publish a clear header bit; it never interprets
+that sentinel as an initialized integer header.
+
+\subsection{Sparse minor work and the entry-age partition}
+
+The active sparse plane combines birth cells and actual mutator-dirty cells.
+The second plane starts empty. Before making any new mark, preparation drains
+active: current old dirty sources seed pending scan work, while current young
+cells enter the newborn plane. Stale evidence for free cells is discarded.
+Finishing this partition before root tracing preserves entry-age meaning and
+prevents a newly marked young object from being scanned twice through its card.
+Dirty young objects are never roots merely because they have been written.
+
+Roots first-mark young objects. The inherited tracing loop skips marked old
+references, but scans each seeded old source and each first-marked young object.
+If $O_D$ is the entry-old dirty population and $Y_R$ the retained young
+population, they are disjoint and $O_D+Y_R$ is at most the current allocation
+count. That count bounds pending capacity before any epoch mutation. Scanning
+old sources may conservatively retain young objects through unreachable old
+objects; a minor does not prove old liveness.
+
+Minor sweep drains only the newborn plane, releasing unmarked cells and
+leaving marked survivors old. Both planes are then empty. It does not enumerate
+the whole pool, clear the full mark geometry or scan clean old objects. For
+$N$ cells, the default state is $N$ mark bits, the two sparse bit hierarchies
+already described, and at most $N$ preallocated pending references, plus bounded
+component records. There is no separate age table or young-object vector.
+Minor work depends on recorded births, dirty old sources, retained young edges
+and hierarchy depth, rather than total mature occupancy.
+
+\subsection{Full proof and failure custody}
+
+The full operation clears marks and traces external roots through the whole
+pool, ignoring dirty/birth objects as roots. The allocator sweeps all current
+allocations; unreachable old/young cycles die. All surviving allocations are
+old and the active evidence plane is drained. This full operation pays for
+clearing facts and walking pool geometry. It uses the same family lifecycle
+and protection boundary as a minor. Unknown failures after marking, scan,
+release or an outer completed body retain failed custody.
+
+Persistent facts and the allocator regime cannot be reset by an unrelated
+collector between minors. Cold admission rejects that sharing, including
+claiming a pool already used by another ordinary collector. Ordinary transient
+mark/sweep consumers can still share their own storage serially. Compatibility
+checks precede publishing these claims, so refusing an unsupported birth
+provider does not prevent a later valid admission on an otherwise untouched pool.
+
+\section{A Threst hosted root binding}
+
+The optional \code{clamsara/threst-hosted} system supplies one serialized host
+profile. Cold construction owns an actual Threst model scheduler and its domain.
+\code{collect-hosted} requests and settles its stop, then borrows the established
+root coverage through Threst's owned visitor. That visitor invokes the complete
+public \code{collect} or \code{collect-major} operation only after Threst
+authenticates the active loan against the domain's exact stop handle. This
+constant-size ownership query runs once before entering the family, rather
+than scanning root membership on every access. Root mapping forwards
+the existing location tokens directly; load/store repair the actual model root
+cells. Both major root passes use the same loan. The adapter creates no root
+snapshot, per-root wrapper or fresh callback closure.
+
+The outer host entry covers acquisition, the whole visitor effective method
+and release. Success requires the borrow receipt, a returned family invocation
+and established release postconditions: the original handle is released,
+the owner is clear, the family is complete and no loan remains. The outer
+entry keeps its state fenced until the complete release method returns.
+A failed or unknown exit quarantines the canonical owner
+cell, fencing both mutator allocation and escaped direct collection even when
+the family had already returned \code{:complete}. A repeated visitor primary
+is rejected before a second collection. Returned handles remain retained; a
+generation already released before an outer failure is recorded as released.
+
+This profile requires one exclusive event-driving caller across the complete
+invocation, including release qualifiers and reentrant callbacks. It admits
+no continuing providers and uses the model's unsigned 16-bit root values.
+It does not provide native context/rootmap or atomic release admission, a raw
+scheduler fence, administrative recovery or refill-driven allocation.
+
+The separate \code{clamsara/threst-hosted-allocation} binding adds a serialized
+word-client allocation interval. A cold context owns a persistent caller root
+bank; constructors borrow mutable input vectors only on a capacity miss.
+These caller locations are an additional host root provider, distinct from
+Threst's authenticated actor selection. Moving collection repairs them in place.
+The constructors retry the original formatters through the current family route
+and public mutator write ingress, then publish the completed result into an
+explicit caller root slot before clearing the borrow. Formatting and publication
+fence ordinary collection entry. Sticky refill permits one minor and one full
+operation; other families permit one normal operation, including the full
+generation's existing internal escalation. Exhaustion returns bounded OOM;
+unknown exits quarantine without rollback. This establishes a hosted interval
+only; native interruption, root lifetime and publication admission remain open.
+
+\section{GenImmix: direct promotion and mark-region storage}
+
+\code{make-genimmix(nursery, mature, barrier)} composes a bounded bump nursery,
+an \code{immix-allocator}, a dirty-object write barrier, two admitted mark
+providers, and bounded tracing work. The default work capacity is 64 references;
+\code{bounded-marking} is also used by the existing full copying generation.
+Its queue-overflow rescan and termination argument are shared code, not a
+second tracing implementation. The allocator also composes with ordinary
+mark/sweep through \code{reclaim-unmarked}.
+
+\paragraph{Storage contract.}
+The mature allocator owns a start bitmap, an unavailable-line bitmap, one line
+scratch bitmap, and an evacuation-candidate bitmap. Its default grain is
+$\max(16,\hbox{model quantum})$ bytes, lines are 256 bytes, and blocks are
+32\,KiB. Requests must be multiples of the grain and fit a block; admission
+rejects incompatible nursery request languages. There is no hidden rounding
+or fabricated padding object. A caller needing 24-byte objects must select
+8-byte grain and account for its larger metadata. There is no large-object
+route in this binding; requests exceeding a block are rejected.
+
+Allocation bump-allocates within a leased free line run, then searches for a
+fitting run within a block. An object may cross lines but not blocks. OOM leaves
+allocation state unchanged. Enumeration uses actual start bits and obtains
+scan references through the model, including headerless segregated formats.
+Batch reclamation marks retained extent lines and removes dead starts in one
+inventory walk, then retires free line ranges and publishes reusable lines.
+Packed searches skip empty start ranges and whole runs of line bits.
+Dead bytes sharing a live line remain allocator slack. Forwarded sources are
+unmarked, so reclamation never reads their overwritten extent as a live header.
+
+\paragraph{Coarse and exact barriers.}
+\code{write-barrier} owns the allocator binding and cold coverage proof.
+\code{remember-store} records provider-specific evidence before a client store;
+\code{bind-write-barrier} seeds preexisting allocations. Exact-object
+\code{remembered-storage} retains its two-epoch set/clear protocol.
+\code{dirty-object-barrier} exposes conservative \code{map-dirty-objects}
+and \code{clear-dirty-objects} operations without prescribing card geometry.
+The stock \code{immix-block-barrier} and \code{immix-line-barrier} record
+one bit per mature block or line respectively. Both enumerate current starts
+overlapping dirty regions. The line provider also checks the preceding current
+start within the same block for an object crossing into the dirty line; it
+never decodes an interior or retired start. Adjacent dirty regions are joined,
+and an object overlapping separated dirty runs is scanned once per invocation.
+The managed Maclina runtime uses the line provider: 512 bytes of dirty bits for
+512 KiB of mature space with 128-byte lines (excluding host object headers).
+Neither provider clears an individual object from a shared card. One dirty
+epoch suffices because every successful GenImmix minor empties its nursery.
+Copies and collector repairs use raw stores; dirty bits clear only after
+repair and nursery retirement.
+
+\paragraph{Admission before movement.}
+Both collection paths first close a read-only trace. A minor traces nursery
+objects from external roots and dirty mature objects; a major traces both
+regions from external roots only. Work overflow rescans marked current
+objects in the selected regions, draining newly queued work after each rescanned
+object so the bounded frontier stays available throughout recovery. A major
+does not retain an unrooted old/young
+cycle merely because its old member is dirty.
+
+\code{immix-promotion-fits-p} simulates the marked nursery's exact request
+sequence in inventory order using the existing line scratch map and the same
+hole search as allocation. A minor includes the existing bump suffix; a major
+uses prospective line occupancy after unmarked mature reclamation. The plan
+changes no roots, payload or allocation inventory. An unsuccessful minor plan
+selects a major before movement. An unsuccessful major plan fails under held
+protection before reclamation or copying. This is an exact prediction of the
+specified placement policy, not a bin-packing optimum over arbitrary reorderings.
+
+After a successful plan, the major reclaims dead mature objects if applicable.
+The family eagerly promotes marked nursery objects in the proved inventory
+order, capturing each source extent before installing forwarding. This avoids
+both a per-object destination table and a pessimistic largest-object bound.
+A second traversal repairs roots and fields using forwarding. A minor skips
+repair and mature-mark clearing when no nursery object was promoted; nursery
+retirement and dirty-evidence clearing still run. A major skips repair and its
+final sweep when no object was promoted and mature evacuation is disabled:
+the first closure and sweep are already final.
+An empty nursery also needs no prospective placement map. Optional mature
+movement never competes with mandatory nursery promotion for capacity.
+
+\paragraph{Opportunistic mature evacuation.}
+After promotion, \code{select-evacuation-candidates} selects partially occupied
+mature blocks having at most half their lines unavailable. The family asks
+\code{evacuation-candidate-p} without inspecting the allocator's candidate map;
+a specialized CLOS policy may select a different subset or none. Those blocks cannot be destinations.
+The repair traversal copies an unmarked, movable candidate object when a
+noncandidate line run fits it; otherwise it marks the source in place.
+\code{evacuation-permitted-p} permits model-owned pinning of mature objects.
+Nursery objects must remain movable through promotion. Marks apply only to
+retained objects, so bounded-work rescans do not scan forwarding payload.
+The cold \code{moving-marks-cover-p} proof requires that the mature mark provider
+remain queryable at forwarded source starts and report them unmarked; mere
+address coverage does not admit incompatible header marks. Nonmoving bindings
+need only the ordinary mark contract.
+The final batch reclamation removes moved source starts and returns free lines,
+including the free portions of partially evacuated source blocks.
+
+This is a serialized GenImmix variant with a read-only admission pass and
+simple sparse-block selection. It does not implement the paper's tuned
+histograms, parallel allocation, overflow allocator, or a large-object space.
+No dedicated copying reserve or nursery semispace is held. Bump suffix and
+line fragmentation are real slack; no worst-case two-percent bound on that
+slack is claimed. The source mechanism follows the Immix paper's mark-region
+and opportunistic-copying design, not its reported performance results.
+
+\paragraph{Measured scope.}
+\code{test/genimmix.lisp} exercises both physical formats, variable-sized graph
+oracles, one-entry work saturation, old-to-young edges, alias preservation,
+spanning lines, mixed-size promotion, fragmented refusal, and partial evacuation
+with mark-in-place fallback. The complete-engine Snowgrave entry also executes
+GenImmix nursery promotion, mature evacuation, overflow and final reclamation.
+This is hosted execution evidence; Mezzano remains deferred.
+
+The retained-data census in \code{tools/genimmix-bench.lisp} includes physical
+CLOS storage, vectors, roots and both mark providers, with a nursery of one
+eighth of the heap. At 16-byte grain it measures approximately 1.84\% for a
+1\,MiB heap and 1.66\% for 16\,MiB; at 8-byte grain it exceeds 3\%.
+There is no separate reserve charge in this profile. These measurements do not
+prove total code/stack overhead or useful-payload efficiency; tiny semantic
+fixtures are not budget-admitted deployments. The benchmark reports warmed
+host allocation separately, without claiming native stack placement.
+
+\paragraph{Performance verification.}
+The reproducible matrix in \code{tools/genimmix-performance.lisp} times warmed
+hosted CLOS execution separately from setup and graph validation. It reports
+five batch samples, host allocation, object scans and copies, and rejects an
+unexpected major during the minor-turnover cases. Comparisons with the existing
+pool generation use the same 32-byte objects and total backing; their mature
+capacities differ (seven eighths versus one quarter of that backing), so these
+are family-profile comparisons, not interchangeable mature allocators.
+
+On a Ryzen 5 3600 pinned to one logical CPU, statistical profiling of the
+configured 4096-object major attributed about 59\% of samples to tracing and
+33\% to repeated live-line construction. The packed mark clearing fix was
+already present. The next changes address shared mechanisms: productive
+bounded-frontier recovery, one-pass Immix reclamation, packed inventory searches,
+and declared integer/vector operations in mark storage, pending storage and
+the simulated object model. None adds retained metadata or grows the frontier.
+GenImmix also avoids repair when nothing moved.
+
+Five-batch hosted medians on SBCL 2.6.9.254, before and after these changes:
+
+\begin{tabular}{P{80mm}P{30mm}P{30mm}}
+\toprule
+Case & Before & After\\
+\midrule
+GenImmix, 4096-object chain, 1 MiB & 6.217 ms & 1.973 ms\\
+GenImmix, layered graph, 64 work entries & 14.091 ms & 3.707 ms\\
+GenImmix, layered graph, one work entry & 101.000 ms & 2.800 ms\\
+Pool generation, layered graph, 64 entries & 5.034 ms & 3.444 ms\\
+GenImmix, 256 live objects, 64 MiB & 8.222 ms & 0.160 ms\\
+\bottomrule
+\end{tabular}
+
+All layered graphs contain 4096 objects in 1\,MiB backing. The shared recovery
+fix reduces pool-generation scans from 9341 to 6144; GenImmix's one-entry case
+falls from 147198 to 4128 scans, including its avoided repair pass. Regression
+checks restore the original recovery function in isolation and reject its scan
+counts for both families. General worst-case quadratic recovery is still
+possible; these results do not prove a bound for arbitrary graphs.
+Sparse pool inventory still scans physical cells, and coarse dirty blocks
+still cause conservative scanning. These are simulated-heap measurements,
+not application throughput or native Mezzano latency.
+
+Snowgrave performance must distinguish source-core lowering from configured
+execution.
+
+\code{close-source-unit} alone is an intermediate with selectors;
+\code{bind-entry} specializes a live component graph and rejects unresolved
+method selection. Timing a closure returned by the first stage does not measure
+the intended dispatch-free entry. The separate configured benchmark admits
+explicit component roles and must verify that execution cannot fall back to
+source-core generic or slot selectors. No selector optimization is substituted
+for configuration specialization.
+
+The configured benchmark uses \code{bind-entry} with sealed component roles and
+poisons every generated source-core generic and slot selector during warmup,
+timing and graph verification. After the shared fixes, the configured
+4096-object major measures approximately 1.31\,ms versus 4.71\,ms before;
+the 256-object evacuating major in 16\,MiB measures 0.63\,ms versus 2.70\,ms.
+The empty-nursery minor remains about 6--7\,$\mu$s. Every configured measured
+batch asserts exactly zero host allocation before CSV rounding. These are
+direct configured calls, not measurements of the intermediate selectors.
+The optional \code{CLAMSARA\_PERF\_PROFILE=1} mode profiles each configured
+entry separately from timed samples, with the same selector poisoning and
+post-profile graph validation. Frequency and other machine activity were not
+controlled; reported differences are fixture measurements, not latency guarantees.
+
+
+A subsequent profile found scalar sequence counting responsible for about half
+of the evacuating major. Declaring the existing simple-bit-vector line storage
+permits packed word counts. Immix start validation now obtains alignment and
+index from one integer division. The shared sparse-index implementation also
+reuses selected word facts when popping and clears whole nonempty leaf words;
+it skips empty ranges without allocating another plane. Both pending work and
+remembered epochs use those operations.
+
+With a fresh paired baseline after the first repair, configured medians changed
+from 1.319 to 1.160\,ms for the 4096-object GenImmix major, 0.626 to 0.271\,ms
+for its evacuating major, and 6.380 to 2.093\,$\mu$s for the empty minor.
+Configured pool mark/sweep changed from 2.120 to 1.821\,ms and sticky major
+from 2.181 to 1.881\,ms, each retaining the same 4096-object chain in 1\,MiB.
+All 25 configured timing batches asserted zero allocation with selectors
+poisoned. Hosted 4096-entry publish/reset cycles changed from 0.708 to
+0.341\,ms for pool pending storage and 0.760 to 0.357\,ms for object cards;
+ordinary hosted CLOS collection results were mixed. The shared-storage tools
+retain these distinctions and check both collector and provider behavior.
+Short-operation timing calibration now spans at least 10\,ms rather than one
+clock tick. These changes add no retained fields or arrays.
+
+The configured compiler must preserve shared helper calls: blanket forced
+inlining caused the minor entry's cold compilation to exhaust a 2\,GiB host
+heap. Removing that proclamation preserves direct specialization without
+expanding the helper graph into every caller. This compiler-memory finding is
+separate from runtime collector storage or native deployment admission.
+
+\input{chapters/raw-memory}
+\input{chapters/concurrency-fastpath}
+
+\section{Framework acceptance and memory contract}
+
+The required framework targets are Claimore, GenImmix, Iso and G1. They are
+acceptance cases for composition, not aliases for existing families.
+A new subclass whose body independently implements an entire collector does
+not by itself establish reusable mechanisms. The table below identifies the
+required cooperating mechanisms and current gaps. GenImmix now has hosted
+mechanism evidence described below; the other targets remain unimplemented.
+
+\begin{tabular}{P{23mm}P{125mm}}
+\toprule
+Target & Required mechanism and executable acceptance case\\
+\midrule
+Claimore & Owner-local nursery, maintained coarse relations and root/incoming
+coverage, MGC whole-unit release, precise OVC movement/correction, and mature
+hierarchy/reclamation. Exercise MGC and OVC on the same changing object graph;
+compare against a precise oracle and test publication across the nursery
+boundary. The existing v16 nursery contract is a design input, not SANE
+implementation evidence. Its staged payload/map costs must be redesigned or
+refused under the new budget.\\
+GenImmix & Copying nursery composed with actual line/block mature allocation,
+mark-region reclamation and opportunistic evacuation. Exercise partially live
+blocks, objects spanning lines, promotion holes and a full collection. A
+fixed-cell pool is not an Immix allocator. Implemented by the hosted
+GenImmix family above; native deployment and total-space admission are separate.\\
+Iso & Request-private visibility, transitive publication before exposure,
+selective movement and request-local collection. Publish a cyclic private
+closure, mutate public-to-private edges, and finish one request while unrelated
+mutators continue. An exclusively stopped single domain is insufficient.\\
+G1 & Region sets, per-target incoming evidence, young/mixed evacuation,
+concurrent marking with its snapshot barrier, and capacity/evacuation-failure
+handling. Exercise an old region joining a mixed collection, references from
+unselected regions, and mutator interleavings during marking. A four-region
+nursery with a nonmoving mature pool is insufficient.\\
+\bottomrule
+\end{tabular}
+
+The GenImmix mechanism follows Blackburn and McKinley's Immix paper,
+Sections 3--5, including its generational evaluation.
+The Iso requirements follow Qiu and Blackburn, \emph{Iso: Request-Private
+Garbage Collection}, PLDI 2025, Sections 2--4,
+\url{https://www.steveblackburn.org/pubs/papers/iso-pldi-2025.pdf}.
+The G1 requirements follow Oracle's \emph{Garbage First Garbage Collector
+Tuning}, description and marking phases,
+\url{https://www.oracle.com/java/technologies/g1gc.html}.
+These sources define target behavior; their results are not engine measurements.
+Claimore's local reference is \code{paper-v16/chapters/claimore.tex}; its nursery
+scope must not be represented as completion of the mature design.
+
+The engine owns protection and whole-operation failure containment. A family
+owns discovery, movement, reclamation order and termination. Representations
+own layout and reference repair; allocators own placement and allocation
+inventory; metadata providers own their physical facts and epochs. The shared
+precise traversal is optional. Its public \code{prepare-collection},
+\code{scan-object}, \code{next-pending-object}, \code{drain-pending}, and
+\code{finish-collection} operations permit external authored families without
+private symbol access. These operations do not imply that arbitrary tracing,
+movement and barrier policies can be combined: each required family above must
+supply and test the missing cooperation contracts. No future metadata plane
+may become mandatory for families that do not consume it.
+
+The collector metadata and work overhead ceiling is two percent of the active
+client-usable heap:
+\[
+  50(A + S) \le H_{\mathrm{active}},
+\]
+where $H_{\mathrm{active}}$ is committed client-usable heap capacity
+(excluding algorithmic copy reserve and uncommitted virtual address space on
+sparse 16\,TiB+ heaps), $A$ is physical auxiliary storage (fixed components,
+metadata bitmaps/tables, and peak nonstack work buffers/packets), and $S$ is
+peak actual stack consumption attributable to the collector. Algorithmic copy
+reserve and fragmentation headroom $R$ (such as Cheney's destination
+semispace, a copying nursery's survivor semispace, or Immix line slack) are
+inherent properties of each collector family and are reported separately
+rather than conflated with metadata overhead $A$. Shared physical backing is
+charged once; separate backing is never hidden by logical aliasing.
+Object-format overhead and allocator slack must be identified alongside these
+charges when comparing with useful application payload. Counts of logical bits
+alone are insufficient. A configuration exceeding its stated metadata bound
+is not budget-admitted, even when its semantic tests pass. Tiny semantic
+fixtures do not establish a deployment budget.
+
+Actual stack scratch is permitted only with target evidence of stack placement,
+a nonescaping lifetime, a bound on every path including nesting and failure,
+and sufficient available stack after guard/headroom allowance. A
+\code{dynamic-extent} declaration alone is not evidence. No actual-stack work
+provider is currently admitted. Heap-backed LIFO work is charged to $A$.
+Moving work onto the stack cannot conceal its cost or permit overflow.
+
+The optional \code{clamsara/storage-audit} system counts retained data on SBCL,
+including actual vectors and instance slot storage, with identity deduplication.
+Unknown physical object kinds refuse. \code{check-budget} checks explicit byte
+charges using integer arithmetic; it does not discover an omitted scratch,
+root, code or stack charge. The diagnostic excludes shared host code and global
+symbol infrastructure. It is a retained-data measurement, not a total deployment
+or peak-stack certificate. \code{tools/engine-storage.lisp} reports both the
+auxiliary/backing fraction and the stricter reserve-inclusive fraction; only the
+latter is tested against the conservative total-space rule.
+
+Mezzano execution is deferred for this work. Hosted semantic, composition and
+memory evidence must be completed without presenting a native installation as
+the immediate acceptance gate.
+
+\section{Evidence and remaining requirements}
+\label{sec:remaining}
+
+The ASDF suite executes cycles, sharing, zero addresses, all alias tags,
+scalar payload exclusion, repeated semispace exchange, old storage reuse,
+nonmoving reclamation and allocator refill. Region-age tests exercise repeated
+minors, mature holes, disappearing incoming edges, direct mature initialization,
+opaque location encodings and separate route bounds; an independent bit-vector
+oracle covers summary-word boundaries. Independent graph oracles compare
+variable-arity graphs with cycles and dead islands over multiple collections.
+Major controls exercise cross-generation reachability, dead old/young cycles,
+reclamation before promotion, gross versus live survivor bounds, alternating
+minor/full epochs, header marks and failures after old release. A graph oracle
+checks identity, alias flavors, reachability and exact major populations across
+both example formats without requiring headers in the pair format.
+Escalation controls cover a full mature pool, a gross survivor bound exceeding
+the exact live population, preservation of the minor when its bound fits,
+complete major method qualifiers, irreducible capacity failure and an outer
+major failure after reclaimed storage and corrected roots are visible.
+Sticky controls cover pointer-free and direct-reserve birth, sparse minor
+enumeration, header facts, still-free preparation failures, cold retry and
+exclusive state. Independent logical graph oracles compare both formats across
+48-epoch minor/full sequences, including old conservative retention, aliases,
+exact reclamation and once-only object scanning.
+Controls also exercise wrong model bindings, overlapping regions, undersized
+free cells, cross-domain metadata sharing, reentry, and failure after copied
+bytes or corrected roots become visible. A nontracing test family exercises
+method extension and outer-method failure custody; it is not a region proof.
+
+\code{tools/engine-bench.lisp} measures warmed hosted chain collections and
+reports time and host bytes consed. Those observations include hosted CLOS and
+runtime effects. They do not establish allocation freedom, first-call safety,
+Mezzano residency or final performance.
+
+\begin{tabular}{P{36mm}P{114mm}}
+\toprule
+Requirement & Work still owed\\
+\midrule
+Generations & Region-age minor routing, real write ingress, sparse incoming
+epochs, repeated promotion and full collection are implemented above.
+Sticky mark/sweep minors/full collections and promotion-capacity escalation
+are also implemented. Native refill, other aging policies,
+multi-age sticky policies and broader routing remain.\\
+Other moving families & Sliding/compaction and deferred overlapping
+transport, with their distinct liveness/placement contracts. GenImmix geometry
+and mature pinning are implemented; large-object and native routes remain.\\
+Conditional liveness & Weak references, ephemeron least fixed points,
+finalizer selection versus retention, callback roots and resurrection.\\
+Region/Claimore & Actual region proofs, MGC/OVC, hierarchy/relation epochs,
+whole-unit release and a complete charged storage budget.\\
+Concurrency & The particular family's barriers, ordering, handshake,
+termination, publication and race evidence. Stopped tracing is not a substitute.\\
+Allocation/lifecycle & The serialized hosted refill interval is implemented.
+Native interruption profiles, resource shutdown and native publication rules
+remain.\\
+Object ABI & Native code objects, displaced layouts and the actual target's
+forwarding/free/mark encodings and permissions.\\
+Snowgrave & Refresh complete-source closure and ordinary source/FASL replay
+after engine changes; older source receipts do not cover new definitions.
+The current complete-source gate also exercises GenImmix.\\
+Mezzano & Closed resident entries and storage, no ordinary CLOS or allocation
+in supervisor execution, and target-specific first-call/failure evidence.\\
+Threst/Wonderworld & The serialized Threst root binding above is implemented.
+Native actor, environment, memory and safepoint ownership;
+checkpoint cuts, restore validation and activation/publication handoffs.\\
+\bottomrule
+\end{tabular}
+
+These requirements are preserved. A future family must add the information
+its algorithm requires and prove its own cooperation, rather than force every
+existing family to pay for its metadata. Supporting-library limitations must
+be fixed there, not hidden by handwritten collector replacements, trusted
+wrappers or source-cohort exclusions.
+
+\end{document}

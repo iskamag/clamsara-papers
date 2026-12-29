@@ -1,0 +1,95 @@
+\section{What the MOP composes}
+\label{sec:mop}
+
+The MOP participates in construction, rather than appearing only as the
+implementation of a generic call. It exposes the finalized class structure,
+effective slots, method specializers and qualifiers needed to validate the
+selected components. Ordinary method combination supplies the effective
+behavior. The authored methods remain the algorithm; a class declaration is
+not translated into a second collector language.
+
+Two checks happen at different times. Class finalization checks structural
+rules of the composed traits. Binding actual instances checks sharing,
+geometry, services and lifetimes. A metaclass can reject mutually incompatible
+traits, but cannot prove that two future instances share the same relation
+owner. Conversely, testing one instance does not establish that every subclass
+can enter a closed runtime partition.
+
+\subsection{Class structure and instance binding}
+
+A component metaclass may attach declarations to effective slots and validate
+them at \code{finalize-inheritance}. Declarations identify public semantic
+roles and their constraints, not names of algorithm fragments to concatenate.
+The cold builder reads the finalized class and applicable protocol methods
+through its supported MOP. Unsupported method combinations, inconsistent
+slot/role declarations and absent cooperation methods fail before activation.
+Merely finding a method is not a proof that its implementation honors its
+contract.
+
+Consider precise tracing with a copying action. The action requires a
+destination allocator, an admitted object model, forwarding storage and a scan
+frontier compatible with placement. An interval frontier and a reversed
+allocator do not become compatible because both inherit from an allocator
+class. Their bound methods must provide a valid public traversal or the
+binding fails. Replacing packed marks with a client header field likewise
+requires the offered field's domain, lifetime and reset/atomic rules to match;
+the mark consumer does not read that field's mask or backing directly.
+
+Binding follows actual object references. Two consumers of one fact must
+receive the same fact owner or explicit compatible views of its backing. Two
+objects with the same class or role name are not thereby shared. Ownership
+and initialization dependencies are distinguished from arbitrary graph
+references: mutually referring components need not be rejected as a dependency
+cycle if their staged initialization and ownership are well defined.
+
+For the worked precise family, one liveness implementation owns the root and
+scan loop. Action methods implement retention and pending work; model methods
+implement representation and borrowed locations. A new mark placement adds a
+metadata provider and its binding methods. A new compatible allocator adds
+placement/frontier methods. Neither edit duplicates the liveness loop.
+Exceptional algorithm families can define different cooperation, but cannot
+claim independence merely by hiding a complete monolithic collector in each
+pair-specific method.
+
+MMTk demonstrates the value of composing allocator/collection mechanisms,
+space policies and plan routing behind a runtime binding~\cite{mmtk}.
+Clamsara uses that comparison to test reuse and ownership boundaries. Its
+authored structure is CLOS and the MOP, with source closure supplied by
+Snowgrave and image/scheduler responsibilities supplied by their own systems.
+
+\subsection{The result of cold assembly}
+
+Successful assembly produces a concrete bound configuration with its selected
+owners, legal operation domains, provisioned storage and entry bindings. A
+report that merely sums logical sizes is insufficient. The configuration
+records which checks support each entry and owns acquired resources until
+activation or explicit failed-construction settlement. If an acquisition's
+effects are unknown, construction retains that owner; it does not infer that
+no resource exists from a missing returned handle.
+
+Collection does not repeat graph discovery, method-applicability queries or
+budget traversal. Selection among already admitted choices is ordinary
+runtime policy. New classes, changed method definitions or new external
+operation identities entering or changing the closed operation domains require
+a new admitted build. Mutable policy parameters
+and run-local domain views stay inside the previously declared bounds.
+
+\subsection{Closing authored behavior}
+
+Snowgrave receives an ordered source unit and closed-world declarations, not
+just the constructed object graph. Source provenance must be available through
+its supported definition wrappers or an equivalent admitted producer. Portable
+MOP inspection alone cannot recover arbitrary method source for recompilation.
+Clamsara supplies its authored classes, methods, combinations, ordinary helpers
+and boundary domains; it does not patch generic definitions or maintain a
+parallel table of handwritten collector functions.
+
+The closer owns preservation of CLOS observations over the declared domains.
+The target owns realization of emitted records and functions, external-call
+legality, residency and execution-context admission. The instantiated
+configuration must match that artifact's class/layout identities and preserve
+sharing when materialized. No retained builder metaobject may become a hidden
+supervisor entry. A cold MOP check, a semantic close, and native admission are
+three different pieces of evidence.
+
+These requirements use the neighboring Snowgrave interface as the boundary.

@@ -1,0 +1,210 @@
+\section{Mutator fast paths, tiered barriers, and concurrency}
+\label{sec:concurrency-fastpath}
+
+A high-performance collector cannot route every allocation or pointer write
+through a multi-step generic dispatch pipeline. Clamsara therefore separates
+\emph{mutator fast-path contracts} (which a compiler such as Mezzano or SICL
+emits inline, or Snowgrave specializes down to straight-line code) from
+\emph{slow-path collector hooks} and \emph{concurrent coordination protocols}.
+
+\subsection{Mutator contexts, TLABs, and bounded refill}
+
+Each mutator owns a thread-local allocation buffer (\code{mutator-tlab})
+holding raw 64-bit \code{cursor} and \code{limit} addresses (and, when the
+ABI requires prefix-header alignment, an alignment/offset specification):
+
+\begin{lstlisting}
+(defclass mutator-context ()
+  ((tlab-cursor    :type (integer 0 #x10000000000000000) :accessor mutator-tlab-cursor)
+   (tlab-limit     :type (integer 0 #x10000000000000000) :accessor mutator-tlab-limit)
+   (tlab-allocator :type (or null allocator) :accessor mutator-tlab-allocator)
+   (barrier-buffer :type (or null satb-buffer) :accessor mutator-barrier-buffer)))
+
+;; Allocator-side TLAB span protocol (supported by bump & Immix; refused by pools):
+(defgeneric allocator-tlab-supported-p (allocator))
+(defgeneric lease-tlab-span            (allocator min-bytes target-bytes &optional owner))
+(defgeneric tlab-publish-object        (allocator address bytes))
+(defgeneric retire-tlab-span           (allocator cursor limit &optional owner))
+
+;; Inline fast path (emitted by compiler or Snowgrave-inlined):
+;;   new-cursor = aligned-start + bytes
+;;   if new-cursor <= limit: publish start; cursor := new-cursor; return start
+;;   else: call REFILL-TLAB
+(defgeneric refill-tlab (family mutator bytes &key alignment offset roots))
+(defgeneric retire-tlab (family mutator))
+\end{lstlisting}
+
+\textbf{Refill escalation.} \code{refill-tlab} follows a finite single-pass
+ladder:
+\begin{enumerate}
+  \item Lease a fresh block/metablock/line-run from the local or NUMA-affine
+    space (for Claimore~v2, claiming 1\,MiB metablocks into a thread-owned
+    nursery without global locks).
+  \item If local capacity is exhausted, trigger a thread-local or minor
+    collection and retry the lease once.
+  \item If promotion or mature capacity is exhausted, escalate to major
+    collection (or concurrent collection completion) and retry once.
+  \item If still unsatisfied, signal \code{heap-exhausted-error} (a standard
+    Common Lisp condition, lowered to a non-allocating trap in closed
+    supervisor paths).
+\end{enumerate}
+
+\textbf{Safepoint and initializer safety.} A mutator must never cross a
+safepoint with uninitialized or half-formatted reference slots visible to a
+scanner. Either fast-path formatting completes before the next safepoint, or
+the mutator context exposes its private initialization state explicitly.
+Live reference arguments intended for the new object's fields must remain in
+tracked writable roots across \code{refill-tlab} and be reloaded after refill.
+Objects exceeding the TLAB/block threshold route directly to a dedicated
+large-object or pinned-metablock allocator without bloating the nursery.
+
+\subsection{Tiered barrier protocol}
+
+Barriers are split into three tiers so hot mutator code pays only for the
+mechanism a family actually requires, rather than running a universal
+multi-step generic pipeline on every memory access:
+
+\begin{tabular}{P{24mm}P{126mm}}
+\toprule
+Tier & Mechanism and examples\\
+\midrule
+\textbf{Tier 0: Hardware / VM} & Zero mutator instructions on the common path.
+Uses \code{page-protection-capability} (Claimore page-fault read barriers,
+Wonderworld CoW snapshot write faults) and \code{pte-access-bits-capability}
+(hardware dirty/accessed tracking). Faults enter the slow path only on rare
+protected pages.\\
+\textbf{Tier 1: Inline fast path} & Branchless or single-branch inline code
+emitted by the compiler from a declarative barrier specification: e.g.\
+unconditional card/line byte store
+\code{(setf (mem-u8 table (+ base (ash (- addr heap-base) (- shift)))) 1)},
+low/high pointer-tag load test, G1 cross-region XOR filter
+\code{(/= (ash (logxor src dst) (- region-shift)) 0)}, or Claimore~v2's exact
+granule bitmatrix edge store.\\
+\textbf{Tier 2: Slow-path hooks} & Cold MOP methods invoked only on buffer
+overflow, first-time escape, or protected access:
+\code{flush-barrier-buffer}, \code{barrier-escape-to-mature},
+\code{barrier-demote-fine}, \code{barrier-read-heal}, and
+\code{barrier-satb-enqueue}.\\
+\bottomrule
+\end{tabular}
+
+\textbf{Atomic CAS and read-barrier rule.} Read barriers inherit an independent
+\code{read-barrier} base class rather than \code{write-barrier}. In
+\code{barrier-cas-reference}, SATB buffer capacity is verified before committing
+the atomic CAS; a failed CAS must never publish SATB deletion logs, card
+dirtying, escape promotions, or reference-count decrements, and when paired with
+a \code{healing-read-barrier} still heals a forwarded observed value.
+
+\subsection{Scoped protection, continuing services, and epochs}
+
+A single-owner exclusive \code{local-domain} suffices only for single-threaded
+stop-the-world testing. Concurrent and thread-local collectors (Claimore, Iso,
+G1, concurrent mark/sweep) require the following protection protocol, realized
+over Threst in production and emulated deterministically in hosted tests:
+
+\begin{lstlisting}
+;; Scoped stop acquisition: SCOPE is :ALL, (:ENTITIES ids), or (:SCOPE id).
+;; CONTINUE-SET names bounded services (pager, IRQ completions, storage)
+;; permitted to progress during the stop.
+(defgeneric acquire-scoped-protection (domain owner scope &key continue-set))
+(defgeneric release-scoped-protection (domain owner))
+
+;; Reader-quiescence / DLG-r epoch protocol (non-STW, preallocated zero-consing
+;; tables supporting nested enter/leave and non-leaking quiescence checks).
+(defgeneric current-epoch (domain))
+(defgeneric enter-epoch   (domain actor))
+(defgeneric leave-epoch   (domain actor))
+(defgeneric epoch-quiescent-p (domain target-epoch))
+(defgeneric advance-and-await-epoch
+  (domain owner &key space shootdown-base shootdown-bytes))
+\end{lstlisting}
+
+\begin{itemize}
+  \item \textbf{Thread-local pauses:} Claimore and Iso stop only the target
+    mutator or request scope (\code{(:entities ...)} or \code{(:scope ...)}),
+    leaving unrelated threads running without global STW pauses.
+  \item \textbf{Continuing services:} When a stop is active on a persistent
+    system (Mezzano + Wonderworld), declared paging and storage completion
+    services remain runnable so collector metadata fetches never deadlock.
+    Parking on an undeclared service fails admission immediately.
+  \item \textbf{Forwarding and epoch quiescence:} Concurrent movers follow the
+    strict publication order: reserve destination $\to$ copy payload $\to$
+    establish destination metadata $\to$ \code{mem-cas-u64} release-store
+    forwarding pointer (single winning mover; losers discard unpublished
+    candidates) $\to$ heal roots and slots (read barrier acquire-loads
+    forwarding idempotently) $\to$ \code{advance-and-await-epoch} (and
+    \code{shootdown-tlb} if mappings changed) $\to$ discharge Wonderworld
+    checkpoint leases $\to$ retire source storage.
+  \item \textbf{Unified failure custody:} Across the engine and all Threst
+    adapters, failure \emph{before} \code{begin-collection-mutation} restores
+    the previous phase and allows safe release/retry; failure \emph{after} the
+    first irreversible mutation transitions the collector to \code{:failed},
+    retains protection, and requires explicit \code{abandon-protection}.
+\end{itemize}
+
+\subsection{Parallel and concurrent tracing worklists}
+
+Hosted profiling on SBCL (\code{sb-sprof}) demonstrated that using a
+hierarchical bit-tree (\code{region-pending-storage}) as the primary tracing
+queue is 2.15$\times$ slower than a flat stack on chains, slower even on wide
+frontiers, and violates the 2\% metadata budget. Clamsara therefore separates
+\emph{primary worklists} from \emph{overflow recovery} and
+\emph{metadata-driven closure}:
+
+\begin{enumerate}
+  \item \textbf{Fixed-size raw \code{(unsigned-byte 64)} work packets (primary
+    tracing queue):}
+    Each worker thread holds a cache-hot local packet (e.g.\ 512 or 1024 raw
+    64-bit addresses in a fixed raw/UB64 buffer) with a single integer cursor.
+    Push and pop are O(1) with zero divisions, zero tree traversals, and zero
+    dynamic allocation. Full packets publish to a shared lock-free/atomic
+    packet pool for parallel work-stealing; empty workers steal whole packets.
+  \item \textbf{Overflow-only packed mark-bit rescan:}
+    If the bounded preallocated packet pool exhausts under an extreme frontier,
+    overflowing objects remain marked in their mark plane and set an overflow
+    flag; workers fall back to scanning set bits in the packed mark plane only
+    after the packet pool drains. Ordinary traces never overflow and never pay
+    bit-tree overhead.
+  \item \textbf{Concurrent claiming and producer-aware termination:}
+    Parallel and concurrent tracers acquire first-discovery ownership via
+    atomic \code{trace-claim-object} (returning \code{:first} or \code{:seen}
+    via atomic bit-set / CAS on marks or forwarding). Termination requires
+    zero queued packets, zero active worker claims, and drained mutator
+    SATB/barrier buffers.
+  \item \textbf{Hierarchical metadata-driven closure (Claimore mature/fine):}
+    At 16\,TiB+ persistent scale, mature and fine collectors do \emph{not}
+    chase random pointers through nonresident pages. They close over
+    DRAM-resident 4\,KiB block / 1\,MiB metablock points-to bitmaps and
+    256\,MiB superblock pointed-by / reference-count metadata, touching cold
+    pages only during rare background compaction when storage pressure
+    demands it.
+\end{enumerate}
+
+\subsection{Hot-loop compilation invariants}
+
+Every hot collector path (tracing, marking, packet push/pop, scanning,
+promotion, and reclamation) must satisfy five verifiable invariants under both
+SBCL and Snowgrave closed-unit compilation:
+
+\begin{enumerate}
+  \item \textbf{No wildcard or non-simple arrays:} All hot buffers and
+    metadata planes use raw \code{memory-space} accesses or exact specialized
+    simple arrays (\code{(simple-array (unsigned-byte 64) (*))},
+    \code{(simple-array (unsigned-byte 8) (*))}, \code{simple-bit-vector},
+    \code{simple-vector}). Wildcard \code{(simple-array * (*))} and general
+    \code{vector} declarations are forbidden in hot loops.
+  \item \textbf{Shift/mask power-of-two geometry:} Converting addresses to
+    start/line/block/metablock/superblock indices uses precomputed bit-shifts
+    (\code{ash}) and masks (\code{logand}), never runtime \code{truncate},
+    \code{floor}, or \code{ceiling} by power-of-two sizes.
+  \item \textbf{No \code{unwind-protect} per object:} Dynamic unwind frames
+    belong at collection-phase boundaries, never inside \code{scan-object},
+    \code{trace-reference}, or \code{visit-reference}.
+  \item \textbf{No linear region scans per edge:} Multi-region families (G1,
+    Claimore) resolve addresses to region descriptors in O(1) via shift-indexed
+    region tables or VA arithmetic, never by looping over a region vector on
+    every push/pop.
+  \item \textbf{Zero allocation and zero selector dispatch:} Configured
+    Snowgrave entries assert exact zero host bytes consed with all source-core
+    generic and slot selectors poisoned.
+\end{enumerate}
