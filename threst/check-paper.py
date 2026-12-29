@@ -45,7 +45,6 @@ with tempfile.TemporaryDirectory(prefix="threst-paper-check-") as tmp:
         path.write_text(block)
         paths.append(str(path))
     if paths:
-        subprocess.run(["sbcl", "--noinform", "--no-sysinit", "--no-userinit",
-                        "--disable-debugger", "--script",
+        subprocess.run(["sbcl", "--noinform", "--no-sysinit", "--no-userinit", "--disable-debugger", "--script",
                         str(script), *paths], check=True)
 print(f"PASS: labels, {len(cites)} citations, {len(blocks)} exact Lisp listings (READ only)")

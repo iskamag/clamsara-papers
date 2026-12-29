@@ -63,7 +63,7 @@ sharded scheduler is conforming only when it preserves the stated publication
 and claim postconditions.  A target adapter supplies context operations,
 atomics, timers, processor notification, root decoding, bounded nonmoving
 storage, and admitted policy entries.  The supervisor path performs no
-allocation and does not call CLOS.
+allocation and does not invoke open CLOS dispatch.
 \end{abstract}
 \tableofcontents
 \newpage
@@ -218,8 +218,10 @@ matching release operation.
 ; => no-values; does not return on success
 (defgeneric cancel-entity (entity reason))
 ; => :requested | :already-cancelled | :terminated
+;    | (values :capacity reason) | :retry | :fault
 (defgeneric terminate-entity (entity reason))
 ; => :requested | :already-terminating | :terminated
+;    | (values :capacity reason) | :retry | :fault
 (defgeneric join-entity (entity &key timeout))
 ; => result/status | :timeout | :invalid
 (defgeneric dispatch-carrier (scheduler carrier))
@@ -235,10 +237,22 @@ construction; the scheduler rejects duplicate host identities, malformed
 capabilities, or a set larger than the carrier capacity.  A scheduler may have
 zero carriers, in which case entities remain runnable but cannot dispatch.
 
+The initial stop-provider registry is prepared under exclusive ownership of
+an unpublished scheduler, using the same capability and capacity checks as
+public registration.  It must not acquire a serialized scheduler lock before
+the target lock client is bound.  Final storage admission sees the complete
+provider graph and binds that client once, before global publication; later
+registration uses the normal serialized entry.
+
 Construction reserves every record that a future wait, dispatch, termination,
 and join can require.  It validates the entry, definition environment, root
 provider, scope memberships, and carrier requirements before returning.  A
 capacity or validation failure leaves no reachable partial entity.
+The core must not fill a shared reserved entity's memberships before the
+identity owner's admission returns successfully.  An error or nonlocal exit
+from that owner propagates without leaving association data for a later
+constructor.  Non-reused identities already consumed by the target are not
+refunded or guessed to be available again.
 \code{start-entity} changes \code{:new} to \code{:runnable} and publishes one
 queue link; it never invokes the entry inline.  A normal entry return calls
 \code{entity-exit-current}.  \code{dispatch-carrier} owns one selection
@@ -332,12 +346,14 @@ The wait operations are:
 ; => immutable-token | :none | :stale
 (defgeneric waitable-wake (waitable token))
 ; ordinary producer wake; => :cancel | :pending | :enqueued | :stale
+;    | (values :capacity reason) | :fault
 (defgeneric waitable-wake-all (waitable))
 ; ordinary producer wake of all linked waiters
-; => nonnegative count | :stale
+; => nonnegative count | :stale | (values :capacity reason) | :fault
 (defgeneric core-claim-token (waitable token reason source))
 ; internal core entry, not part of the public wake interface
 ; => :cancel | :pending | :enqueued | :stale | :invalid-source
+;    | (values :capacity reason) | :fault
 (defgeneric waitable-token-identity (token))
 ; => entity-incarnation, wait-generation, waitable-id, node-epoch
 (defgeneric release-waitable (waitable))
@@ -396,6 +412,10 @@ entries only if the ownership and failure classes remain visible.
 ; => no-values
 (defgeneric adapter-fence-acquire ())
 ; => no-values
+(defgeneric adapter-lock (scheduler key))
+; => :acquired | :rejected | :fault; key 0 is S, a waitable ID is W
+(defgeneric adapter-unlock (scheduler key))
+; => :released | :fault
 (defgeneric adapter-now (adapter))
 ; => monotonic-time in the adapter's fixed scheduler ticks
 (defgeneric adapter-reserve-timer (scheduler token deadline))
@@ -437,6 +457,21 @@ wake after save causes one restoration of that same context if the claim won
 same ordering: save context and roots and transfer first, account on the
 scheduler stack, clear the old mount, and only then publish runnable or
 termination state.
+
+An error or nonlocal exit from a restore, handoff, idle, context-publication
+fence, or timer-arm callback is an uncertain ownership failure.  The core closes
+admission before propagating the original exit and retains the mount,
+reservation, context, roots, linked token and client-owned timer receipt that
+already exist.  It must not infer nonexecution, cancel an uncertain timer,
+refund an allowance, detach a context or publish a second queue link.
+An ordinary callback return does not reopen admission: if its callback or
+publication fence closed the owner, the public transition reports
+\code{:fault}.  A closed acquire fence prevents the following restore or idle
+operation.  This closure is not proof of quiescence or context completeness;
+those still require their actual substrate receipts.
+Closed admission permits the first complete save of an already mounted pending
+handoff under its existing owner; it returns \code{:fault} and exposes no new
+execution.  An already accepted complete save cannot be replaced while closed.
 
 The idle call is an atomic handshake.  The carrier publishes an idle
 incarnation, acquire-checks the queue and persistent kick, and invokes
@@ -491,6 +526,33 @@ selection point and cannot call back into the core, acquire W, block, or
 allocate.  A sharded scheduler refines this order with a mount/state guard and
 queue locks, and proves that queue locks are not held while acquiring W.
 
+Lock callbacks publish exact ownership receipts.  Only \code{:acquired}
+certifies that the requested hold belongs to this invocation; a normal return
+alone does not certify acquisition.  \code{:rejected} certifies that no hold or
+effect was added, including when a prior invocation already owns the lock.
+Only \code{:released} certifies removal of the invocation's proved hold.
+Every other result, error, or nonlocal exit is an uncertain lock failure.  The
+core closes admission before propagating an unknown error or exit, retains the
+actual context, root, wait, and target hold state, and never guesses an unlock
+for an unproved acquisition.  A proved enclosing hold still invokes its own
+release callback.  A declared acquisition refusal also closes the owner: an
+earlier part of the entry may already own state or a lifetime pin, so a safe
+no-acquisition receipt does not certify a retry of the entire entry.
+
+The terminal \code{:lock-fault} fence survives later administrative closure.
+Subsequent lock-taking entries return \code{(values :fault :lock-fault)}
+without invoking a lock callback or changing retained ownership.
+Boolean validation entries instead return \code{(values nil :lock-fault)};
+a fault keyword must never masquerade as successful validation.  An initial
+declared acquisition refusal returns \code{(values :fault :lock-not-acquired)}.
+A failed release prevents an otherwise successful entry return, including an
+early normal return.  A bounded cleanup failure does not replace an earlier
+propagating error or nonlocal exit from the protected body or an inner cleanup,
+even when admission was previously open.  An entry's normal outcome is
+established only after all inner cleanups finish.  These receipts require neither a new
+allocation nor a condition construction in the supervisor path; the target's
+actual locks and their code, state, and progress remain separately admitted.
+
 A lifecycle publication is release ordered and a selector reads it with
 acquire ordering.  Queue fields and complete root/context records precede the
 release that publishes their state.  A saved context is restored only after an
@@ -499,8 +561,10 @@ through mount clearing, to \code{:parked} publication.  These orderings are
 requirements on the adapter, not properties inferred from Lisp source.
 
 \section{Park and detach}\label{sec:park}
-The following sequence is the reference operation.  Every return unlocks W
-and S and cancels reservations belonging to a failed attempt.
+The following sequence is the reference operation.  Every normal return
+releases its proved W and S holds and cancels reservations belonging to a
+proved failed attempt.  An uncertain lock failure follows the retained-owner
+rule above, rather than guessing acquisition, release, or rollback.
 \begin{enumerate}[leftmargin=*]
 \item The mounted entity takes W and evaluates its predicate.  True returns
       \code{:ready}.  False reserves the requested timer and dependency slots;
@@ -530,7 +594,16 @@ An interrupt mask on one processor is not a substitute for the S/mount guard.
 
 \section{Wake claims}\label{sec:wake}
 A wake takes W, validates waitable ID, incarnation, generation, and node epoch,
-then takes S.  It removes the matching node and edges and records the reason
+then takes S.  Before removing a current node, it admits its canonical event
+and actual queue increment.  Numeric exhaustion returns
+\code{(values :capacity reason)} with the node, timer, edges, outcome, complete
+context, and root lifetime unchanged; the scheduler remains open.  An early
+\code{:parking} claim needs no queue increment.  A selected parked entity held
+by a stop generation also needs no queue increment: it becomes
+\code{:stopped}, retaining that generation's context and roots, and returns
+\code{:enqueued} to indicate a successful retained claim.  Other parked
+claims require one queue increment.  After admission the core cancels the exact
+timer, accepting only \code{:cancelled} or \code{:stale}, removes the matching node and edges and records the reason
 before executing one phase branch.  For \code{:parking}, it changes the phase
 to \code{:running} and returns \code{:cancel}; the scheduler stack restores the
 same context and no queue link is made.  For sharded \code{:detaching}, it
@@ -542,16 +615,36 @@ release-publishes its embedded link (cleanup-kind for termination), kicks a
 compatible carrier, and returns \code{:enqueued}.  A phase or token
 mismatch returns \code{:stale} and touches no current node.  The serialized
 reference never produces \code{:pending}; it has no observable detaching
-window.  \code{waitable-wake-all} takes W then S once, walks the bounded list,
-and applies the same branches to each matching node.  It returns the number of
+window.  \code{waitable-wake-all} takes W then S once, validates the entire
+bounded list, and admits the total events and actual queue increments before
+consuming any token.  Numeric refusal retains the complete batch.  It then
+applies the same branches to each matching node.  It returns the number of
 claims, including claims that return \code{:cancel} or \code{:pending}; each
 parked claim still publishes at most one queue link and each token is removed
-once.
+once.  A failed timer cancellation or policy event closes the scheduler and
+returns \code{:fault}, rather than a successful claim or count.  An unknown
+error or nonlocal exit from cancellation, publication, policy, or notification
+closes the owner before propagating; complete contexts and remaining waits are
+retained.  Effects already accepted before such a fault are not rolled back or
+treated as proof that execution did not occur.
 
-A timer callback removes one due timer under S, releases S, and calls
+A timer callback observes an exact due timer generation under S, releases S, and calls
 \code{core-claim-token} with source \code{:timer} and reason
-\code{:timeout}.  Cancellation and termination copy the current immutable
-token under S, release S, and call the same core operation with sources
+\code{:timeout}; only the admitted winning claim retires the timer.  Refusal
+leaves it active and due.  A stale observed generation may be retired only if
+its token and waitable still identify that timer slot; it cannot retire a
+successor.  \code{expire-timers} returns its successful count, or
+\code{(values :capacity reason successful-prefix-count)} or
+\code{(values :fault reason successful-prefix-count)} after a refused claim.
+An accepted prefix remains accepted; a zero-prefix numeric refusal does not
+advance the published clock.
+
+Cancellation and termination snapshot the current immutable waitable identity
+under S, release S, then take W followed by S and revalidate it.  A changed
+registration returns \code{:retry} without publishing a request.  Under W/S
+the request event and, if linked, the claim event and actual queue increment
+are admitted together before changing the request bit, result, node, or timer.
+They then use the same claim transition with sources
 \code{:cancellation} and \code{:termination}, respectively.  The core
 operation rejects every other source and reason pair.
 Consequently ordinary wake, timeout, cancellation, and termination have one
@@ -567,8 +660,13 @@ does so after its stop coverage no longer needs its roots.  Each of these
 non-running transitions uses at most the entity's one cleanup link.  Selection
 runs the bounded trampoline from the scheduler stack rather than restoring a
 context that will not resume.  The trampoline
-removes scopes and edges, discards the context, wakes joiners, and publishes
-\code{:terminated} under S.  If cleanup cannot finish, the scheduler enters its
+owns the join waitable under W followed by S, admits its terminal event and the
+whole joiner wake batch before destructive retirement, discards the context,
+and publishes \code{:terminated} while the associated policies still see its
+accounts.  It then retires scopes and wakes joiners through the same claim
+transition before reporting completion.  If this already-owned cleanup cannot
+admit the batch, it closes with the saved context, roots, and join waits retained.
+If cleanup cannot finish, the scheduler enters its
 configured closed/fatal state rather than publishing a live-free record.
 
 \chapter{Dispatch, accounting, and policy}
@@ -652,6 +750,15 @@ A failed canonical event cannot undo its published lifecycle or account change.
 An admitted resident fallback receives that event once; if no such fallback can
 accept it, the scheduler holds execution closed.  Candidate replacement rejection
 leaves the old association effective.
+An unknown error or nonlocal exit from event delivery does not certify a
+failure-atomic refusal.  The core closes execution before propagating the
+original exit and retains the accepted canonical state and partial policy
+history.  It must not automatically retry the event, invoke a fallback, reset
+that history, or treat an enclosing lock release as event success.
+The same ownership rule applies to an unknown exit from choosing, validating,
+or ranking: the policy may already have changed its own state, even if no
+canonical dispatch was published.  An ordinary declared result alone can
+authorize the description's reject, close, or resident-fallback action.
 
 \section{Policy replacement and lifetime}
 \code{install-scope-policy} returns a caller-owned installation record or
@@ -702,6 +809,21 @@ The public token and coverage identity are immutable and generation checked;
 reuse of a fixed internal record cannot make an old identity current.  Borrowing
 coverage pins that generation until the callback returns, and release returns
 \code{:busy} while it is borrowed or owned by an active checkpoint reservation.
+The request invocation also pins its published generation until all safepoint
+notifications, S cleanup, and the publication fence have settled.  The core
+captures the immutable return identity at publication and invokes notifications
+outside S; a notification may synchronously complete the safepoint and borrow
+roots, but cannot release or replace the request's generation.  The sole request
+owner drops its pin as its final atomic word publication after the release
+fence, with no subsequent callback.  This requires target admission of that
+word publication and does not create a retained root view after resume.
+An owned visitor may check \code{stop-root-snapshot-valid-p(token,coverage)}
+under S before using an argument delivered through its complete effective
+method. It is true only for the exact current, valid, complete and actively
+borrowed selection owned by that token; stale, foreign, unborrowed and failed
+selections return false. It does not extend the borrow. The selection metadata,
+including root-location and provider selection, is immutable during the borrow;
+repairing values in the selected mutable root cells remains permitted.
 \begin{lstlisting}[caption={Stop and root operations}]
 (defgeneric request-stop (scheduler selector &key reason))
 ; => stop-token | :busy | :capacity | :invalid-selector
@@ -710,6 +832,8 @@ coverage pins that generation until the callback returns, and release returns
 ; => coverage | :failed reason
 (defgeneric with-root-snapshot (coverage callback))
 ; => :ok | :invalid-coverage | :provider-fault
+(defgeneric stop-root-snapshot-valid-p (stop-token coverage))
+; => boolean; does not acquire or extend the borrow
 (defgeneric release-stop (stop-token))
 ; => :released | :busy | :stale
 (defgeneric register-stop-provider (scheduler provider capability))
@@ -733,6 +857,11 @@ exact generation, selector, provider set, and root locations.  The snapshot
 callback cannot retain coverage.  \code{release-stop} invalidates coverage and
 reopens dispatch, then publishes each nonterminating stopped entity as runnable
 exactly once; a termination-critical stopped entity remains a cleanup record.
+Only \code{:requested} or \code{:unsupported} is a settled safepoint-notification
+receipt.  An unknown exit or unrecognized receipt retains the failed request,
+its pin and selected contexts, closes execution admission, and preserves the
+original exit without guessed cancellation or handoff.  A root-capture return
+of \code{:complete} cannot certify coverage if its execution owner has closed.
 Covered contexts and root locations remain valid through the last borrower and
 generation release, including when termination is requested.  Release wakes
 deferred cleanup.  Neither a cleanup request nor an off-carrier observation
@@ -871,6 +1000,7 @@ waitable, one result slot, and one producer identity.  Its operations are:
 ; => :registered | :already-registered | :invalid-provider
 (defgeneric future-set (future producer value))
 ; => :completed | :already-completed | :not-producer
+;    | (values :capacity reason) | :fault | :stale
 (defgeneric future-await (future entity &key deadline))
 ; => (values :ready value) | (values :timeout nil)
 ;    | (values :cancelled nil) | (values :terminated nil)
@@ -880,13 +1010,22 @@ waitable, one result slot, and one producer identity.  Its operations are:
 ; => :released | :busy | :stale
 \end{lstlisting}
 \code{register-future-producer} stores one provider edge target after checking
-that the producer is admitted and not terminated.  \code{future-set} stores
-the value under W, removes that producer edge and registration, marks the
-predicate true, and calls
-\code{waitable-wake-all}; it never writes a queue link itself.  A producer
+that the producer is admitted and not terminated.  Completion requires the exact
+registered producer identity; an absent registration is not a completion identity.
+\code{future-set} returns \code{:not-producer} before result or wait effects for
+an absent or different producer.  \code{future-set} owns W
+followed by S and admits the complete wake batch before storing the value,
+removing the producer registration, or marking the predicate true.  Numeric
+refusal preserves the result and provider ownership as well as every wait.
+It publishes the result and performs that batch without an unlocked interval,
+using the same transition as \code{waitable-wake-all}; it never writes a queue
+link itself.  It reports \code{:completed} only after all claims succeed.
+A later callback fault closes with the published result and retained contexts;
+it does not fabricate completion or undo already accepted effects.  A producer
 that needs one-waiter behavior can instead obtain an immutable copy with
 \code{waitable-current-token} and pass it to \code{waitable-wake}.
-\code{future-await} tests the result under W and otherwise calls
+\code{future-await} admits its active-operation counter before incrementing it,
+tests the result under W and otherwise calls
 \code{waitable-park} with the consumer, future predicate, producer, and
 deadline.  Its result ABI is two values, status first and value second: it maps
 \code{:ready} to \code{(values :ready value)}, a resumed \code{:woken} to
@@ -1003,6 +1142,8 @@ Token identity, generation, or node epoch mismatches & \code{waitable-wake} retu
 Affinity intersection is empty & Keep the entity non-dispatchable with a stable diagnostic; never mount it. \\
 Policy ID, quantum, state, progress, or journal validation fails & Reject the candidate or apply its admitted failure action; preserve canonical state and the old policy. \\
 Queue capacity is insufficient after a parked claim & Treat it as a construction invariant failure; never drop the entity or allocate in the wake path. \\
+Event or queue sequence credit is insufficient before a claim batch & Return \code{:capacity} before consuming any node, timer, edge, or context; already-owned termination cleanup closes while retaining them. \\
+Unknown callback error or nonlocal exit during a claim or cleanup & Close before propagating; retain all still-owned contexts and roots, with no success result or presumed rollback. \\
 Restore fails before execution & Clear the mount, refund once, and requeue once; a fault after execution enters the closed entity path. \\
 Termination cleanup or root capture fails & Enter the configured closed/fatal state; do not publish a false terminal or stopped record. \\
 Checkpoint contribution cannot settle or validate & Reject the contribution before activation; leave the active generation unchanged. \\
