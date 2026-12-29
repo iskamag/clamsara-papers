@@ -63,12 +63,12 @@ pre-entry rejection; private automatic-collection storage.
 \end{description}
 A graph oracle compares strong reachability and identity modulo movement.
 Deleting any essential root, spanning edge, barrier insertion or reservation
-must expose a counterexample or reject the profile. Sequential runs prove no
+\must{} expose a counterexample or reject the profile. Sequential runs prove no
 concurrent memory-order or processor-acknowledgement property.
 
 \section{Optional profile gates}
 
-Selected optional profiles must pass their defining chapters and these gates:
+Selected optional profiles \must{} pass their defining chapters and these gates:
 \begin{description}
 \item[MarkSweep/generational (Chapter~\ref{chap:collectors}).] Logical mark-epoch
 retirement with starts/descriptors preserved; full staged-free validation;
@@ -132,7 +132,7 @@ mutator callback or ``immortal'' allocation escape.
 
 The target supplies objects/roots, atomics and mapping through the core client
 protocols (Chapter~\ref{chap:clients}). Selected checkpoint/execution profiles
-must additionally name host-owned stack maps, continuation/context saves and
+\must{} additionally name host-owned stack maps, continuation/context saves and
 device bindings rather than infer unnamed core operations. Tests predating the
 first Snowgrave paper safely called wired Snowgrave effective-method functions
 from Mezzano IRQs \cite{mezzano-wired-emfun-evidence}. That fact does not validate

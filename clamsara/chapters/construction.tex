@@ -85,7 +85,7 @@ integrations are optional bindings owned by those integrations.
 address-space and diagnostics used by the graph. Discovery starts from the
 plan and the selected stop coordinator in \code{clients}, itself a component;
 other plain clients do not become graph components by implication. The
-coordinator's ordinary dependencies name the services that must progress during
+coordinator's ordinary dependencies name the services that \must{} progress during
 a stop: for example, pager, storage and completion service. Those components
 use the same construction
 lifecycle as spaces and metadata. No separate service description or binder
@@ -95,7 +95,7 @@ and stopped-mode progress contract.
 Declaration methods return fresh proper lists; defaults are empty. Dependencies
 contain component objects; other lists contain opaque values accepted by the
 matching \code{describe-*} generic. Core \code{make-*} methods apply to
-\code{component}, but extensions may refine them or supply any opaque value with
+\code{component}, but extensions \may{} refine them or supply any opaque value with
 an applicable description method. No record class, layout, accessor or subclass
 is required. Numeric resource minima default to zero, placement alignment and
 granularity to one, and other omitted keys to nil.
@@ -115,7 +115,7 @@ build-wide namespaces with one owner; duplicates reject with both paths and
 sharing uses that owner as a dependency. Constraint designators tag the
 namespace as \code{(:placement key)} or \code{(:resource key)}. All references
 resolve. Physical-byte and auxiliary-byte bounds are checked nonnegative minima;
-logical-entry bounds are checked nonnegative proven maxima. The handle must satisfy physical,
+logical-entry bounds are checked nonnegative proven maxima. The handle \must{} satisfy physical,
 logical and auxiliary capacity plus representation, context and exhaustion
 policy. Nil placement means non-addressed storage. Otherwise actual bytes
 (including padding/header) fit the named range; resource access is a subset of
@@ -132,7 +132,7 @@ placement designators; equal-extent takes at least two. Parameters are
 respectively exact nonnegative gap, minimum gap, nil, nil and maximum absolute
 base difference. Alias requires identical ranges, both requests to opt in and
 compatible access/lifetime; equal-extent requires identical extents. Unknown/domain-specific kinds require a
-registered checked solver. An optional deterministic effect-free predicate may
+registered checked solver. An optional deterministic effect-free predicate \may{}
 only strengthen the rule; it queries named values through the construction
 lookup operations. False, signal or dangling identity rejects with all paths.
 
@@ -167,7 +167,7 @@ operation in a builder-owned transaction log. Likewise it records the
 \code{release-capability} returned by \code{install-managed-layout}. An
 acquisition or layout install that signals before returning retains no
 reservation, mapping or other state; a provider needing fallible multi-step work
-must give the builder and log a non-failing abort capability before its first
+\must{} give the builder and log a non-failing abort capability before its first
 such effect. No component owns these acquisitions merely because it has not
 initialized yet.
 The builder binds handles and the ordered barrier event path exposed by
@@ -179,7 +179,7 @@ of those maps initialize, the builder calls the offered model's
 \code{make-object-start-binding} for every \code{(space,map)} pair, forms the
 finite vector of opaque results, calls \code{bind-object-model} with the
 installed layout, and records the returned configuration-private model.
-\code{configuration-object-model} returns that bound model. Only then may a
+\code{configuration-object-model} returns that bound model. Only then \may{} a
 consumer that normalizes, allocates or scans initialize. A cohort cannot bypass
 this ordering. The binding is immutable and has no externally installed state;
 a failed build discards it during ordinary unwind. There is no additional
@@ -203,7 +203,7 @@ Those entries retain it while any execution can use it. Base initialization,
 validation, activation and deactivation methods do no work and return no
 values; mixins add effects through ordinary method combination.
 
-Initialization may allocate and fail. Any prepublication failure calls
+Initialization \may{} allocate and fail. Any prepublication failure calls
 \code{deactivate-component} for every component whose initialization began,
 including a partially initialized failing component, in reverse dependency
 order (reverse initialization order within a cohort). This also unwinds the
@@ -227,9 +227,9 @@ Counters, heap membership and admitted policy state change through execution
 protocols. Replacing object representation requires a separately validated
 migration. Hosted execution calls authored CLOS methods on these objects.
 An optional Snowgrave producer can close an admitted collector unit; it owns
-that artifact's source-closing rules and ABI. Clamsara supplies semantics and
+that artifact's source-closing rules and ABI \cite{snowgrave-interface,snowgrave-build}. Clamsara supplies semantics and
 entry effect, storage and residency requirements, not a source dependency on
-that producer. In either execution model the host must satisfy target
+that producer. In either execution model the host \must{} satisfy target
 resident-storage, no-allocation and no-open-CLOS restrictions.
 
 \section{Arenas, spaces and lookup}
@@ -286,7 +286,7 @@ already assigned range only when a validated alias constraint permits it, in
 increasing address order. It checks a constraint when all of its named candidate values
 are present; an unassigned input defers the check rather than becoming false.
 After placement and resource selection it evaluates the complete standard and
-domain-specific constraint set once more. A finite search may report no
+domain-specific constraint set once more. A finite search \may{} report no
 solution for its admitted language; it never
 violates a hard constraint. Every sum, rounding and index conversion is checked
 against target widths. The final solution exposes assigned ranges, free
@@ -297,7 +297,7 @@ the installed layout and opaque release capability, or signals before activation
 live configuration's map. Lookup returns the unique active space or
 \code{nil} for an address outside the managed layout. A dense page table,
 bounded directory or interval structure can implement it. The representation
-must distinguish co-resident spaces if its ownership granularity permits them.
+\must{} distinguish co-resident spaces if its ownership granularity permits them.
 
 \code{prepare-space-ownership-update} is called during reclamation preflight
 under covering coordination. It verifies that the bound model belongs to the
@@ -370,14 +370,14 @@ If these arrays are supplied outside the object arena, the object ranges still
 total 16 MiB and the two start maps, forwarding payload and work payload total
 8.125 MiB, plus queue indices and claim state. Array headers, alignment,
 descriptors, cursors and weak/finalizer reserves are additional charged
-storage. If they must share one 16 MiB arena, the solver reduces object capacity
+storage. If they \must{} share one 16 MiB arena, the solver reduces object capacity
 according to the requested minima or rejects the offer. It cannot keep the same
 object extents while pretending metadata or trace work is free.
 
 At activation, both spaces' object maps are empty, forwarding is absent,
 one space is selected for allocation, and the other is reserved for copying.
 The builder stages the arrays or target ranges and role/cursor state, then
-publishes them with the configuration. An optional image integration may later
+publishes them with the configuration. An optional image integration \may{} later
 bind this state through its participant protocol; the collector remains usable
 without that integration.
 
@@ -393,5 +393,5 @@ recoverable retained movement/image obligation cannot yet finish, it returns
 \code{:retained} and its stable reason while remaining closed; a later call
 continues the same shutdown state rather than reopening or duplicating cleanup. A shutdown
 that would strand reachable objects fails before revoking their usable manager.
-The public API must not require applications to implement this drain sequence.
+The public API \mustnot{} require applications to implement this drain sequence.
 Exact live collector replacement remains a separate protocol requirement.

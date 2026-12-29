@@ -7,7 +7,7 @@
 \usepackage{titlesec}
 \usepackage[colorlinks=true,linkcolor=blue,urlcolor=blue,citecolor=blue]{hyperref}
 \usepackage{cleveref}
-\hypersetup{pdftitle={Clamsara v13: Collector specification and runtime protocols},
+\hypersetup{pdftitle={Clamsara v14: Collector specification and runtime protocols},
  pdfauthor={Iska Mag},pdfsubject={Collector implementation specification and companion-library contracts},
  pdflang={en}}
 \titleformat{\chapter}[hang]{\Large\bfseries}{\thechapter.}{0.6em}{}
@@ -41,7 +41,7 @@
 \newcommand{\mustnot}{\textbf{must not}}
 \newcommand{\may}{\textbf{may}}
 \newcommand{\should}{\textbf{should}}
-\title{\textbf{\clamsara{} v13}\\
+\title{\textbf{\clamsara{} v14}\\
  Collector specification and runtime protocols\\[8pt]
  \large Collector construction, reference algorithms and host integration}
 \author{Iska Mag}
@@ -52,10 +52,13 @@
 \begin{abstract}
 Clamsara is a Common Lisp garbage-collection framework. This specification
 defines the domain model, client protocols, component construction, bounded
-allocation and mutation paths, and sequential reference collectors. It gives
-complete worked executions for copying, mark--sweep and generational plans,
-and defines optional protocols for environment heaps, coarse region collection,
-movement and concurrent execution. The collector owns liveness and storage
+allocation and mutation paths, and sequential reference collectors. It gives a complete worked
+execution for copying and states the mark--sweep and generational plans as
+requirements over the same construction, metadata, barrier, tracing and
+conditional phases; those two plans inherit the copying plan's ordering rules
+and add only the reclamation and card-scanning steps named in their sections.
+It also defines optional protocols for environment heaps, coarse region
+collection, movement and concurrent execution. The collector owns liveness and storage
 state; a host supplies object representation, roots, atomic operations,
 coordination and address-space services. Optional image and scheduler
 integrations bind to their own protocols without changing the core collector.
@@ -65,6 +68,7 @@ behavior, including the no-allocation rules for supervisor entries.
 \tableofcontents
 \clearpage
 \hypersetup{pageanchor=true}
+\input{chapters/reading}
 \input{chapters/overview}
 \input{chapters/construction}
 \input{chapters/metadata}

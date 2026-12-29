@@ -5,7 +5,7 @@
 
 The execution context holds allocator cursors, barrier buffers, participation
 state and the current allocation domain. A collector worker holds phase state
-and a work cursor. These records may be ordinary Lisp objects or lowered target
+and a work cursor. These records \may{} be ordinary Lisp objects or lowered target
 records, but all storage bounds and transitions below are unchanged.
 
 \begin{lstlisting}
@@ -84,7 +84,7 @@ record mutation; the automatic entry instead returns \code{:rejected}. An
 existing collector/image owner yields \code{:collection-busy} without waiting.
 After admission, cancellation/exhaustion returns \code{:retained} only at a safe
 resume boundary. After forwarding or reclamation publication, correction and
-reader retirement must complete; otherwise the stop remains held for the fatal
+reader retirement \must{} complete; otherwise the stop remains held for the fatal
 path.
 
 Binding provisions bounded buffers/cursors and participation before publishing
@@ -108,7 +108,7 @@ Raw failure is \code{nil,nil} without allocator change; successful private
 reservations initialize or cancel. Refill changes only the context cursor. On
 exhaustion: try local, refill, automatic route scope, one retry after
 \code{:complete}, then (if distinct/admitted) full collection and one final
-retry after \code{:complete}. Retained stops escalation; rejected may wait for a
+retry after \code{:complete}. Retained stops escalation; rejected \may{} wait for a
 foreign owner or report outside no-allocation code. Each stage runs once. The
 construction route fixes domain-to-scope, kinds, size/alignment and destination;
 large/pinned objects need compatible admitted spaces.
@@ -147,14 +147,14 @@ if composition was not bound; callers do not retrieve a raw client barrier.
 These entries execute in a protected mutation interval with valid locations
 and rooted inputs. They cannot run a safepoint while retaining an untracked
 location. \code{barrier-read} enters every composed pre-load admission rule
-before it invokes \code{load-reference}; its caller must not preload the slot.
+before it invokes \code{load-reference}; its caller \mustnot{} preload the slot.
 On success it returns the usable reference or immediate and \code{:complete}. On retry it
 discards the raw value and returns nil and \code{:retry}; neither value nor
-location may survive to the slow path.
+location \mustnot{} survive to the slow path.
 
 A write retry returns nil as \code{effective-new} for \code{barrier-store}, or
 nil, nil and \code{:retry} for compare-exchange, before mutation or returned
-exposure and with the slot unchanged. A transform-time retry may have made one
+exposure and with the slot unchanged. A transform-time retry can have made one
 guarded raw load; it discards that encoding before leaving. Before waiting, the runtime slow path releases transient
 locations and raw inputs, establishes capacity or coordination, reloads rooted
 inputs, and derives the location again before reentry. A stored
@@ -191,8 +191,8 @@ returns an unprocessed raw reference.
 
 The guard is a portable synchronization mechanism built on the target atomic
 and park/unpark facilities. It is not held across an ordinary allocation or
-unbounded callback. An optimized lock-free realization may use CAS attempts;
-every failed attempt must cancel exact deltas or leave a documented conservative
+unbounded callback. An optimized lock-free realization \may{} use CAS attempts;
+every failed attempt \must{} cancel exact deltas or leave a documented conservative
 over-approximation. Logging a decrement for a failed CAS can reclaim live
 storage and is forbidden. A record can be physically reserved before a store
 while its event remains pending; consumers distinguish those states.
@@ -201,7 +201,7 @@ A card or relation bit can be left set after a canceled attempt. Clearing
 that bit requires a source rescan or another complete deletion protocol.
 Root writes, compiler spills that publish roots, mailbox enqueue, bulk copying,
 hash-table rehashing, foreign handle updates and collector-internal stores
-must have equivalent insertion coverage. A bulk rule either processes the
+\must{} have equivalent insertion coverage. A bulk rule either processes the
 exact reference layout with a proven aggregate reservation or performs these
 scalar events. Storage capture also covers non-reference bytes through the
 image provider's write/protection mechanism.
@@ -227,21 +227,26 @@ image provider's write/protection mechanism.
 \end{lstlisting}
 
 A cycle records scope, root coverage, liveness epoch, phase, work and reclaim
-permission. Sequential phases are preparing, roots, strong closure, weak
+permission. During the conditional phases \code{object-live-p} reports the
+cycle's current judgment for one canonical in-scope start: true when that start
+has a published mark or forwarding fact for the cycle's epoch, or is owned by a
+live claim, and false for an out-of-scope start or an unpublished candidate. A
+caller that needs a stable answer first drains work and repeats discovery replay
+until the discovery count is unchanged. Sequential phases are preparing, roots, strong closure, weak
 closure, finalizer retention, reclaim/correct and release. Before reclamation,
-failure retains prior storage. Published forwarding must complete correction or
+failure retains prior storage. Published forwarding \must{} complete correction or
 retain a resumable state.
 
 \code{reclaim-space} privately builds and validates a complete candidate,
 returning \code{:ready},nil or \code{:retained},reason without changing published
-allocator/map/representation state. All spaces and plan invariants must be ready
+allocator/map/representation state. All spaces and plan invariants \must{} be ready
 before bounded non-failing \code{finish-space}. Precommit failure invokes
 bounded, non-failing, cycle-idempotent \code{cancel-reclaim-space} on every ready
 space, preserving the prior generation.
 
 Every installed component with source-indexed facts is a movement participant.
 It prepares staged repairs/tombstones from the cycle's move/death enumerators.
-All must be ready. Precommit cancellation of every ready participant is bounded,
+All \must{} be ready. Precommit cancellation of every ready participant is bounded,
 non-failing and cycle-idempotent; after ready, participant finish is bounded and
 non-failing. Closed commit finishes participants before source retirement. From its first
 publication/destructive write, retained exit is forbidden: complete recovery or
@@ -301,10 +306,15 @@ opaque claim/reservation capabilities. Reservation exhaustion records
 \code{:capacity-exhausted}; any failure publishes its first stable reason and
 returns \code{:failed,nil,nil} without a visible claim. Only the first claimant
 owns generation-checked capabilities for that context/source; no thread identity
-or worker lookup substitutes for them.
+or worker lookup substitutes for them. A \code{:seen} result transfers nothing:
+the caller receives no capability, and \must{}not{} call
+\code{trace-commit-object} or \code{trace-abandon-object} for it.
 
-Before mark/forwarding visibility, the owner may abandon both capabilities,
-failing the context and waking waiters. Otherwise it initializes the result and
+Before mark/forwarding visibility, the owner \may{} abandon both capabilities.
+Abandonment releases them, publishes the context's first failure reason, and
+fails the context: the owning collection then retains the stop and cannot
+reclaim. Abandonment is not a retry of the affected object, and it is the only
+path that discards a \code{:first} claim. Otherwise it initializes the result and
 commits them with one destination space/start. Commit consumes both, publishes
 one work item and discovery entry, increments the bounded count, then
 release-publishes source-claim completion. A bad/stale/non-owner capability returns
@@ -320,7 +330,7 @@ the next pass. Replay is evidence, not another queue.
 Taking work returns \code{:wait} while any claim, reservation, worker or
 publication can produce work; only their collective absence yields
 \code{:quiescent}. Failure retains active obligations and prevents quiescence.
-Workers may park on wait. Finish returns complete only after quiescence, else the
+Workers \may{} park on wait. Finish returns complete only after quiescence, else the
 first failure reason.
 
 A sequential marker claims before setting a new mark, then commits the same
@@ -426,5 +436,5 @@ not a fallback.
 
 Partial collections conservatively treat out-of-scope objects as live. All
 conditional/finalizer capacity is reserved before judgment. A settled image
-retains the published lifecycle; an in-progress image profile must preserve its
+retains the published lifecycle; an in-progress image profile \must{} preserve its
 exact continuation.

@@ -46,10 +46,10 @@ classes with \code{typep} and checks the bounds it needs. The protocol classes'
 \code{validate-component} methods check that every promised operation has an
 applicable concrete primary method; abstract error fallbacks do not count. Execution methods dispatch on metadata
 arguments, not individual key classes. Checking applicability on one key is
-not proof of coverage: the concrete storage validator must establish the
+not proof of coverage: the concrete storage validator \must{} establish the
 operations for its entire admitted domain, all object-model kinds and execution
 contexts, including capacity and neighboring-bit preservation. An offered field
-must cover every admitted kind, not just a prototype object. The object-model
+\must{} cover every admitted kind, not just a prototype object. The object-model
 offers of Chapter~\ref{chap:clients} supply that evidence. Missing methods or
 coverage reject construction with provider and consumer dependency paths.
 Validation methods compose through ordinary method combination; no registry or
@@ -63,7 +63,7 @@ $a$ selects cell $\lfloor(a-b)/g\rfloor$; there are
 $\lceil(\mathit{limit}-b)/g\rceil$ cells. The storage validator checks
 arithmetic against target address and index widths. A domain without finite
 address geometry rejects this query; a consumer that needs it cannot admit
-that provider. Sparse or other key domains must define canonical keys and
+that provider. Sparse or other key domains \must{} define canonical keys and
 coverage through their concrete implementation, not invent an address
 interval.
 
@@ -88,10 +88,10 @@ opaque object-start-binding constructor for each space/map pair and passes the
 finite vector to \code{bind-object-model} with the installed layout
 (Chapter~\ref{chap:clients}).
 The resulting configuration-private model has one read-only routing and
-canonicalization view; its underlying per-space maps remain distinct and may
+canonicalization view; its underlying per-space maps remain distinct and \may{}
 share an object only by \code{eq}. The builder records the handoff and rejects
 a missing or second map for a space, a mismatched address domain, or an
-independent client allocation map. Object-model offers may be queried earlier;
+independent client allocation map. Object-model offers \may{} be queried earlier;
 normalization and allocation use the bound model and cannot run before this
 handoff. Binding is side-effect-free and is discarded on construction failure,
 so this remains ordinary dependency initialization rather than a second
@@ -174,7 +174,7 @@ These methods belong to the role, not constructor policy fields:
 The storage mixins supply the physical methods and their validators under
 that constructor contract. Packed and enumerated offered storage implement
 \code{range-metadata}; plain \code{offered-bit-storage} does not. A larger
-profile admitting unoccupied cells must preserve their logical default and
+profile admitting unoccupied cells \must{} preserve their logical default and
 dense traversal behavior, not merely omit them. \code{marked-space} here is
 only the space's metadata facet. A complete allocation space adds its allocator
 and authoritative object-start dependency; this example publishes neither
@@ -201,12 +201,14 @@ allocation entries nor references.
 Run the identical construction and script with \code{storage-class} equal to
 \code{side-marks} or \code{inline-marks}, and a preprovisioned
 \code{clear-range} of \code{(4096 . 4160)}. Results and source preservation on
-transfer are identical; only the capacity account changes. Substituting
+transfer are identical; only the capacity account changes. The repository's metadata fixture executes these listings against a supplied
+storage implementation and asserts the outcomes above, including the two
+rejection cases. Substituting
 \code{scalar-inline-marks} fails the consumer's \code{typep} check before
 publication. Claiming the range superclass without an enumerator instead fails
 the provider's validation. A concurrent consumer additionally tests
 \code{(typep marks 'atomic-metadata)}; both exclusive-only choices reject it.
-A new concurrent store must actually supply the promised atomic methods.
+A new concurrent store \must{} actually supply the promised atomic methods.
 
 \section{Scalar access and mutation}
 
@@ -246,9 +248,11 @@ checkpoint reconstruction are separate methods, not interchangeable callbacks.
 (defgeneric metadata-project (source destination reducer))
 \end{lstlisting}
 
-A dense range is a half-open \code{(start . end)} interval. Endpoints must be
-cell boundaries within the bound extent, except that its exact end may close
-a final partial cell; start cannot exceed end. Scalar lookup may select the
+A dense range is a half-open \code{(start . end)} interval. Endpoints \must{} be
+cell boundaries within the bound extent, with one exception: when the bound
+limit is not a cell multiple, an end equal to that exact limit is admitted even
+though it is not a cell boundary. Interior endpoints \must{} be cell boundaries,
+no endpoint \may{} exceed the limit, and start cannot exceed end. Scalar lookup \may{} select the
 cell containing an interior address. Bulk operations never round outward into
 a neighboring cell: \code{(4096 . 4113)} rejects for the example above before
 mutation. An empty valid range visits nothing. No-allocation callers supply
@@ -282,14 +286,14 @@ interval; per-cell atomics do not provide a range snapshot. They are not
 transactions: if a callback signals, a computed value is invalid, or reserved
 sparse capacity runs out, earlier updates remain but the current scalar update
 has not occurred. Failure never reports completion. Before reclamation a caller
-must retain conservative state or abandon collection; catching an error is
+\must{} retain conservative state or abandon collection; catching an error is
 not a retirement certificate. No-allocation callers reserve a sufficient bound
 or admit a conservative exhaustion action beforehand. There is no hidden
 snapshot or rollback log.
 
 Storage can use packed arrays, bounded directories, per-parent tables or
-active-cell sets. Concurrent insertion into an active set must be linearizable
-and cannot lose a cell. Saturation may reduce precision conservatively, never
+active-cell sets. Concurrent insertion into an active set \must{} be linearizable
+and cannot lose a cell. Saturation \may{} reduce precision conservatively, never
 create a false absence used for reclamation.
 
 \section{Movement and source retirement}
@@ -315,14 +319,17 @@ specialization, even when spaces and address domains differ.
 A destination method can copy the source value, establish a default, merge
 \code{(destination-value, source-value)}, recompute from
 \code{(destination-key, source-value)}, or preserve a region fact unchanged.
-Copy requires compatible equality and values; computed values must satisfy the
+Copy requires compatible equality and values; computed values \must{} satisfy the
 destination role. Every selected fact needs an admitted method, including
 facts discarded at the destination. The method returns the destination object
 and never clears or recomputes the source.
 
-The transfer protocol performs preflight before its primary method: it checks
-both keys and lifetimes, the admitted pair, capabilities and storage aliasing.
-Cells must be logically distinct even through aliases. Distinct packed bits in
+Preflight is an \code{:around} method on \code{metadata-transfer}, installed
+by the transfer protocol; there is no separate public preflight operation. It
+runs before the primary method and checks both keys and lifetimes, the admitted
+pair, capabilities and storage aliasing. A caller therefore always receives
+these checks by calling \code{metadata-transfer}.
+Cells \must{} be logically distinct even through aliases. Distinct packed bits in
 one word qualify only if updates preserve neighbors. One object can transfer
 between its distinct cells; a remapping that preserves storage identity needs
 no scalar transfer. Computation cannot mutate either borrowed object; a
@@ -333,10 +340,10 @@ destination method. Forwarding and object-start facts survive until source
 readers retire; still-live region relations survive for the region's lifetime.
 Even a discarded fact cannot be erased while readers need it. Releasing source
 metadata requires the same certificate as releasing source storage. Raw object
-copy transfers no logical facts by implication: copied field bits must be
+copy transfers no logical facts by implication: copied field bits \must{} be
 reconciled before exposure.
 
-Marks normally copy on a live move; age may change on promotion. Publication
+Marks normally copy on a live move; age can change on promotion. Publication
 visibility follows the object, and relation metadata is repaired for both
 locations. Every authoritative destination fact is ready before forwarding or
 external reference publication; release publication and acquire resolution
@@ -346,11 +353,10 @@ or conservative over-approximations that cannot cause premature reclamation.
 \section{Relations and concurrency}
 
 A relation stratum records a directed conservative region relation. For
-points-to form, $M[i,j]=1$ means some location in region $i$ may reference an
-object in region $j$. A missing bit excludes an edge only when the relation is
-current and complete; a set bit may be stale. Creating an edge sets the bit
+points-to form, $M[i,j]=1$ means some location in region $i$ can reference an object in region $j$. A missing bit excludes an edge only when the relation is
+current and complete; a set bit can be stale. Creating an edge sets the bit
 before exposing the pointer. Replacing one slot cannot clear the old bit:
-other slots may witness it. Deletion needs a rescan, counts, epochs or another
+other slots can witness it. Deletion needs a rescan, counts, epochs or another
 lossless method. An unknown or saturated row connects to every possible target
 for exclusion. Region closure can guide tracing but cannot prove an individual
 object dead; bounded closure short of a fixpoint is only an accelerator.
@@ -372,7 +378,7 @@ An image coordinator's adapter sees these same metadata components and the
 collector phase state, not a second writable representation or an image-binding
 slot. It reports authoritative storage, owning space or region, retention
 dependencies, epochs and forwarding state. An idle contribution can have empty
-frontiers. A mid-cycle checkpoint must include all frontiers, claims, cursors
+frontiers. A mid-cycle checkpoint \must{} include all frontiers, claims, cursors
 and reader-retention state needed to resume, or reject that boundary before
 publication.
 

@@ -25,7 +25,7 @@ these three operations; the collector calls them:
 
 The reference scope is \code{:all}: every execution context that can access
 this configuration's managed objects participates. This can conservatively
-include other contexts. A plan offering a smaller scope must define its
+include other contexts. A plan offering a smaller scope \must{} define its
 membership and excluded operations and supply a coordinator that admits that
 scope. A current allocator, priority or environment name alone does not
 establish membership. An unsupported scope rejects with
@@ -41,8 +41,12 @@ Rejection returns nil and that stable reason, leaves no restriction or
 reservation behind, and never signals through an allocating condition path.
 The successful reservation includes the bounded state needed to undo every
 partial join if Await later returns \code{:coverage-failed}. Construction also
-admits a finite Await completion bound: within it, Await returns complete
-coverage or recoverable \code{:coverage-failed}; an unrecoverable host fault
+admits a finite Await completion bound: a positive integer of coordinator-defined
+bounded steps (join attempts and scheduler wakeups), declared through the
+coordinator's construction resources and checked by its
+\code{validate-component}. Within it, Await returns complete coverage or
+recoverable \code{:coverage-failed}; a bound that can be reached only by mutator
+progress is not admitted. an unrecoverable host fault
 retains closed admission and enters the nonreturning fatal path. Waiting forever
 is not an implementation of either result.
 
@@ -58,7 +62,7 @@ The root client accepts coverage in \code{with-root-snapshot}. Registers,
 stacks, dynamic bindings and native handles contribute the locations that
 execution will actually use. A blocked native thread contributes its saved
 stack. A detached continuation contributes through its reachable owner;
-registration must not keep every detached continuation alive. A mounted
+registration \mustnot{} keep every detached continuation alive. A mounted
 context contributes its live state, not a stale saved copy as well.
 
 On covered success, \code{release-safepoint} is valid only after
@@ -145,7 +149,7 @@ and enters closed failure. Supervisor bindings pre-admit the callback and its
 storage. It uses Chapter~\ref{chap:clients}'s \code{map-root-locations},
 \code{load-root}, and \code{store-root}, not a private root copy.
 
-Pageable passes obey the same protocol. A pre-object-store-guard read may fault; using a
+Pageable passes obey the same protocol. A pre-object-store-guard read can fault; using a
 preallocated request, the pager exposes the selected generation's bytes and
 mapping before wakeup, after which the worker rederives transient locations.
 Continuing services use stable page identities or protected handles and neither

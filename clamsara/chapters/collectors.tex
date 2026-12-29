@@ -25,7 +25,7 @@ not alternative meanings for these plans.
 A SemiSpace configuration contains two equal bump spaces, one authoritative
 object-start map per space, forwarding storage, a full-stop coordinator, one
 shared trace context, and the selected conditional/finalizer components. The
-bound object model routes both spaces. Forwarding may use side metadata or an
+bound object model routes both spaces. Forwarding \may{} use side metadata or an
 admitted header field; the semantics are identical. The destination bump cursor
 chooses addresses but is not a scan queue. All scan work belongs to the trace
 context.
@@ -43,7 +43,7 @@ over-aligned or pinned objects require another composed space.
 
 Because source and destination charge the same extent, every survivor subset
 fits in an equal-sized destination independently of discovery order, including
-objects retained for finalization. A different packing policy must reserve an
+objects retained for finalization. A different packing policy \must{} reserve an
 order-independent bound or compute the exact destination layout before the first
 forwarding publication. Raw byte totals alone are not sufficient when alignment
 can introduce order-dependent gaps.
@@ -61,11 +61,17 @@ awaits that stable source identity. Failure retains the cycle.
 \item On \code{:first}, obtain size/alignment, reserve the checked $Q$-charged
 destination, copy the representation, establish its object-start fact and
 transfer every admitted metadata role. A pre-forwarding failure abandons the
-claim and work reservation with its stable reason.
+claim and work reservation with its stable reason, which fails the trace
+context (Chapter~\ref{chap:execution}) and leaves the cycle unable to reclaim.
 \item After destination initialization, release-publish forwarding and commit
 the same claim and reservation with the destination space/start. Commit publishes
 one scan item before source-claim completion. Only then return the destination.
-A later failure retains the stop and both spaces for recovery or the fatal path.
+A later failure retains the stop and both spaces for recovery or the fatal
+path. Recovery is admitted only when the implementation can name the resumable
+state and the remaining completion work before mutators resume; otherwise the
+fatal path is required. The choice is reported as the cycle result reason
+(\code{:retained} with a stable reason) or through the host's fatal path, and
+is never left implicit.
 \end{enumerate}
 One forwarding winner exists. A loser discards only its unpublished candidate.
 Padding has no object-start fact and is never scanned.
@@ -75,7 +81,7 @@ Padding has no object-start fact and is never scanned.
 After the covering stop, context flush and capacity preflight, the shared driver
 traces protected roots and drains destination work. Each copied/promoted object
 appears as one space-tagged work item; SemiSpace has no Cheney cursor hidden from
-termination. The common ephemeron, weak and finalizer phases may retain more
+termination. The common ephemeron, weak and finalizer phases \may{} retain more
 objects through the same copying action. Conditional and registry changes remain
 staged.
 
@@ -87,7 +93,7 @@ released last. A two-object cycle is copied once per object because the second
 edge observes forwarding; all references rebuild to the same two destinations.
 
 If all source objects survive, copying still fits, but the allocation that
-triggered collection may not. The bounded allocation retry sequence then reports
+triggered collection need not. The bounded allocation retry sequence then reports
 heap exhaustion. A capacity failure after forwarding is an invariant failure,
 not permission to reopen a partly copied old heap.
 
@@ -119,7 +125,7 @@ Precommit failure cancels every ready space/participant and leaves the previous
 map, free representation, registry and object bytes authoritative. Closed commit
 finishes the common staged changes, invalidates dead descriptors and publishes
 the new object-start/free-list generation as one bounded non-failing change.
-Mark bits may remain physically set if logical epoch retirement makes them
+Mark bits \may{} remain physically set if logical epoch retirement makes them
 inactive. Fragmentation can still fail an allocation despite sufficient
 aggregate free bytes.
 
@@ -146,13 +152,14 @@ map, the collector scans:
 \item the allocated predecessor whose extent overlaps the card, if any;
 \item every allocated start below the card's exclusive end; and
 \item only strong slots whose storage or declared source summary intersects the
-card.
+card; a source summary is the per-source record of a complete typed conditional
+index, and a configuration that installs no such index \must{} scan every
+allocated mature conditional source instead.
 \end{enumerate}
 This prevents a spanning predecessor from hiding later starts. The reference
 minor profile also enumerates weak/ephemeron descriptors of every allocated
 mature source that can target the nursery. A complete typed conditional index
-may replace that full mature conditional scan; dirty strong-card coverage may
-not.
+\may{} replace that full mature conditional scan; dirty strong-card coverage \must{}not{} do so.
 
 The cycle reserves nursery to-space, promotion and work capacity, then traces
 roots and mature sources. Mature targets remain unchanged. Nursery targets copy
@@ -162,7 +169,7 @@ space-tagged trace context through the same claim/reservation protocol. There is
 no promoted-object side queue.
 
 Conditional closure includes the complete mature conditional source set. An
-out-of-scope mature ephemeron key is conservatively live and may retain/correct a
+out-of-scope mature ephemeron key is conservatively live and can retain/correct a
 nursery value; a mature weak nursery target is corrected or cleared. Corrected
 cards/slots rebuild the remembered set, and a card clears only after all possible
 remaining edges are checked. The common closed commit publishes nursery roles,
@@ -179,7 +186,7 @@ readers, and settled images retain the relevant mark/age state.
 
 Iso is a precedent for request-private collection \cite{iso}. Logical visibility
 is distinct from physical placement: a local object can remain local yet become
-externally visible, in which case local collection must pin it. The evaluated
+externally visible, in which case local collection \must{} pin it. The evaluated
 design uses per-thread private heaps and discusses group-private requests.
 Chapter~\ref{chap:evha} gives the shared-heap generalization.
 
@@ -196,7 +203,7 @@ alone cannot establish this coverage.
 \section{Counting and concurrent profiles}
 
 A counting component defines its counted unit. Strong insertion cannot be
-undercounted; deletion may remain conservatively overcounted until a lossless
+undercounted; deletion \may{} remain conservatively overcounted until a lossless
 reconciliation. Roots either participate or veto release. Cycles require a
 complete trace or another explicit cycle algorithm, and region counts do not
 determine object-level weak liveness. LXR demonstrates a counting/tracing
@@ -207,5 +214,5 @@ root handshake, lossless barrier buffers, remark and termination algorithm.
 Concurrent relocation also supplies complete load/root correction and source
 retirement. SATB and incremental-update collectors have different invariants;
 changing a rule label cannot turn one into the other. These optional profiles
-must construct and validate their claim-completion, barrier, worker and
+\must{} construct and validate their claim-completion, barrier, worker and
 retirement state machines independently of the sequential reference plans.

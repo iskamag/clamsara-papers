@@ -26,6 +26,18 @@ Iska Mag.
 \newblock Companion specification in \path{../paper-threst/}; design, not
   target implementation.
 
+\bibitem[{Mez}a]{mezzano-threads}
+{Mezzano contributors}.
+\newblock {Mezzano} source: supervisor/thread.lisp.
+\newblock
+  \url{https://github.com/froggey/Mezzano/blob/master/supervisor/thread.lisp}.
+
+\bibitem[{Mez}b]{mezzano-continuations}
+{Mezzano contributors}.
+\newblock {Mezzano} source: system/delimited-continuations.lisp.
+\newblock
+  \url{https://github.com/froggey/Mezzano/blob/master/system/delimited-continuations.lisp}.
+
 \bibitem[{MMT}a]{mmtk-plan}
 {MMTk contributors}.
 \newblock {mmtk::plan::Plan} api.
@@ -52,6 +64,16 @@ Tianle Qiu and Stephen~M. Blackburn.
   9(PLDI):874--896, 2025.
 \newblock Article 182. DOI: 10.1145/3729285.
   \url{https://www.steveblackburn.org/pubs/papers/iso-pldi-2025.pdf}.
+
+\bibitem[Snoa]{snowgrave-interface}
+{Snowgrave} specification: Authored interface.
+\newblock Local supplied specification,
+  \path{../paper-snowgrave/chapters/interface.tex}.
+
+\bibitem[Snob]{snowgrave-build}
+{Snowgrave} specification: Compiler and {Mezzano} boundary.
+\newblock Local supplied specification,
+  \path{../paper-snowgrave/chapters/build.tex}.
 
 \bibitem[WK08]{mapping-collector}
 Michal Wegiel and Chandra Krintz.

@@ -3,109 +3,71 @@
   title = {{Claimore}: The Persistent Collector and Persistor for {Mezzano/LispOS}},
   note = {Exploratory design note, revision 1.9-1},
   howpublished = {\url{https://iskamag.com/random-stuff/newgc.txt}}}
+
 @misc{wonderworld-checkpoint,
   key = {Wonderworld},
   title = {{Wonderworld} specification: Checkpoint, Commit, and Recovery},
   note = {Local supplied specification, \path{../paper-wonderworld/chapters/checkpoint.tex}}}
+
 @misc{snowgrave-interface,
   key = {Snowgrave},
   title = {{Snowgrave} specification: Authored Interface},
   note = {Local supplied specification, \path{../paper-snowgrave/chapters/interface.tex}}}
+
 @misc{snowgrave-build,
   key = {Snowgrave},
   title = {{Snowgrave} specification: Compiler and {Mezzano} Boundary},
   note = {Local supplied specification, \path{../paper-snowgrave/chapters/build.tex}}}
+
 @misc{mezzano-threads,
   key = {Mezzano},
   author = {{Mezzano contributors}},
   title = {{Mezzano} source: supervisor/thread.lisp},
   howpublished = {\url{https://github.com/froggey/Mezzano/blob/master/supervisor/thread.lisp}}}
+
 @misc{mezzano-continuations,
   author = {{Mezzano contributors}},
   title = {{Mezzano} source: system/delimited-continuations.lisp},
   howpublished = {\url{https://github.com/froggey/Mezzano/blob/master/system/delimited-continuations.lisp}}}
-@misc{bordeaux-threads,
-  author = {{Bordeaux Threads contributors}},
-  title = {{Bordeaux Threads}},
-  howpublished = {\url{https://github.com/sionescu/bordeaux-threads}}}
-@misc{chanl,
-  author = {{ChanL contributors}},
-  title = {{ChanL}},
-  howpublished = {\url{https://github.com/sykopomp/chanl}}}
-@misc{lparallel,
-  author = {{lparallel contributors}},
-  title = {lparallel},
-  howpublished = {\url{https://github.com/lmj/lparallel}}}
-@misc{linux-rt-mutex,
-  author = {{Linux kernel contributors}},
-  title = {{RT-mutex} implementation design},
-  howpublished = {\url{https://docs.kernel.org/locking/rt-mutex-design.html}}}
-@misc{linux-sched-ext,
-  author = {{Linux kernel contributors}},
-  title = {Extensible scheduler class},
-  howpublished = {\url{https://docs.kernel.org/scheduler/sched-ext.html}}}
-@misc{scheduler-activations,
-  title = {Scheduler Activations},
-  howpublished = {\url{https://homes.cs.washington.edu/~tom/pubs/sched_act.html}}}
-@misc{linux-hibernation,
-  author = {{Linux kernel contributors}},
-  title = {Userland software suspend interface},
-  howpublished = {\url{https://docs.kernel.org/power/userland-swsusp.html}}}
-@misc{linux-device-pm,
-  author = {{Linux kernel contributors}},
-  title = {Device power management},
-  howpublished = {\url{https://docs.kernel.org/driver-api/pm/devices.html}}}
-@misc{sbcl-core-image,
-  author = {{SBCL contributors}},
-  title = {{SBCL} manual: Saving a Core Image},
-  howpublished = {\url{https://www.sbcl.org/manual/index.html#Saving-a-Core-Image}}}
-@misc{mmtk-code,
-  author = {{MMTk contributors}},
-  title = {{MMTk}: Code organization and runtime bindings},
-  howpublished = {\url{https://www.mmtk.io/code}},
-  note = {Accessed 9 September 2026}}
+
 @misc{mmtk-plan,
   author = {{MMTk contributors}},
   title = {{mmtk::plan::Plan} API},
   howpublished = {\url{https://docs.mmtk.io/api/mmtk/plan/trait.Plan.html}},
   note = {0.33.0 development documentation, accessed 9 September 2026}}
+
 @misc{mmtk-binding,
   author = {{MMTk contributors}},
   title = {{mmtk::vm::VMBinding} API},
   howpublished = {\url{https://docs.mmtk.io/api/mmtk/vm/trait.VMBinding.html}},
   note = {Accessed 9 September 2026; generated pages may describe different revisions}}
+
 @misc{mmtk-scanning,
   author = {{MMTk contributors}},
   title = {{mmtk::vm::Scanning} API},
   howpublished = {\url{https://docs.mmtk.io/api/mmtk/vm/trait.Scanning.html}},
   note = {0.33.0 development documentation, accessed 9 September 2026}}
-@misc{mmtk-memory,
-  author = {{MMTk contributors}},
-  title = {{mmtk::memory\_manager} API},
-  howpublished = {\url{https://docs.mmtk.io/api/mmtk/memory_manager/index.html}},
-  note = {Accessed 9 September 2026}}
-@misc{mmtk-collection,
-  author = {{MMTk contributors}},
-  title = {{mmtk::vm::Collection} API},
-  howpublished = {\url{https://docs.mmtk.io/api/mmtk/vm/trait.Collection.html}},
-  note = {0.33.0 development documentation, accessed 9 September 2026}}
+
 @inproceedings{immix,
   author = {Stephen M. Blackburn and Kathryn S. McKinley},
   title = {Immix: A Mark-Region Garbage Collector with Space Efficiency,
            Fast Collection, and Mutator Performance},
   booktitle = {PLDI}, year = {2008},
   note = {\url{https://openresearch-repository.anu.edu.au/items/32c6080b-51ee-433e-981d-e5960787a3fb}}}
+
 @inproceedings{lxr,
   author = {Wenyu Zhao and Stephen M. Blackburn and Kathryn S. McKinley},
   title = {Low-Latency, High-Throughput Garbage Collection},
   booktitle = {PLDI}, year = {2022},
   note = {\url{https://www.steveblackburn.org/pubs/papers/lxr-pldi-2022.pdf}}}
+
 @inproceedings{mapping-collector,
   author = {Michal Wegiel and Chandra Krintz},
   title = {The Mapping Collector: Virtual Memory Support for Generational,
            Parallel, and Concurrent Compaction},
   booktitle = {ASPLOS}, year = {2008},
   note = {\url{https://racelab.cs.ucsb.edu/abstracts/mappinggc.html}}}
+
 @article{iso,
   author = {Tianle Qiu and Stephen M. Blackburn},
   title = {Iso: Request-Private Garbage Collection},

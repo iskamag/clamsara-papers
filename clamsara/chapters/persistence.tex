@@ -1,7 +1,7 @@
 \chapter{Checkpointing a live collector}
 \label{chap:persistence}
 
-A persistent image should resume useful work, not first reconstruct a collector
+A persistent image \should{} resume useful work, not first reconstruct a collector
 that was forced to finish. The Claimore note proposes local nursery preparation,
 threads resuming at different times, and background copy-on-write writeback
 \cite{claimore-design-note}. This chapter gives a concrete, deliberately limited
@@ -42,7 +42,8 @@ not a durable state descriptor; it is never serialized or used after restart.
   ; => valid-p, reason; does not activate
 \end{lstlisting}
 
-\code{begin-collector-checkpoint} is cold admission. \code{actors} is the
+The repository's checkpoint fixture executes this protocol's admission, range,
+abort and restore cases. \code{begin-collector-checkpoint} is cold admission. \code{actors} is the
 fixed vector of host-bound mutator and worker identities; the host freezes
 complete membership before Begin; missing required actors yield \code{:incomplete-actors}, and other
 image actors use their own participants. The lease owns a bounded actor copy,
@@ -80,7 +81,7 @@ collector-owned private pages while the actor is still covered:
 Each visited \code{(region offset length)} is the page-aligned byte interval
 $[offset,offset+length)$ within an already registered opaque region. In frozen
 component/increasing-offset order, the selection covers every collector-owned
-byte run-ahead may change, including allocator and metadata storage, and no
+byte run-ahead can change, including allocator and metadata storage, and no
 uncertified shared page. Map changes no bytes, allocates nothing, never retains
 \code{visit}, and holds coverage through each synchronous callback. The host
 adds its ranges and normalizes overlaps in reserved scratch; shared collector
@@ -112,11 +113,11 @@ rebuilds only declared derived state, validates the boundary, reinstalls the
 barrier epoch, and clears the interlock without releasing the cycle's logical
 owner. Invalid queue bounds, references, epochs, or ownership return false,
 \code{:restore-failed}, leaving the plan inactive, admission closed, and no
-entry published. The host may repair bindings and retry that candidate, or
+entry published. The host \may{} repair bindings and retry that candidate, or
 reject it and continue from the prior verified root; inconsistency after irreversible
 external installation is fatal. Restore neither starts collection nor enables
 execution. Ordinary \code{validate-component} still covers every participant
-before one host activation barrier; rerunning \code{initialize-component} may
+before one host activation barrier; rerunning \code{initialize-component} can
 erase carried marks and is not a substitute.
 
 \subsection{A callable local-copy step}
@@ -165,30 +166,28 @@ times in one image.
 
 A run-ahead domain comprises whole single-owner pages: stack, nursery, local
 allocation state, and mutable metadata. Neither shared state nor another
-actor's ordinary traced roots may point into it, although its owner's saved
-roots may. Administrative context pointers work only through provider
+actor's ordinary traced roots \must{}not{} point into it, although its owner's saved
+roots \may{}. Administrative context pointers work only through provider
 saved-view access and grant no mutator access to live private bytes. A promotion-before-publication barrier can enforce this:
 promote an escaping reachable closure, then publish the corrected shared
 reference. A local GC alone cannot repair another thread's register. Collector
 readers use a joined owner's saved view, never its advancing stack.
 
-Mixed-owner or unproved pages are shared, and the actor parks. If saved roots
-may name another actor's movable storage, admission rejects before arming; parking either
+Mixed-owner or unproved pages are shared, and the actor parks. If saved roots can name another actor's movable storage, admission rejects before arming; parking either
 actor is insufficient. During rendezvous, shared compaction, reclamation, and
-weak/finalizer decisions wait for release. A nonmoving marker may reach its
+weak/finalizer decisions wait for release. A nonmoving marker \may{} reach its
 next packet boundary.
 
 Bytes selected for $E$ cannot change after resume. While the owner is stopped,
 the profile therefore copies all required private pages to reserved buffers or
 retains immutable backing. These are provisional inputs, not a published image
 or early Wonderworld Seal; later writes affect only live pages. Private
-allocation may consume the saved owner's remaining tail and private metadata,
+allocation \may{} consume the saved owner's remaining tail and private metadata,
 but refill or another local collection waits at the gate.
 
 \section{Joining and closing an epoch}
 
-The following steps define the algorithm, including the points where execution
-may continue.
+The following steps define the algorithm, including the points where execution can continue.
 
 \begin{enumerate}
 \item \textbf{Admit and arm.} Through the existing image-construction gate,
@@ -223,7 +222,7 @@ at a logical load or store first checks this flag and the pending epoch. During
 that interval, an owned-region access can proceed; an immutable read can also
 proceed. Any other access parks \emph{before} the access and retries after
 release. The check covers scalar writes as well as pointer writes, including
-young-target fast paths. The compiler may remove checks for accesses proved
+young-target fast paths. The compiler \may{} remove checks for accesses proved
 private. Publication, synchronization, scheduler changes, allocator refill,
 FFI and uninstrumented calls also take the gate before their effects.
 This requires compiler/VM support; it does not follow from an ordinary write
@@ -234,7 +233,7 @@ safepoints. An operation that needs a gated collection or exhausted local
 reserve joins before waiting, rather than waiting for an epoch that needs its
 acknowledgement. Collector workers publish their packet effects and park.
 Image-changing service work obeys the same rule; only physical preservation
-and completion work that cannot change the logical cut may continue freely.
+and completion work that cannot change the logical cut \may{} continue freely.
 
 \item \textbf{Fix and seal.} After every pending bit is clear, shared image
 state is quiescent. The provider fixes final roots, scheduler facts and the
@@ -281,14 +280,14 @@ not a second call that claims the wake token. Likewise, both sealed and aborted
 live release complete the pending enqueues once before ordinary delivery
 resumes. An abort never discards an accepted wake. Checkpoint parking is live
 scratch, not restored application state. Native interrupts and external event
-sources must use the admitted deferred-delivery path; they cannot bypass it.
+sources \must{} use the admitted deferred-delivery path; they cannot bypass it.
 
 \section{Saving an unfinished marking pass}
 
 The concrete resumable boundary here is a nonmoving mature mark phase. A
 worker finishes one bounded packet: it publishes discovered marks and queue
 entries, commits its cursor, and returns any borrowed packet before joining.
-A large object's traversal must itself have bounded chunks and a carried
+A large object's traversal \must{} itself have bounded chunks and a carried
 cursor. There is no requirement to empty the queue or complete the collection.
 Marks, queue contents and indices, epoch, root cursor and logical cycle owner
 remain live state. Barrier records are published before their actor joins;
@@ -336,7 +335,7 @@ preserve epoch 12 and use a successor generation.
 \item After durable publication, restart selects 12 and restores regions/bindings, and Restore returns true, nil. Only
 after global validation does activation resume T0 at 4 before its increment and
 T1 at its saved point. The worker scans B, discovers C, then processes D.
-Dropping the queue loses C; dropping insertion evidence may lose D; clearing
+Dropping the queue loses C; dropping insertion evidence can lose D; clearing
 marks without restarting tracing is also invalid.
 \end{enumerate}
 
@@ -370,7 +369,7 @@ absence of a completion acknowledgement does not mean abort.
 
 A database can finish a transaction, retain its stable request identity and
 result in the image, then delay the external reply until a checkpoint containing
-that result is known durable. It may compute other requests while waiting.
+that result is known durable. It \may{} compute other requests while waiting.
 If delivery fails, recovery or a retry consults that identity and result.
 This needs application transaction ordering; a checkpoint is not an isolation
 algorithm. Nor does delayed reply alone provide exactly-once remote effects.
@@ -415,6 +414,6 @@ resumable algorithm. Unsupported profiles reject with \code{:unsupported-mode}.
 
 Both modes restore their selected pages and explicit non-image state, derive
 required structures, and validate all participants before the host's single
-activation barrier. No finalizer, allocation path or normal scheduling may
+activation barrier. No finalizer, allocation path or normal scheduling \mustnot{}
 observe partial restoration. Each resumes the algorithm state selected by its
 admitted boundary.

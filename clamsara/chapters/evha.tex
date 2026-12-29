@@ -1,7 +1,6 @@
 \chapter{Evha: shared environment heaps}
 \label{chap:evha}
-\evha{} defines logical heaps for first-class environments. Threads may share
-them and objects may cross them. An environment selects definitions for lookup,
+\evha{} defines logical heaps for first-class environments. Threads can share them and objects can cross them. An environment selects definitions for lookup,
 evaluation and compilation; dynamic bindings, execution, scheduling and
 ownership remain separate. The manager requests object, root, stop,
 atomic-operation and address-space services from its host. It owns heap
@@ -14,7 +13,7 @@ MMTk's spaces, mutator allocators, work and VM locations
 
 \section{A baseline and its scoped refinement}
 
-Two costs must not be confused: deciding liveness inside a chosen heap set and
+Two costs \mustnot{} be confused: deciding liveness inside a chosen heap set and
 finding every reference that enters it. The implementable baseline here uses a
 \emph{global stop and boundary rebuild}. It can collect only heaps A and B, but
 it stops every managed mutator and scans all allocated sources to find incoming
@@ -31,14 +30,17 @@ object/root scanning and writer exclusion. Both profiles use the same heap
 identities, nonmoving liveness rule and full-manager cycle collection.
 
 \section{Identity and authoritative state}
-Every object has one owning heap.  \code{heap-of} may use an address index, but
+Every object has one owning heap.  \code{heap-of} \may{} use an address index, but
 logical ownership is authoritative and changes only through adoption.  An
-environment may name a default and share it; compilation does not select it.
+environment \may{} name a default and share it; compilation does not select it.
 
 Each heap descriptor contains:
 \begin{description}
 \item[identity and life.] A stable, unreused ID and one of \code{:open},
-\code{:sealing}, \code{:collecting}, \code{:closing}, or \code{:retired}.
+\code{:sealing}, \code{:collecting}, \code{:closing}, or \code{:retired}. The
+manager assigns IDs in increasing order at construction. Every ordering rule in
+this chapter---lock acquisition, epoch admission, adoption target selection---
+uses that integer order, so two heaps of one manager never compare equal.
 \item[space and capacity.] Plan-owned space, allocator state, committed limit,
 and emergency reserves required by barriers and collection.
 \item[owners and participants.] Weak or owner-conditioned environment
@@ -91,7 +93,7 @@ Heap arguments are validated before locking or effects. A foreign heap signals
 \code{:foreign-manager}; a closed, retired or otherwise ineligible heap signals
 \code{:ineligible-heap}. Public \code{collect-heaps} snapshots a proper nonempty
 list of distinct eligible local heaps, signals \code{:duplicate-heap} for a
-repeat, and orders by stable ID; only the private close path may include its
+repeat, and orders by stable ID; only the private close path \may{} include its
 closing source.
 
 Defaults are cause \code{:explicit} and mode \code{:trace}. Missing result
@@ -157,7 +159,7 @@ heaps and returns exact counts.
 
 Local retention does not trace entire outside heaps. A cross-heap unreachable
 cycle survives singleton collection but dies when all its heaps are collected
-together. Yield, relation SCC, pressure, close or explicit policy may choose that
+together. Yield, relation SCC, pressure, close or explicit policy \may{} choose that
 union; full-manager collection covers every heap.
 
 \subsection{Global-stop boundary reconstruction}
@@ -176,9 +178,9 @@ outside keys conservatively live, prepares all space/directory candidates and
 commits or cancels them together. Default collection is nonmoving. If $S$, $R$
 and $F$ bound allocated reference slots, roots and finalizers, reserve at most
 $S+R+2F$ boundary entries plus trace/conditional work; a same-stop count/fill
-pair may not allocate there. Full-manager collection needs no outside vector.
+pair \mustnot{} allocate there. Full-manager collection needs no outside vector.
 
-Indexed Evha may narrow the stop only by closing target exposure/writer epochs,
+Indexed Evha \may{} narrow the stop only by closing target exposure/writer epochs,
 joining earlier exposures and proving every remaining provider safe/irrelevant.
 Otherwise it selects and reports the baseline before admission, never midway.
 
@@ -189,7 +191,7 @@ validation reloads/rejudges changes, then closes and revalidates the complete
 conditional epoch. Closed commit exact-CASes under the source/pair guard and
 installs the same prepared directory generation/tombstone before heap
 publication; an unexpected mismatch is fatal. Global-stop writer exclusion is
-the baseline. Indexed writers must use the composed insertion protocol, and
+the baseline. Indexed writers \must{} use the composed insertion protocol, and
 sealed target admission prevents unrecorded exposure.
 
 Out-of-set ephemeron keys are conservatively live; resolving boundary cycles
@@ -202,7 +204,7 @@ Environment associations are weak/owner-conditioned; registry membership does
 not retain them. Closing rejects new entry and requires detach/rebind, without
 invalidating still-referenced cells.
 
-Survivors require full-manager collection. An adoption target must be a distinct
+Survivors require full-manager collection. An adoption target \must{} be a distinct
 open local heap admitting every survivor; invalid target rejects before state
 change. The cycle moves survivors and stages all locations, directory entries
 and candidate/pending/running finalizer heap IDs. Closed commit installs them and
@@ -268,7 +270,7 @@ A set collection reserves every member before sealing any; lock acquisition is
 in increasing heap-ID order. Failure after forwarding publication retains a
 resumable or fatal collection state rather than reopening an inconsistent heap.
 
-An image integration may bind the manager as a participant. Its participant
+An image integration \may{} bind the manager as a participant. Its participant
 contribution names heap descriptors, lifecycle, associations, exact directory
 state or a reconstruction frontier, edge/exposure epochs, continuations and
 forwarding stages. The image coordinator defines the descriptor and publication

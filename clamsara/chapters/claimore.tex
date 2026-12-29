@@ -52,12 +52,12 @@ last granule when needed) and packing quantum $Q$, a positive power of two no
 smaller than every nursery alignment; the nursery base is $Q$-aligned. Allocation charges $Q$-rounded
 extents. Its occupancy, conservative
 relation $M$, dirty rows, seeds, incoming index and closure work are bounded.
-$M[i,j]$ means that an object starting in nursery granule $i$ may strongly target
+$M[i,j]$ means that an object starting in nursery granule $i$ can strongly target
 one starting in $j$; out-of-scope targets have no column. Barriers index
 canonical starts, add edges before exposure and dirty a row on deletion. Clearing
 a row requires a protected complete source rescan.
 
-Before exposure, every outside/mature strong location that may target the nursery
+Before exposure, every outside/mature strong location that can target the nursery
 gets one generation/key-specific nontracing handle in the incoming index. Under
 the stop it resolves to a fresh location; actual nursery targets seed liveness
 and later OVC correction. Stale/missing/saturated coverage makes MGC retain all
@@ -69,12 +69,12 @@ registry. The index is a movement participant, so every installed mover/sweeper
 repairs or tombstones handles before source retirement.
 
 The reference MGC uses a covering stop over mutators, roots and incoming
-publishers. Any narrower variant must prove equivalent reader admission and
+publishers. Any narrower variant \must{} prove equivalent reader admission and
 writer/conditional exclusion. Seeds are local roots plus validated incoming and
 other external roots. Occupancy covers an object's full extent; structural edges
 join its start granule in both directions with every granule it spans and remain
 until reclamation. Thus granule closure retains complete allocations; a
-configuration may instead prohibit spanning objects.
+configuration \may{} instead prohibit spanning objects.
 
 From complete seeds $R$, compute
 \[
@@ -90,12 +90,12 @@ Before reclaim preflight, re-enumerate the complete registered nursery and
 indexed external weak/ephemeron sets and stage every exact replacement. Clear a weak referent or ephemeron key only when its complete
 nursery allocation is dead; a dead key clears its paired value even if that
 value is out of scope, and follows the descriptor key-clear policy. Covering
-commit may raw-store; a narrower concurrent variant closes writer epochs,
+commit \may{} raw-store; a narrower concurrent variant closes writer epochs,
 revalidates all expected encodings, and exact-CASes under the pair guard. Other
 conditionals remain unchanged.
 
 All lists are maintained bounded state, not a hidden full trace. Incomplete or
-overflowed coverage rejects admission; MGC may instead retain every affected
+overflowed coverage rejects admission; MGC \may{} instead retain every affected
 unit, while OVC requires the pin/no-reuse rule above or returns retained; it never changes algorithm after effects. MGC reports precise
 conservative-retained bytes only with a same-snapshot oracle. Its
 \code{reclaim-space} candidate contains dead units, surviving maps/rows, holes,
@@ -119,12 +119,12 @@ $1\leftrightarrow2$ retain B's entire extent. Because C shares 2, its
 $2\to3$ row also retains 3. MGC reclaims nothing, although precise OVC can
 still remove C and D. This is a permitted false positive, not a reason to omit
 the spanning edges. If row 1 is unknown, treating it as all targets likewise
-retains everything. A truncated probe may choose OVC but cannot declare 2 or 3
+retains everything. A truncated probe \may{} choose OVC but cannot declare 2 or 3
 dead from an unfinished closure.
 
 The finite research model enumerates small graphs and compares MGC's retained
 objects with a direct reachability oracle. Omitting root or spanning coverage
-is a negative control: it must produce a counterexample rather than another
+is a negative control: it \must{} produce a counterexample rather than another
 passing test. This checks a discrete safety property, not the runtime barrier's
 coverage or a concurrent memory-order implementation.
 
@@ -185,7 +185,7 @@ zero-count release. Cycles spanning superblocks require a union or full trace.
 The reference reconciliation algorithm freezes the relevant writers, scans
 the complete source set, rebuilds exact counts and relations, then publishes
 the new generation of summaries. It is an expensive correctness baseline.
-An incremental replacement must demonstrate equivalence for every root,
+An incremental replacement \must{} demonstrate equivalence for every root,
 heap, bulk, publication, movement and failed-CAS event before its counts can
 authorize release. Saturation sets an unknown flag; wrapping through zero is
 invalid. Object-level weak judgment still uses a precise trace.
@@ -210,13 +210,13 @@ operation with its own correction cost.
 An address-changing map reserves destination and metadata storage, prepares
 the reference map, changes mappings under the covering stop, updates
 destination facts and every affected reference, flushes translations and
-only then reuses source storage. The backing provider must preserve saved
+only then reuses source storage. The backing provider \must{} preserve saved
 image versions while carrying out the change. A concurrent version needs a
 fault/load-resolution and retirement algorithm beyond this reference path.
 
 \section{Fine state and image boundaries}
 
-Fine should name one precise optimization certificate. The proposed meaning
+Fine \should{} name one precise optimization certificate. The proposed meaning
 is: the region's contents and required summary generation are covered by a
 particular sealed image version, and no unrecorded live mutation has occurred
 since that version. State records the seal generation and a dirty generation;
@@ -236,7 +236,7 @@ A dense nursery relation takes $\lceil n^2/8\rceil$ bytes before indexes,
 rounded again to the atomic word/alignment required by its storage provider. For a 64 MiB
 nursery with 4 KiB granules, $n=16384$ and the relation alone takes 32 MiB.
 At 64 KiB granules it takes 128 KiB, with coarser reclamation precision.
-That tradeoff must be measured; a large matrix is not a free shortcut.
+That tradeoff \must{} be measured; a large matrix is not a free shortcut.
 
 A parent with 256 children takes 8 KiB for a dense bit relation. With 4 KiB
 blocks, 1 MiB metablocks and 256 MiB superblocks, the 256 metablock-local
@@ -260,17 +260,17 @@ in the configuration's capacity account.
 
 \section{Conformance gates}
 
-A conforming MGC path must execute the coarse closure and release only units
+A conforming MGC path \must{} execute the coarse closure and release only units
 proved dead by complete root, relation and spanning-object coverage. Its
 negative controls omit one root or spanning edge and require the model to
-retain a counterexample. OVC must compare its exact liveness and relocation
+retain a counterexample. OVC \must{} compare its exact liveness and relocation
 map against a direct graph oracle, including overlapping destinations and
 metadata transfer. The configuration reports relation maintenance, OVC scratch,
 healing work and retained bytes as capacity costs.
 
 An incremental relation implementation requires an equivalence history for
 allocation, stores, bulk operations, publication, movement and failed CAS. A
-Fine implementation must validate its seal and dirty generations at every
+Fine implementation \must{} validate its seal and dirty generations at every
 write and re-entry. Local or concurrent pause claims require a matching stop
 and root-coverage proof. Optional image participation reports frontier,
 summary generation, sealed pages and recovery state through its host image

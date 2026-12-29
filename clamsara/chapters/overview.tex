@@ -4,7 +4,7 @@
 Clamsara builds garbage collectors by composing components. A plan chooses
 spaces, allocators, tracing and barriers. The host supplies object scanning,
 writable roots, coordination and memory operations. Changing a storage or host
-mechanism should not require a second collector algorithm.
+mechanism \\should{} not require a second collector algorithm.
 
 \section{One collector, then a composition}
 
@@ -51,7 +51,7 @@ composition also applies to metadata and host-service components.
 
 \section{Execution and scope}
 
-Construction runs in ordinary Lisp and may allocate. A supervisor entry must
+Construction runs in ordinary Lisp and \may{} allocate. A supervisor entry \must{}
 instead use preallocated state and code suitable for that execution context.
 In particular, Mezzano supervisor paths cannot allocate or perform open CLOS
 dispatch. The host admits the selected entries before they become callable.
@@ -62,7 +62,7 @@ checkpoint participation are separate extensions. Their chapters state what
 they add at the point where they use the common protocols.
 
 Interface listings give generic-function signatures. The accompanying text
-states arguments, results and failure effects. An implementation must meet
+states arguments, results and failure effects. An implementation \must{} meet
 those contracts or reject the unsupported composition before use. A private
 queue, record or storage layout is not an extension point merely because an
 example uses it.

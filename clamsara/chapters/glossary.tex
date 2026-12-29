@@ -6,11 +6,11 @@
 visible. It establishes capabilities, storage and the execution generation.
 It is not permission inferred from being in supervisor mode.
 \item[Allocation domain.] The selected ownership/routing context for new objects.
-An environment may choose one; several execution contexts may share it.
+An environment \may{} choose one; several execution contexts can share it.
 \item[Barrier.] The runtime entry that preserves declared facts across a load,
 store or compare-exchange. All rules for one event observe the same actual
 old and final new reference.
-\item[Client.] A provider of a small mechanism protocol. It may be a portable
+\item[Client.] A provider of a small mechanism protocol. It \may{} be a portable
 library rather than target-specific code.
 \item[Closed artifact.] An admitted finite program without open CLOS dispatch.
 It still needs separate target effect, storage and residency validation.
@@ -36,7 +36,7 @@ A page generation names particular bytes; later live writes cannot alter sealed
 bytes still required by a candidate or retained manifest.
 \item[Metadata.] Algorithm facts with an owner, meaning, domain, operations and
 lifecycle. Side storage versus an offered header field changes placement, not
-which component may reset the fact.
+which component \may{} reset the fact.
 \item[Plan.] The component graph that selects allocation routes, barriers,
 collection scope, phase order and escalation strategy.
 \item[Publication.] The point at which another admitted actor can observe a
@@ -45,7 +45,7 @@ new object, reference, component or version. Required initialization precedes it
 named by the operation. \emph{Release ordering} instead means a memory-order
 relation paired with an acquire observation; it does not resume execution.
 \item[Result record.] A caller-owned, preallocated record filled by an
-admitted collection call at its complete or retained return boundary. A caller may reuse it only after the preceding call has
+admitted collection call at its complete or retained return boundary. A caller \may{} reuse it only after the preceding call has
 returned; automatic collection uses private storage.
 \item[Retention.] A reason storage cannot yet be reused. Liveness, pinning,
 old readers and saved versions are independent reasons.
