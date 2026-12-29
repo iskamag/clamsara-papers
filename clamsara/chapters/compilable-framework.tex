@@ -1,237 +1,376 @@
-\chapter{The Compilable Framework Architecture}
+\chapter{The Compilable Framework}
 \label{chap:compilable}
 
-\clamsara{} adopts a \emph{compilable components} architecture: each plan,
-space, barrier, and allocator knows how to compile itself into plain Lisp
-functions. This architecture is inspired by Shinmera's CLOS-based shader
-compilation system~\cite{shinmera-shaders}, where each shader class produces
-GLSL source at compile time, and the runtime executes only the resulting GPU
-code.
+Each plan, space, barrier, and allocator contributes hot-path functions via a
+single protocol, \code{compile-to-functions}, called once at boot time. After
+boot, the hot path contains no generic function dispatch. This pattern adapts
+the CLOS-to-compiled-output style developed for GLSL shader
+compilation~\cite{shinmera-shaders}. The method-combination infrastructure
+builds on Verna's medium method combinations~\cite{verna2023}.
 
-\section{Motivation}
+\section{Two-Level Collection Protocol}
 
-The framework serves two contexts that demand different dispatch mechanisms:
+Collection exposes two generics: \code{plan-collect}, the public entry point,
+and \code{plan-collect-phase}, the phased collection engine.
 
-\begin{enumerate}
-  \item During development and simulation, the developer composes plans using
-    CLOS mixins, runs them on a host implementation, and debugs using the
-    full MOP. CLOS dispatch is acceptable here.
-  \item At deployment, the plan runs on the target runtime: Mezzano's
-    supervisor thread, SICL's boot image, or a non-CL environment. CLOS may be
-    unavailable, too expensive, or impermissible in this context.
-\end{enumerate}
+\begin{lstlisting}
+(defgeneric plan-collect (plan &key cycle-kind)
+  (:documentation "Trigger garbage collection. CYCLE-KIND is :minor,
+   :major, or :full. The default method delegates to plan-collect-phase."))
 
-The compilable architecture bridges these two contexts: \emph{same source code,
-two execution modes}. At boot time, the plan compiles itself into a set of
-plain \code{defun}s. After boot, no generic dispatch occurs on the hot path.
+(defgeneric plan-collect-phase (plan cycle-kind)
+  (:method-combination gc-phase)
+  (:documentation "Phased collection engine. Methods use gc-phase
+   qualifiers :around, :prologue, :mark, :sweep, :compact, :release, and
+   :epilogue. The effective method produced by this generic is compiled
+   at boot time."))
+\end{lstlisting}
 
-\section{The \code{compile-to-functions} Protocol}
+The separation is deliberate. \code{plan-collect} is the mutable entry point
+that generational plans override to decide minor vs.\ major. \code{plan-collect-phase}
+carries the \code{gc-phase} method combination; its effective method is the
+target of compilation. At boot, the compiled phase function is stored in the
+plan's function table, and \code{plan-collect} is replaced with a shim that
+reads from that table (\Cref{sec:shadowing}).
 
-\subsection{Protocol Definition}
+\subsection{The gc-phase Method Combination}
 
-Every compilable component implements a \code{compile-to-functions} generic
-function. The return value is an alist of \code{(\textit{function-name}\
-.\ \textit{lambda-form})}:
+\begin{lstlisting}
+(define-method-combination gc-phase ()
+  ((around (:around))
+   (prologue (:prologue))
+   (mark (:mark))
+   (sweep (:sweep))
+   (compact (:compact))
+   (release (:release))
+   (epilogue (:epilogue)))
+  (:method-combination-type-class medium-method-combination-type
+   :operator progn))
+\end{lstlisting}
+
+The effective method is a \code{progn} of phase forms, wrapped by any
+\code{:around} methods. The \code{:around} methods themselves are serialised:
+the most specific \code{:around} wraps the rest through
+\code{call-next-method}. The \code{:prologue} through \code{:epilogue} phases
+are concatenated in order. Within each phase group, methods are called in
+most-specific-first order.
+
+Example for SemiSpace:
+
+\begin{lstlisting}
+(defmethod plan-collect-phase gc-phase ((plan semispace-plan) (cycle-kind (eql :major)))
+  (:prologue
+    (vm-stop-mutators (plan-vm plan))
+    (space-prepare (plan-to-space plan) (plan-vm plan)
+                   :cycle-kind :major))
+  (:mark
+    (trace-from-roots plan :cycle-kind :major :trace-kind :fast))
+  (:release
+    (vm-update-roots-forwarded (plan-vm plan))
+    (vm-clear-all-forwarding (plan-vm plan))
+    (vm-resume-mutators (plan-vm plan))))
+\end{lstlisting}
+
+\section{The compile-to-functions Protocol}
 
 \begin{lstlisting}
 (defgeneric compile-to-functions (component)
   (:method-combination append)
-  (:documentation
-   "Return an alist of (function-name . lambda-form) for all
-    hot-path functions contributed by this component.
-    The lambda-form is a list (lambda (args) body...), not yet
-    compiled. Boot-gc calls COMPILE on each form."))
+  (:documentation "Return an alist of (name . lambda-form) for all hot-path
+   functions contributed by COMPONENT. Each lambda-form is a list
+   (lambda (args) body...), not yet compiled."))
 \end{lstlisting}
 
-The \code{append} method combination aggregates alists from all components in
-the inheritance chain: a plan's method calls \code{call-next-method} to include
-its spaces, barriers, and tracers.
+The \code{append} combination aggregates contributions from each component in
+the specialisation chain. A plan's primary method appends
+\code{call-next-method} to include space and barrier contributions.
 
-\subsection{Plan-Level Compilation}
-
-A plan aggregates contributions from all its subsystems:
+\subsection{Plan Contribution}
 
 \begin{lstlisting}
-(defmethod compile-to-functions append ((plan semispace-plan))
-  ;; Compile the GC phase sequence from the gc-phase method combination.
-  (let ((phase-lambda
-          (compile-gc-phase-form plan)))
-    ;; Aggregate contributions from subordinate components.
-    (append
-      (call-next-method)
-      (list
-        (cons 'plan-collect phase-lambda)))))
+(defmethod compile-to-functions append ((plan plan))
+  (let* ((phase-lambda (compile-gc-phase-form plan))
+         (trace-lambda (compile-trace-dispatch plan)))
+    (append (call-next-method)
+            (list (cons 'plan-collect-phase phase-lambda)
+                  (cons 'plan-trace-fn trace-lambda)))))
 \end{lstlisting}
 
-The \code{call-next-method} in the \code{append} combination delegates to each
-space and barrier in the plan's component list.
+\code{compile-gc-phase-form} (\Cref{sec:compile-gc-phase}) produces the
+compiled phase sequence. \code{compile-trace-dispatch}
+(\Cref{sec:compile-trace}) produces the tracer's per-space dispatch function.
+\code{call-next-method} aggregates contributions from the plan's spaces, its
+barrier, and its allocators.
 
-\subsection{Space-Level Compilation}
+\subsection{Space Contribution}
 
-A space contributes its trace, sweep, prepare, and release functions:
+A space contributes its trace function and, where applicable, its prepare,
+release, and sweep functions:
 
 \begin{lstlisting}
 (defmethod compile-to-functions append ((space copying-space-trait))
-  (list
-    (cons 'space-trace-object
-          (compile-space-trace-object space))
-    (cons 'space-prepare
-          (compile-space-prepare space))
-    (cons 'space-release
-          (compile-space-release space))))
+  (list (cons 'space-trace-object
+              (compile-space-trace-object space))
+        (cons 'space-prepare
+              (compile-space-prepare space))
+        (cons 'space-release
+              (compile-space-release space))))
+
+(defmethod compile-to-functions append ((space mark-sweep-space-trait))
+  (list (cons 'space-trace-object
+              (compile-space-trace-object space))
+        (cons 'space-sweep
+              (compile-space-sweep space))))
 \end{lstlisting}
 
-\subsection{Barrier-Level Compilation}
+Each \code{compile-space-*} function returns a \code{lambda} form whose body
+contains the concrete trace/prepare/release logic for that space instance. The
+lambda closes over the space's slots (start address, allocator reference,
+partner-space reference) by value; the space object is not dereferenced at
+runtime. For copying spaces, the trace function takes \code{(vm ref tracer
+cycle-kind trace-kind)} and returns the (possibly forwarded) address.
+For mark-sweep spaces, the trace function takes the same arguments and returns
+the object's address after setting its mark bit.
 
-A barrier contributes its write-barrier functions:
+\subsection{Barrier Contribution}
 
 \begin{lstlisting}
 (defmethod compile-to-functions append ((barrier object-barrier))
-  (list
-    (cons 'barrier-note-write
-          (compile-barrier-note-write barrier))
-    (cons 'barrier-card-scan
-          (compile-barrier-card-scan barrier))
-    (cons 'barrier-clear-all
-          (compile-barrier-clear-all barrier))))
+  (let ((vm (barrier-vm barrier)))
+    (list
+      (cons 'barrier-note-write
+            (if (vm-has-feature-p vm :virtual-memory)
+                '(lambda (source-addr slot new-value)
+                   (declare (ignore source-addr slot new-value)) nil)
+                (compile-card-barrier-write barrier)))
+      (cons 'barrier-card-scan
+            (compile-card-barrier-scan barrier))
+      (cons 'barrier-clear-all
+            `(lambda ()
+               (fill (card-table-cards (barrier-card-table ,barrier)) 0))))))
 \end{lstlisting}
 
-\section{Compiling the GC Phase Sequence}
-\label{sec:compile-gc-phase}
+The write barrier is compiled to a no-op when the VM provides hardware dirty
+tracking (\code{virtual-memory-mixin}). Otherwise, the card-marking sequence is
+emitted. The card table vector and its length are embedded in the lambda,
+eliminating slot access.
 
-The \code{gc-phase} method combination (\Cref{sec:gc-phase-combination}) defines
-collection as a sequenced protocol. At boot time the full MOP is available.
-\code{compile-gc-phase-form} calls \code{compute-effective-method} on the
-plan's \code{plan-collect} generic and wraps the resulting \code{progn} form:
-
-\begin{lstlisting}
-(defun compile-gc-phase-form (plan)
-  (let* ((gf (fdefinition 'plan-collect))
-         (emf (compute-effective-method
-                gf
-                (class-of plan)
-                (list (class-of plan)))))
-    `(lambda ()
-       (declare (optimize speed))
-       ,emf)))
-\end{lstlisting}
-
-Because CLOS is fully operational at boot time, this requires no
-reimplementation of method dispatch. The effective method is a \code{progn} of
-phase forms (prepare, mark, sweep, compact, release). The result is a single
-compiled function that calls no generics.
-
-\section{Compiling Trait-Optimized Dispatch}
-\label{sec:compile-traits}
-
-When a component's behavior depends on VM features (e.g., CAS-based vs.\
-lock-based bump-pointer allocation), the compile-time dispatch resolves the
-choice:
+\subsection{Allocator Contribution}
 
 \begin{lstlisting}
 (defmethod compile-to-functions append ((allocator bump-allocator))
   (let* ((vm (allocator-vm allocator))
          (use-cas (vm-has-feature-p vm :cas)))
     (list
-      (cons 'alloc
+      (cons 'bump-alloc
             (if use-cas
-                (compile-alloc-cas allocator)
-                (compile-alloc-locked allocator))))))
+                (compile-bump-alloc-cas allocator)
+                (compile-bump-alloc-locked allocator))))))
 \end{lstlisting}
 
-The \code{typep} check on the VM feature is resolved at compile time.
+The \code{use-cas} branch is resolved at compile time. The output lambda
+contains either a CAS-based or lock-based allocation sequence, never a
+conditional at runtime.
 
-\section{Compiling Trace Dispatching}
+\section{Compiling the GC Phase Sequence}
+\label{sec:compile-gc-phase}
+
+\begin{lstlisting}
+(defun compile-gc-phase-form (plan)
+  (let* ((gf (fdefinition 'plan-collect-phase))
+         (emf (compute-effective-method
+                gf
+                (class-of plan)
+                (list (class-of plan)
+                      '(eql :major))))
+         ;; Secondary form for :minor cycle-kind, if methods exist.
+         (minor-emf (compute-effective-method
+                      gf
+                      (class-of plan)
+                      (list (class-of plan)
+                            '(eql :minor)))))
+    `(lambda (plan cycle-kind)
+       (declare (optimize speed))
+       (ecase cycle-kind
+         (:major ,(wrap-effective-method emf))
+         (:minor ,(if minor-emf
+                      (wrap-effective-method minor-emf)
+                      ,(wrap-effective-method emf)))))))
+\end{lstlisting}
+
+\code{compute-effective-method} is called on \code{plan-collect-phase}, with
+the plan class and the \code{cycle-kind} specialiser. The resulting effective
+method body is wrapped in a \code{lambda} that takes \code{(plan cycle-kind)}
+and dispatches on \code{cycle-kind} via \code{ecase}. At the call site,
+\code{plan} is bound to the plan instance; the compiled body references
+\code{plan} by name. \code{wrap-effective-method} emits bindings for
+\code{plan} and \code{cycle-kind} as needed.
+
+The effective method itself is a \code{progn} of phase forms, each a call to
+\code{(funcall compiled-function plan cycle-kind)}. The \code{gc-phase}
+combination ensures that \code{:around} methods wrap the phase sequence, so
+timing and statistics \code{:around} methods are compiled into the effective
+method and execute without dispatch.
+
+\section{Compiling Trace Dispatch}
 \label{sec:compile-trace}
 
-A copying plan's tracer dispatches on which space an object resides in. At
-compile time, the plan enumerates its spaces and emits a \code{case} form:
-
 \begin{lstlisting}
-(defun compile-trace-object (plan)
-  (let ((clauses
+(defun compile-trace-dispatch (plan)
+  (let ((space-clauses
           (loop for space in (plan-spaces plan)
-                collect `((space-name ,space)
-                          ,(compile-space-trace-object space)))))
+                for trace-form = (compile-space-trace-object space)
+                collect (list (space-name space) trace-form))))
     `(lambda (vm ref tracer cycle-kind trace-kind)
-       (declare (type fixnum ref))
-       (let ((space (find-space-for-address vm ref)))
-         (case (space-name space)
-           ,@(loop for (name . form) in clauses
+       (declare (type fixnum ref) (optimize speed))
+       (let ((space-name (find-space-name-for-address vm ref)))
+         (case space-name
+           ,@(loop for (name form) in space-clauses
                    collect `(,name (,form vm ref tracer
-                                   cycle-kind trace-kind)))))))))
+                                          cycle-kind trace-kind))))))))
 \end{lstlisting}
 
-The \code{find-space-for-address} function is also compiled at boot: for VMs
-with contiguous spaces, it becomes a range-check chain; for VMs with
-discontiguous spaces, it uses the SFT (Space Function Table) lookup.
+\code{find-space-name-for-address} is itself compiled: for VMs with contiguous
+spaces, it emits a chain of range checks; for discontiguous spaces, it uses a
+Space Function Table (SFT): a \code{simple-vector} mapping page indices to
+space names.
 
-\section{The Boot Harness}
-\label{sec:boot-harness}
-
-\code{boot-gc} orchestrates the compilation and links the resulting functions:
+The compiled trace dispatch function is stored as \code{plan-trace-fn} in the
+function table. The tracer's \code{scan-ref} closure calls it for each
+reference slot:
 
 \begin{lstlisting}
-(defun boot-gc (plan)
-  "Compile all hot-path functions for PLAN and link them into
-   the VM binding. After this call, PLAN is ready for collection
-   on the target runtime, and no CLOS dispatch occurs on the
-   hot path."
-  (let ((forms (compile-to-functions plan)))
-    (loop for (name . lambda-form) in forms
-          do (let ((fn (compile name lambda-form)))
-               ;; Link the compiled function:
-               ;; - For generic functions that serve as hooks,
-               ;;   install via (setf (fdefinition name) fn).
-               ;; - For internal trace/alloc functions, store
-               ;;   in the plan's function table.
-               (setf (gethash name (plan-function-table plan)) fn))))
-  plan)
+(defun tracer-process-queue (tracer)
+  (let ((trace-fn (plan-trace-fn (tracer-plan tracer)))
+        (vm (plan-vm (tracer-plan tracer))))
+    (loop until (tracer-empty-p tracer)
+          for ref = (tracer-dequeue tracer)
+          do (vm-scan-object-references vm ref
+               (lambda (child slot-idx)
+                 (declare (ignore slot-idx))
+                 (funcall trace-fn vm child tracer
+                          (tracer-cycle-kind tracer)
+                          (tracer-trace-kind tracer)))))))
 \end{lstlisting}
 
-After \code{boot-gc} returns, the plan's function table contains compiled
-functions for all hot-path operations. The mutator context and VM binding
-reference these through the function table.
+The \code{scan-ref} closure is declared \code{dynamic-extent}. On targets that
+do not support stack-allocated closures, \code{tracer-process-queue} is
+replaced at compile time with a version that passes \code{tracer} as an
+explicit argument to \code{trace-fn}, eliminating the closure entirely.
 
-\section{Function Table}
-\label{sec:function-table}
+\section{Function Table and Shadowing}
+\label{sec:shadowing}
 
-Each plan holds a function table: a hash table mapping symbols to compiled
-functions. The tracer, allocators, and barriers store their compiled entry
-points here. At runtime, the mutator context looks up functions by name:
+\subsection{Function Table}
 
 \begin{lstlisting}
 (defclass plan ()
   (...
-   (function-table :initform (make-hash-table :test #'eq
-                                :size 64)
-    :reader plan-function-table
-    :documentation "Maps function names to compiled functions.
-     Populated by boot-gc. No CLOS dispatch occurs through
-     this table.")))
+   (function-table :initform (make-hash-table :test #'eq :size 64)
+    :reader plan-function-table)))
 \end{lstlisting}
 
-Hot-path call sites use this table:
+The function table maps symbols to compiled functions. It is populated once by
+\code{boot-gc} and never modified. At the end of boot, the table contains:
+
+\begin{itemize}
+  \item \code{'plan-collect-phase}: the compiled gc-phase effective method.
+  \item \code{'plan-trace-fn}: the compiled per-space trace dispatch.
+  \item One entry per space for \code{space-trace-object} (keyed by a
+    space-qualified symbol such as \code{nursery0-space-trace-object}).
+  \item \code{'barrier-note-write}, \code{'barrier-card-scan},
+    \code{'barrier-clear-all}: the compiled barrier functions.
+  \item \code{'bump-alloc} (or equivalent): per-allocator allocation
+    functions, keyed by allocator-qualified symbols.
+\end{itemize}
+
+\subsection{Shadowing the plan-collect Generic}
 
 \begin{lstlisting}
-;; Before boot: generic dispatch (development)
-;; After boot:  direct call via function table (deployment)
-(defun plan-collect (plan)
-  (funcall (gethash 'plan-collect (plan-function-table plan))))
+(defun boot-gc (plan)
+  (let ((table (plan-function-table plan)))
+    (when (zerop (hash-table-count table))
+      (let ((forms (compile-to-functions plan)))
+        (loop for (name . lambda-form) in forms
+              do (let ((fn (compile nil lambda-form)))
+                   (setf (gethash name table) fn))))))
+  ;; Shadow the generic entry point.
+  (setf (fdefinition 'plan-collect)
+        (let ((phase-fn (gethash 'plan-collect-phase
+                                 (plan-function-table plan))))
+          (lambda (plan &key (cycle-kind :major))
+            (funcall phase-fn plan cycle-kind))))
+  plan)
 \end{lstlisting}
 
-The \code{plan-collect} function is replaced by \code{boot-gc} during the boot
-phase with a \code{defun} that wraps the table lookup. On implementations
-supporting \code{(setf fdefinition)}, the generic function itself is shadowed.
+The final step replaces \code{(fdefinition 'plan-collect)} with a compiled
+shim. This shim is not a generic function; it does not dispatch. The generics
+\code{plan-collect-phase} and \code{plan-collect} remain defined (for
+introspection) but are never called on the hot path.
 
-\section{Design Rationale}
+The shadowing does not break \code{:around} methods because they were compiled
+into the effective method of \code{plan-collect-phase} by
+\code{compute-effective-method} in the \code{compile-gc-phase-form} step. After
+boot, no \code{call-next-method} occurs through \code{plan-collect}.
 
-An earlier design captured method bodies at macro-expansion time via a
-\code{def-gc-method} macro and stored them in a source table on the metaclass.
-That approach stored methods from all plan types in a single hash table,
-required reimplementing \code{compute-effective-method} to reconstruct
-effective methods from captured fragments, and had no lexical context to
-determine which plan class a method belonged to. The current design avoids all
-three issues: the MOP is used at compile time where it is needed, and the
-output is ordinary Lisp code.
+\subsection{Per-Space and Per-Allocator Shadowing}
 
+Spaces and allocators do not shadow global generics. Their compiled functions
+are stored in the function table under qualified names. Call sites that need a
+space's trace function look it up from the table:
+
+\begin{lstlisting}
+(defun lookup-compiled-function (plan name)
+  (gethash name (plan-function-table plan)))
+\end{lstlisting}
+
+This lookup is performed once per plan initialisation, not once per call. The
+tracer's dispatch function holds the compiled space functions directly (they
+are inlined into the \code{case} dispatch), so no table lookup occurs during
+collection.
+
+\section{Compile-Time Trait Resolution}
+
+When a component's behaviour depends on a VM feature, the decision is made
+at \code{compile-to-functions} time:
+
+\begin{lstlisting}
+(defmethod compile-to-functions append ((plan semispace-plan))
+  (let* ((vm (plan-vm plan))
+         (needs-cas (vm-has-feature-p vm :cas))
+         (has-headerless-cons (vm-has-feature-p vm :headerless-cons)))
+    (append (call-next-method)
+            ;; VM-feature-dependent contributions.
+            (when has-headerless-cons
+              (list (cons 'cons-trace-fn
+                          (compile-cons-trace plan))))
+            ;; The phase lambda already embeds feature choices via
+            ;; compile-gc-phase-form, which emitted code that
+            ;; checked VM features when the methods were defined.
+            nil)))
+\end{lstlisting}
+
+The \code{typep}/\code{vm-has-feature-p} checks execute exactly once, at boot,
+on the host. The output lambdas contain no runtime feature checks.
+
+\section{The Boot Harness}
+
+\code{boot-gc} is idempotent: if the function table is already populated, it
+returns immediately. This supports repl-driven development where a plan may be
+re-initialised without recompilation. To force recompilation (e.g., after
+changing VM features), the caller clears the function table and invokes
+\code{boot-gc} again.
+
+After \code{boot-gc} returns, the following invariants hold:
+\begin{enumerate}
+  \item No generic function dispatch occurs on any path reachable from
+    \code{plan-collect}.
+  \item All hot-path functions referenced through the function table are
+    compiled closures whose free variables are plan, space, barrier, or
+    allocator slots.
+  \item \code{plan-collect-phase} and \code{space-trace-object} remain as CLOS
+    generics for introspection and for interactive development, but their
+    fdefinitions are not called on the hot path.
+  \item The function table contains one entry per hot-path operation; the
+    symbol keys are stable across recompilations.
+\end{enumerate}

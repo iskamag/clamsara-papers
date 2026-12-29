@@ -1,0 +1,294 @@
+\chapter{Object Model and Metadata Protocol}
+\label{chap:metadata}
+
+This chapter specifies the authoritative storage and lifecycle of per-object
+GC metadata. All access goes through the VM binding protocol; plans and
+spaces never read metadata arrays directly. The side-metadata placement
+follows MMTk's approach~\cite{mmtk}. The mark-sweep protocol derives from
+the algorithm of Dijkstra and Lamport et al.~\cite{Dijkstra:1978:ODP}. An
+overview of metadata encoding techniques appears in the garbage collection
+handbook~\cite{Jones:2011:GC}.
+
+\section{Object Header Layout}
+
+Each heap object begins with a 64-bit header word. For objects allocated with
+headers (all objects in the initial system except headerless cons cells on VMs
+with \code{headerless-cons-mixin}), the layout is:
+
+$$\underbrace{\texttt{size}}_{24} \;|\; \underbrace{\texttt{type-tag}}_{8}
+\;|\; \underbrace{\texttt{gc-flags}}_{16} \;|\;
+\underbrace{\texttt{spare}}_{16}$$
+
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+  \toprule
+  Field & Bits & Purpose \\
+  \midrule
+  size & 0--23 & Number of reference slots. \\
+  type-tag & 24--31 & Object type discriminator. \\
+  \multicolumn{3}{@{}l}{gc-flags (16 bits, 32--47):} \\
+  \quad forwarded & 32 & Set when the object has been evacuated. \\
+  \quad pinned & 33 & Set when the object must not move. \\
+  \quad has-young-pointers & 34 & Set when object references a nursery object. \\
+  \quad logged & 35 & Set when object is young (sticky) or has been SATB-logged. \\
+  \quad spare & 36--47 & Reserved. \\
+  spare & 48--63 & VM-use. \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+The header layout is VM-defined. The layout above is the default for the
+simulator VM and for conforming targets. A VM binding may define a different
+layout by overriding \code{vm-compute-header} and the field accessors.
+
+\section{Side Metadata}
+
+GC metadata that must survive independently of the object payload, or that
+must be bulk-cleared without scanning every object, is stored in side
+metadata. The side metadata region is a contiguous array of 64-bit words, one
+word per heap word, allocated alongside the heap at image load.
+
+\subsection{Per-Word Bit Layout}
+
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+  \toprule
+  Field & Bits & Purpose \\
+  \midrule
+  object-start & 0 & Set if this address is an object's first word. \\
+  marked & 1 & Set if the object is reachable (current cycle). \\
+  logged & 2 & Set if young (sticky) or SATB-logged. \\
+  pinned & 3 & Set if the object must not move. \\
+  age & 4--7 & Survivor count (0--15). \\
+  generation & 8--15 & Generation number (0 = nursery). \\
+  spare & 16--63 & Reserved. \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Authoritative Marking}
+
+The side metadata \code{marked} bit (bit~1) is the sole authoritative mark.
+The object header \code{gc-flags} field does \emph{not} contain a mark flag.
+The header flags are:
+
+\begin{itemize}
+  \item \code{forwarded}: set when an object is evacuated; read by forwarding
+    checks during trace.
+  \item \code{pinned}: set by the VM binding; read by the tracer to avoid
+    moving pinned objects.
+  \item \code{has-young-pointers}: set by the barrier; read during card
+    scanning to skip objects without inter-generational references.
+  \item \code{logged}: mirror of the side metadata log bit; maintained for
+    fast header-only checks.
+\end{itemize}
+
+Header flags are convenience mirrors. The VM binding \emph{may} keep them in
+sync with side metadata, but correctness must not depend on them. Every
+metadata query goes through \code{vm-object-is-marked-p}, which reads side
+metadata. The header's flags serve as fast-path hints for VM-specific
+optimisations; a conforming VM binding may leave them zero.
+
+\subsection{Forwarding Placement}
+
+Forwarding placement is controlled by a metadata specification:
+
+\begin{lstlisting}
+(defclass metadata-spec ()
+  ((name :initarg :name :reader metadata-spec-name)
+   (placement :initarg :placement :reader metadata-spec-placement
+    :type (member :in-header :side :separate-region))
+   (bit-offset :initarg :bit-offset :reader metadata-spec-bit-offset)))
+\end{lstlisting}
+
+The forwarding metadata spec determines where forwarding information lives:
+
+\begin{itemize}
+  \item \code{:in-header}: The dead object's first word is overwritten with
+    a tagged forwarding address. The tag is the \code{forwarded} bit in the
+    gc-flags field set, combined with the destination address in the remaining
+    63 bits. Checking for forwarding is a single load-and-test of the first
+    word. Used by stop-the-world collectors. Cost: zero extra memory.
+  \item \code{:separate-region}: A \code{forwarding-table}
+    \code{simple-vector}, indexed by source address, holds forwarding
+    destinations. The forwarding status bit is stored in the side metadata
+    (repurposing the \code{spare} bits). Used by concurrent collectors that
+    require CAS-separated forwarding state. Cost: one word per heap word
+    (can be allocated as a sparse table).
+\end{itemize}
+
+\begin{lstlisting}
+(defgeneric vm-forwarding-placement (vm)
+  (:documentation "Return the metadata spec placement for forwarding.
+   Default: :in-header for STW VMs, :separate-region for concurrent VMs.")
+  (:method ((vm vm-binding)) :in-header))
+\end{lstlisting}
+
+The placement choice is made at VM binding construction time and is visible to
+\code{compile-to-functions}. The compiler emits either in-object forwarding
+code (write destination to first word, set tag) or side-table forwarding code
+(write to \code{forwarding-table}, set side metadata bit), never both.
+
+\section{Metadata Lifecycle}
+
+\subsection{Mark Bit}
+
+\begin{itemize}
+  \item \textbf{Set during:} \code{:mark} phase. The tracer calls
+    \code{(setf vm-object-is-marked-p)} for each reachable object.
+  \item \textbf{Read during:} \code{:mark} phase (deduplication), \code{:sweep}
+    phase (liveness check).
+  \item \textbf{Cleared during:} \code{:sweep} phase. \code{vm-clear-all-mark-bits}
+    performs a bulk \code{fill} of the mark bit region. Individual object
+    access is not required.
+  \item \textbf{Invariant:} After \code{:sweep} returns, the mark bit is zero
+    for every heap word.
+\end{itemize}
+
+\subsection{Forwarding}
+
+\begin{itemize}
+  \item \textbf{Set during:} \code{:mark} phase, by the space trace function
+    when evacuating an object. For \code{:in-header} placement, the first word
+    is overwritten atomically (on x86-64, a single 8-byte aligned write is
+    atomic). For \code{:separate-region} placement, the forwarding table entry
+    and the forwarding status bit are set.
+  \item \textbf{Read during:} \code{:mark} phase (trace deduplication), root
+    update after marking.
+  \item \textbf{Cleared during:} \code{:release} phase.
+    \code{vm-clear-all-forwarding} iterates the set of forwarded objects (tracked
+    during the trace phase) and restores the overwritten first word for
+    \code{:in-header} placement, or clears the forwarding table for
+    \code{:separate-region} placement.
+  \item \textbf{Invariant:} After \code{:release} returns, no forwarding
+    pointers remain in the heap or the forwarding table. Root slots have been
+    updated to the forwarded addresses.
+\end{itemize}
+
+\subsection{Log Bit}
+
+\begin{itemize}
+  \item \textbf{Set on:} Object allocation (young object in sticky generational
+    plan), SATB barrier enqueue (concurrent marking).
+  \item \textbf{Cleared on:} Promotion to mature (sticky generational nursery
+    GC), after major GC (all survivors are mature).
+  \item \textbf{Bulk-clear:} \code{vm-clear-all-log-bits} zeroes the log bit
+    for the entire heap. Called after major GC and during VM initialisation.
+  \item \textbf{Invariant:} In a sticky generational plan, exactly the young
+    objects have the log bit set between nursery GCs. Mature objects have the
+    log bit clear.
+\end{itemize}
+
+\subsection{Age}
+
+\begin{itemize}
+  \item \textbf{Incremented:} During nursery GC, for each object that survives
+    (was logged before the GC, is marked after marking). The age is incremented
+    by 1, saturating at 15.
+  \item \textbf{Reset:} On promotion (copying generational), age is set to 0 on
+    the promoted copy. On major GC (sticky), all ages are reset to 0.
+  \item \textbf{Read:} During nursery trace, to decide promotion.
+    \code{should-promote-p} compares age against the survivor threshold.
+  \item \textbf{Width:} 4 bits, range 0--15. Saturation at 15 is correct
+    because no threshold exceeds 15.
+\end{itemize}
+
+\subsection{Generation}
+
+\begin{itemize}
+  \item \textbf{Set on allocation:} 0 (nursery).
+  \item \textbf{Set on promotion:} 1 (mature). For plans with more than two
+    generations, incremented on each promotion step.
+  \item \textbf{Read:} By the barrier to decide whether a write crosses
+    generations. By \code{vm-address-young-p} and \code{vm-address-old-p}.
+  \item \textbf{Invariant:} Generation 0 objects always reside in the nursery
+    space (copying generational) or have the log bit set (sticky generational).
+    Generation $\ge$ 1 objects reside in the mature space or have the log bit
+    clear.
+\end{itemize}
+
+\subsection{Object-Start}
+
+\begin{itemize}
+  \item \textbf{Set once:} On allocation. \code{write-object-header} sets the
+    object-start bit at the object's base address.
+  \item \textbf{Never cleared.} The bit remains set for the lifetime of the
+    heap. When an object is freed, its header word is overwritten by the
+    allocator on reuse, and the new allocation sets a fresh object-start bit.
+  \item \textbf{Read:} By \code{vm-object-start-p}, used by the card scanner to
+    find object boundaries and by the sanity checker to validate heap
+    structure.
+\end{itemize}
+
+\section{Cross-Cycle Invariants}
+
+\begin{enumerate}
+  \item \textbf{Mark bit is zero after sweep.} Guaranteed by bulk clear. No
+    stale marks survive a collection cycle.
+  \item \textbf{Log bit is consistent with generation.} For sticky plans,
+    generation-0 $\iff$ log bit set. For non-sticky plans, log bit is cleared
+    globally.
+  \item \textbf{Forwarding is absent after release.} No object header contains
+    a forwarding tag; no forwarding table entry is non-zero.
+  \item \textbf{Object-start is monotonic.} Once set by allocation, it persists
+    until the object is freed and its header overwritten.
+  \item \textbf{Header gc-flags may be stale.} The VM binding is free to leave
+    header flags out of date. Code that depends on flag values must read
+    through \code{vm-object-*} generics. The header is a cache, not the
+    authority.
+\end{enumerate}
+
+\section{VM Binding Accessors}
+
+All metadata access is mediated by the VM binding. The default methods on
+\code{vm-binding} delegate to side metadata, not to header fields:
+
+\begin{lstlisting}
+(defmethod vm-object-is-marked-p ((vm vm-binding) obj-address)
+  (object-marked-p obj-address))        ; reads side metadata bit 1
+
+(defmethod vm-object-is-forwarded-p ((vm vm-binding) obj-address)
+  (ecase (vm-forwarding-placement vm)
+    (:in-header
+     (logbitp +forwarded-flag-bit+
+              (vm-object-header vm obj-address)))
+    (:separate-region
+     (not (zerop (svref (vm-forwarding-table vm) obj-address))))))
+
+(defmethod vm-object-is-pinned-p ((vm vm-binding) obj-address)
+  (object-pinned-p obj-address))        ; reads side metadata bit 3
+
+(defmethod vm-object-is-logged-p ((vm vm-binding) obj-address)
+  (object-logged-p obj-address))        ; reads side metadata bit 2
+
+(defmethod vm-object-generation ((vm vm-binding) obj-address)
+  (ldb (byte 8 +generation-shift+)      ; reads side metadata bits 8-15
+       (aref *metadata-words* obj-address)))
+
+(defmethod vm-object-age ((vm vm-binding) obj-address)
+  (object-age obj-address))             ; reads side metadata bits 4-7
+\end{lstlisting}
+
+The separation between \code{vm-object-is-forwarded-p} (which reads the header
+or the side table depending on placement) and
+\code{vm-object-is-marked-p} (which always reads side metadata) is deliberate.
+Forwarding placement is a VM-level decision; mark-bit placement is not.
+
+\section{Metadata Initialisation}
+
+At image load, the VM binding allocates the side metadata array:
+
+\begin{lstlisting}
+(defmethod initialize-instance :after ((vm vm-binding) &key heap-size)
+  (let ((word-count heap-size))
+    (setf (vm-metadata-words vm)
+          (make-array word-count
+                      :element-type '(unsigned-byte 64)
+                      :initial-element 0))))
+\end{lstlisting}
+
+The metadata region size is exactly \code{heap-size} words, one 64-bit word per
+heap word. The total memory overhead is $100\%$ of heap size in the simulator
+(one metadata word per heap word), reduced to $12.5\%$ (one 64-bit word per
+16~bytes) when using a sparse bitmap for the mark bit on target VMs. The side
+metadata array is allocated from the immortal space.

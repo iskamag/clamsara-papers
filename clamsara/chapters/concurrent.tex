@@ -66,9 +66,8 @@ For future concurrent support, all shared mutable state must be protected:
 
 The read barrier mechanism (\Cref{sec:read-barrier}) supports concurrent
 evacuation: a background GC thread evacuates from-space objects while mutators
-continue running. When a mutator reads a reference to an
-evacuated object, the read barrier detects the forwarding pointer and returns
-the new address.
+continue running. When a mutator reads a reference to an evacuated object, the
+read barrier detects the forwarding pointer and returns the new address.
 
 This requires:
 
@@ -83,4 +82,3 @@ This requires:
 
 None of this is implemented in the initial version; the scaffolding is present
 for research and experimentation.
-

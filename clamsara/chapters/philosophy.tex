@@ -6,8 +6,8 @@
 \section{MOP for Structure, Compilation for Dispatch}
 \label{sec:phil-compilation}
 
-Metaclasses enforce invariants at class-finalization time (e.g., ``a
-generational plan with sticky nursery must use a mixed-age space''). Custom
+Metaclasses enforce invariants at class-finalization time (e.g., a
+generational plan with sticky nursery must use a mixed-age space). Custom
 method combinations express GC phase protocols. At boot time, the framework
 \emph{compiles} each plan component into plain Lisp functions via a
 \code{compile-to-functions} protocol.

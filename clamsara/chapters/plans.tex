@@ -1,331 +1,391 @@
-\chapter{Generations and Plan Composition}
+\chapter{Generational Collection and GC Scheduling}
 \label{chap:plans}
 
-\section{Plan Base Class}
+This chapter specifies the plan protocol, the generational collection decision
+policy, the sticky nursery sweep semantics, and the allocation failure
+escalation chain. The nursery-mature architecture follows the generational
+model of~\cite{Wilson:1992:UGC:645648.664824}, with sticky generational
+semantics as in MMTk~\cite{mmtk}. The Immix mark-region collector is
+described by Blackburn and McKinley~\cite{Blackburn:2008:IMMIX}.
 
-A plan composes a list of spaces, each with its own allocator, constraints, and
-a function table populated at boot:
+\section{Plan Protocol}
+
+\subsection{Plan Base Class}
 
 \begin{lstlisting}
 (defclass plan ()
   ((name :initarg :name :reader plan-name)
    (vm :initarg :vm :reader plan-vm)
-   (spaces :initarg :spaces :accessor plan-spaces
-    :type list
-    :documentation "List of space instances composing this plan.")
+   (spaces :initarg :spaces :accessor plan-spaces :type list)
    (constraints :initarg :constraints :reader plan-constraints)
-   (options :initarg :options :accessor plan-options)
-   (stats :initarg :stats :accessor plan-stats)
    (page-resource :initarg :page-resource :accessor plan-page-resource)
-   (barrier :initarg :barrier :accessor plan-barrier
-    :documentation "The barrier instance for this plan.
-     Owned by the plan.")
-   (scheduler :initarg :scheduler :accessor plan-scheduler)
-   (copy-config :initarg :copy-config :accessor plan-copy-config)
+   (barrier :initarg :barrier :accessor plan-barrier)
    (function-table :initform (make-hash-table :test #'eq :size 64)
-    :reader plan-function-table
-    :documentation "Maps function names to compiled functions.
-     Populated by boot-gc.")
-   (gc-requested :initform nil :accessor plan-gc-requested))
+    :reader plan-function-table)
+   (default-space :initarg :default-space :accessor plan-default-space)
+   (gc-requested :initform nil :accessor plan-gc-requested-p))
   (:metaclass plan-metaclass))
 \end{lstlisting}
 
-\section{Plan Protocol}
-
-\begin{lstlisting}
-(defgeneric plan-collect (plan))
-(defgeneric plan-allocate (plan size space-designator))
-(defgeneric plan-prepare (plan &key cycle-kind))
-(defgeneric plan-release (plan &key cycle-kind))
-(defgeneric plan-get-space (plan designator))
-(defgeneric plan-handle-allocation-failure (plan size space-designator))
-(defgeneric plan-generation-of-address (plan vm addr)
-  (:documentation "Return the generation number for ADDR, or NIL.
-   For copying generational plans, this is derived from space.
-   For sticky plans, this reads per-object metadata."))
-\end{lstlisting}
-
-\section{Plan Constraints}
-\label{sec:plan-constraints}
-
-Plan-level constraints describe properties of the collection strategy as a
-whole, following MMTk's \code{PlanConstraints} pattern:
+\subsection{Plan Constraints}
 
 \begin{lstlisting}
 (defclass plan-constraints ()
-  ((generational :initarg :generational :reader plan-generational-p
+  ((generational-p :initarg :generational-p :reader plan-generational-p
     :initform nil)
    (nursery-kind :initarg :nursery-kind :reader plan-nursery-kind
-    :type (member :copying :sticky nil)
-    :initform nil
-    :documentation ":copying = nursery evacuates to mature space.
-     :sticky = nursery and mature share a space; generation is
-     tracked by log bit. NIL = non-generational.")
+    :type (member :copying :sticky nil) :initform nil)
    (num-generations :initarg :num-generations
-    :reader plan-num-generations :initform 0
-    :documentation "Number of generations. Default 2 for generational.")
-   (needs-log-bit :initarg :needs-log-bit :reader plan-needs-log-bit-p
-    :initform nil
-    :documentation "T if the plan uses log bits (sticky generational
-     or concurrent marking).")
-   (barrier :initarg :barrier :reader plan-barrier-type
-    :type (member :none :object :satb)
-    :initform :none)
-   (needs-forwarding :initarg :needs-forwarding
-    :reader plan-needs-forwarding-p :initform nil
-    :documentation "T if the plan moves objects (copying).")
-   (moves-objects :initarg :moves-objects :reader plan-moves-objects-p
-    :initform nil)
+    :reader plan-num-generations :initform 0)
+   (needs-log-bit-p :initarg :needs-log-bit-p
+    :reader plan-needs-log-bit-p :initform nil)
+   (barrier-type :initarg :barrier-type :reader plan-barrier-type
+    :type (member :none :object :satb) :initform :none)
+   (needs-forwarding-p :initarg :needs-forwarding-p
+    :reader plan-needs-forwarding-p :initform nil)
+   (moves-objects-p :initarg :moves-objects-p
+    :reader plan-moves-objects-p :initform nil)
    (max-non-los-alloc-bytes :initarg :max-non-los-alloc-bytes
-    :reader plan-max-non-los-alloc-bytes
-    :initform 8192
-    :documentation "Objects >= this size go to the LOS.")))
+    :reader plan-max-non-los-alloc-bytes :initform 8192)))
 \end{lstlisting}
 
-\section{GC Phase Method Combination}
-\label{sec:gc-phase-combination}
-
-\clamsara{} defines a custom method combination, \code{gc-phase}, that expresses
-collection as a sequenced protocol. This follows Verna's medium method
-combination pattern~\cite{verna2023}:
-
-\begin{lstlisting}
-(define-method-combination gc-phase ()
-  ((prepare (:prepare))
-   (mark (:mark))
-   (sweep (:sweep))
-   (compact (:compact))
-   (release (:release)))
-  (:method-combination-type-class medium-method-combination-type
-   :operator progn))
-\end{lstlisting}
-
-A plan defines its collection using this combination. The effective method is
-generated as a compiled \code{progn} sequence. For example, SemiSpace:
-
-\begin{lstlisting}
-(defmethod plan-collect gc-phase ((plan semispace-plan))
-  (:prepare
-    (space-prepare (plan-to-space plan) (plan-vm plan)
-                   :cycle-kind :major))
-  (:mark
-    (trace-from-roots plan :cycle-kind :major :trace-kind :fast))
-  (:release
-    (space-release (plan-from-space plan) (plan-vm plan)
-                   :cycle-kind :major)
-    (vm-clear-all-forwarding (plan-vm plan))))
-\end{lstlisting}
-
-At compile time (\Cref{sec:compile-gc-phase}), \code{compile-gc-phase-form}
-calls \code{compute-effective-method} on this generic and wraps the result.
-After compilation, the function is plain Lisp code with no remaining method
-combination dispatch.
-
-\section{Allocation Failure Path}
-
-Allocation failure triggers GC through the \emph{same} \code{plan-collect}
-function. Timing and statistics are recorded uniformly by an \code{:around}
-method on \code{plan-collect}:
-
-\begin{lstlisting}
-(defmethod plan-collect :around ((plan plan))
-  (let ((start (get-internal-run-time)))
-    (unwind-protect
-         (call-next-method)
-      (incf (stat-gc-pause-time (plan-stats plan))
-            (- (get-internal-run-time) start))
-      (setf (plan-gc-requested plan) nil))))
-\end{lstlisting}
-
-For generational plans, the \code{:around} method on
-\code{generational-plan-trait} decides minor vs.\ major:
-
-\begin{lstlisting}
-(defmethod plan-collect :around ((plan generational-plan-trait))
-  (if (should-minor-gc-p plan)
-      (gen-minor-collect plan)
-      (call-next-method)))
-\end{lstlisting}
-
-\section{Generational Plans}
-\label{sec:gen-plans}
-
-\subsection{Generational Plan Trait}
+\section{Generational Plan Trait}
 
 \begin{lstlisting}
 (defclass generational-plan-trait ()
   ((survivor-threshold :initarg :survivor-threshold :initform 4
-    :accessor plan-survivor-threshold
-    :documentation "Number of minor GCs an object must survive
-     before promotion.")
-   (minor-gc-count :initform 0 :accessor plan-minor-gc-count)
-   (major-gc-count :initform 0 :accessor plan-major-gc-count)
-   (current-gc-is-nursery :initform nil
-    :accessor plan-current-gc-is-nursery-p))
-  (:documentation "Mixin that adds generational behavior."))
+    :accessor plan-survivor-threshold :type fixnum)
+   (minor-gc-count :initform 0 :accessor plan-minor-gc-count :type fixnum)
+   (major-gc-count :initform 0 :accessor plan-major-gc-count :type fixnum)
+   (last-major-gc-minor-count :initform 0
+    :accessor plan-last-major-gc-minor-count :type fixnum)
+   (nursery :initarg :nursery :accessor plan-nursery)
+   (nursery-from :initform nil :accessor plan-nursery-from)
+   (nursery-to :initform nil :accessor plan-nursery-to)
+   (mature-from :initform nil :accessor plan-mature-from)
+   (mature-to :initform nil :accessor plan-mature-to))
+  (:documentation "Mixin adding generational behaviour to a plan."))
+
+(defgeneric gen-minor-collect (plan))
+(defgeneric gen-major-collect (plan))
 \end{lstlisting}
 
-\subsection{Copying Generational Plans (GenCopy, GenMS, GenImmix)}
-\label{sec:copying-gen}
+\section{The GC Decision Policy}
 
-In a copying generational plan, the nursery is a dedicated space that
-evacuates live objects to the mature space. The nursery space has
-\code{mixed-age = nil} and \code{moves-objects = t}. The mature space may be
-copying (GenCopy), mark-sweep (GenMS), or Immix (GenImmix).
-
-\paragraph{Minor collection sequence.}
-\begin{enumerate}
-  \item Stop mutators.
-  \item Prepare nursery to-space (reset bump allocator).
-  \item Scan roots. For roots in nursery from-space, trace with
-    \code{cycle-kind = :minor, trace-kind = :fast}.
-  \item Scan card table for mature-to-nursery pointers; trace nursery
-    referents.
-  \item Process work queue: evacuate nursery objects to nursery to-space.
-    Objects with age $\geq$ survivor threshold are promoted to the mature
-    space.
-  \item Swap nursery from/to.
-  \item Update forwarded roots.
-  \item Clear card table and forwarding.
-  \item Resume mutators.
-\end{enumerate}
-
-\paragraph{Promotion during minor GC.}
-When an object's age reaches the survivor threshold, the tracer calls
-\code{copy-to-space} with \code{copy-semantics = :promote-to-mature}:
+\subsection{should-minor-gc-p}
 
 \begin{lstlisting}
-(defun maybe-promote (plan vm ref)
-  (when (>= (vm-object-age vm ref)
-            (plan-survivor-threshold plan))
-    (let ((dest (plan-mature-space plan)))
-      (space-trace-object dest vm ref
-        (plan-tracer plan)
-        :cycle-kind :minor
-        :trace-kind :fast
-        :copy-semantics :promote-to-mature))))
+(defgeneric should-minor-gc-p (plan)
+  (:documentation "Return T if the next collection should be nursery-only.
+   Returns NIL if a full-heap (major) collection is warranted.")
+  (:method ((plan generational-plan-trait))
+    (and (not (plan-gc-requested-p plan))
+         (< (plan-minor-gc-count plan)
+            (+ (plan-last-major-gc-minor-count plan)
+               (plan-max-minor-gcs-before-major plan)))
+         (not (nursery-exhausted-p plan))
+         (not (mature-dead-ratio-exceeded-p plan)))))
+
+(defgeneric plan-max-minor-gcs-before-major (plan)
+  (:method ((plan generational-plan-trait)) 32))
+
+(defgeneric nursery-exhausted-p (plan)
+  (:documentation "True when the nursery is near capacity.")
+  (:method ((plan generational-plan-trait))
+    (let ((nursery (plan-nursery-from plan)))
+      (and nursery
+           (> (space-occupancy nursery) 3/4)))))
+
+(defgeneric mature-dead-ratio-exceeded-p (plan)
+  (:documentation "True when accumulated mature garbage warrants a major
+   collection. Only meaningful for sticky generational plans where dead
+   mature objects accumulate across nursery cycles.")
+  (:method ((plan generational-plan-trait))
+    nil))
 \end{lstlisting}
 
-\paragraph{Major collection sequence.}
-Same as a full-heap collection for the plan's base algorithm (SemiSpace,
-MarkSweep, or Immix), applied to all spaces, with all roots traced.
+Three independent checks gate the nursery/major decision:
 
-\subsection{Sticky Generational Plans (StickyImmix, StickyMS)}
-\label{sec:sticky-plans}
+\begin{enumerate}
+  \item \textbf{Minor count cap.} After \code{plan-max-minor-gcs-before-major}
+    (default 32) minor collections since the last major, a major collection is
+    forced. This bounds the number of consecutive nursery cycles and guarantees
+    mature garbage is eventually reclaimed.
+  \item \textbf{Nursery exhaustion.} If the nursery's occupancy exceeds 75\%,
+    nursery GC is unlikely to free enough space for the next allocation. A major
+    collection is triggered to compact or sweep the mature space, freeing pages
+    the nursery can claim.
+  \item \textbf{Mature dead ratio (sticky only).} For sticky generational
+    plans, dead mature objects accumulate because nursery sweeps only reclaim
+    dead young objects (\Cref{sec:sticky-sweep}). When the estimated volume of
+    dead mature objects exceeds twice the volume of live nursery objects, a
+    major collection is warranted.
+\end{enumerate}
 
-In a \emph{sticky} generational plan~\cite{Blackburn:2008:IMMIX}, nursery and
-mature objects coexist in the \emph{same} physical space. Generation is
-tracked via the \code{log bit} in side metadata:
+Check (3) is a heuristic, not an invariant. A sticky plan may run indefinitely
+without a major collection if the mature dead ratio never crosses the
+threshold; the minor count cap (check 1) serves as the hard upper bound.
 
+\subsection{plan-collect for Generational Plans}
+
+\begin{lstlisting}
+(defmethod plan-collect ((plan generational-plan-trait) &key (cycle-kind :minor))
+  (if (eq cycle-kind :major)
+      (gen-major-collect plan)
+      (if (should-minor-gc-p plan)
+          (gen-minor-collect plan)
+          (progn
+            (setf (plan-last-major-gc-minor-count plan)
+                  (plan-minor-gc-count plan))
+            (gen-major-collect plan)))))
+\end{lstlisting}
+
+Passing \code{:cycle-kind :major} to \code{plan-collect} bypasses the policy
+and forces a full-heap collection. This is used by the allocation failure
+escalation path and by explicit user requests.
+
+\section{Copying Generational Collection Sequence}
+
+\subsection{Minor Collection}
+
+\begin{enumerate}
+  \item \textbf{Stop mutators.} \code{vm-stop-mutators} pauses all mutator
+    threads.
+  \item \textbf{Prepare nursery to-space.} \code{space-prepare} resets the
+    to-space bump allocator.
+  \item \textbf{Scan roots.} For each root in the nursery from-space,
+    evacuate to the nursery to-space. If the root's age reaches the survivor
+    threshold, promote to the mature space instead.
+  \item \textbf{Scan card table.} For each dirty card, scan the
+    mature-to-nursery references. Evacuate nursery referents to to-space or
+    promote to mature space.
+  \item \textbf{Process work queue.} Transitive closure: for each evacuated
+    object, scan its reference slots. Evacuate children in the from-space;
+    mark children in the mature space.
+  \item \textbf{Swap nursery from/to.} \code{rotatef} the from-space and
+    to-space roles. The old from-space is now the to-space for the next cycle.
+  \item \textbf{Update forwarded roots.} \code{vm-update-roots-forwarded}
+    patches root slots that point to forwarded addresses.
+  \item \textbf{Clear card table and forwarding.} \code{barrier-clear-all},
+    \code{vm-clear-all-forwarding}.
+  \item \textbf{Resume mutators.}
+\end{enumerate}
+
+\subsection{Promotion}
+
+\begin{lstlisting}
+(defun should-promote-p (plan vm ref)
+  (>= (vm-object-age vm ref) (plan-survivor-threshold plan)))
+\end{lstlisting}
+
+An object is promoted when its age (number of minor GCs survived) reaches the
+survivor threshold, default 4. Promotion means allocation in the mature space
+and copying the object's contents. The mature space's allocator handles the
+allocation. The promoted copy is assigned generation 1 and age 0. The source
+object is left with a forwarding pointer.
+
+\subsection{Major Collection}
+
+A full-heap collection of the plan's base algorithm, applied to all spaces
+including both nursery semispaces and all mature spaces. The nursery objects
+participate in the full collection on equal terms: they are traced, evacuated
+or swept, and the nursery allocator is reset.
+
+\section{Sticky Generational Collection}
+\label{sec:sticky-collection}
+
+In a sticky generational plan, nursery and mature objects coexist in one
+physical space. The log bit in side metadata distinguishes them: set means
+young (unlogged), cleared means mature (logged).
+
+\subsection{Minor (Nursery) Collection}
+
+\begin{enumerate}
+  \item \textbf{Stop mutators.}
+  \item \textbf{Mark young reachable.} Scan roots and the card table. For each
+    reachable object with the log bit set:
+    \begin{enumerate}
+      \item Clear the log bit (promote to mature).
+      \item Set the mark bit (side metadata).
+      \item If age reaches the survivor threshold, optionally defrag
+        (Immix: move to a less fragmented block; MarkSweep: no-op, promotion is
+        just clearing the log bit).
+      \item Enqueue for transitive scanning.
+    \end{enumerate}
+    Reachable objects with the log bit already clear (mature) are enqueued for
+    transitive scanning but are not promoted.
+  \item \textbf{Transitive closure.} Process the work queue. For each child
+    with the log bit set, repeat step~2.
+  \item \textbf{Sweep young dead.} (\Cref{sec:sticky-sweep})
+  \item \textbf{Increment survivor ages.} For each object that was logged and
+    survived (now has mark bit set), increment its age by 1.
+  \item \textbf{Clear marks and card table.}
+    \code{vm-clear-all-mark-bits}, \code{barrier-clear-all}.
+  \item \textbf{Resume mutators.}
+\end{enumerate}
+
+\subsection{Sticky Nursery Sweep}
+\label{sec:sticky-sweep}
+
+During nursery GC, the sweep phase reclaims \emph{only} objects that were dead
+and young. Mature dead objects survive the sweep and are reclaimed only during
+major GC. This is the key semantic of sticky collection: young garbage is
+cheap (reclaimed every cycle), mature garbage is deferred.
+
+\begin{lstlisting}
+(defgeneric space-sweep-young (space vm)
+  (:documentation "Sweep dead young objects. Mature objects, dead or alive,
+   are untouched.")
+  (:method ((space mark-sweep-space-trait) vm)
+    ;; Iterate all pages in the space. For each object start:
+    ;;   if (not (object-marked-p addr))
+    ;;     if (object-logged-p addr)  ; was young, now dead
+    ;;       free(addr, size)
+    ;;     else
+    ;;       ; mature dead -- do not free (deferred to major GC)
+    ;;       skip
+    ;;   else
+    ;;     ; alive -- keep
+    ;;     skip
+    ))
+\end{lstlisting}
+
+For an Immix space, \code{space-sweep-young} recycles blocks whose only
+live lines belong to mature objects. Blocks containing both live young
+objects and dead young objects have their dead young lines reclaimed; mature
+lines in the same block are preserved.
+
+\subsection{Mature Dead Ratio}
+
+\begin{lstlisting}
+(defmethod mature-dead-ratio-exceeded-p ((plan stickyimmix-plan))
+  (let* ((space (plan-get-space plan :default))
+         (young-live (space-live-young-bytes space))
+         (mature-dead (space-dead-mature-bytes space)))
+    (and (> young-live 0)
+         (> mature-dead (* 2 young-live)))))
+
+(defmethod mature-dead-ratio-exceeded-p ((plan stickyms-plan))
+  (let* ((space (plan-get-space plan :default))
+         (young-live (space-live-young-bytes space))
+         (mature-dead (space-dead-mature-bytes space)))
+    (and (> young-live 0)
+         (> mature-dead (* 2 young-live)))))
+\end{lstlisting}
+
+The dead-mature estimate is updated during each nursery sweep (the sweep
+counts bytes that were unmarked and had the log bit clear) and reset to zero
+after a major collection.
+
+\subsection{Major Collection}
+
+A full mark-sweep (StickyMS) or full Immix collection (StickyImmix) of the
+shared space. All objects participate. After the major collection, all
+surviving objects have their log bit cleared (they are mature), the nursery
+age counters are reset, and the dead-mature estimate is zeroed.
+
+\section{Allocation Failure Escalation}
+\label{sec:allocation-failure}
+
+\subsection{Default Path}
+
+\begin{lstlisting}
+(defmethod plan-handle-allocation-failure ((plan plan) size space-designator)
+  (flet ((try-alloc ()
+           (let* ((space (plan-get-space plan space-designator))
+                  (alloc (space-allocator space)))
+             (alloc alloc size))))
+    (or (try-alloc)
+        (progn
+          (plan-collect plan :cycle-kind :major)
+          (or (try-alloc)
+              (error 'heap-exhausted :plan plan))))))
+\end{lstlisting}
+
+For non-generational plans, allocation failure triggers a single full
+collection. If allocation still fails, a \code{heap-exhausted} condition is
+signalled.
+
+\subsection{Generational Path}
+
+\begin{lstlisting}
+(defmethod plan-handle-allocation-failure
+    ((plan generational-plan-trait) size space-designator)
+  (flet ((try-alloc ()
+           (let* ((space (plan-get-space plan space-designator))
+                  (alloc (space-allocator space)))
+             (alloc alloc size))))
+    (or (try-alloc)
+        ;; Step 1: attempt minor GC.
+        (progn
+          (plan-collect plan :cycle-kind :minor)
+          (or (try-alloc)
+              ;; Step 2: minor didn't free enough. Escalate to major.
+              (progn
+                (plan-collect plan :cycle-kind :major)
+                (or (try-alloc)
+                    (error 'heap-exhausted :plan plan))))))))
+\end{lstlisting}
+
+The escalation chain is:
+\begin{enumerate}
+  \item Allocate in the current nursery space. If successful, return.
+  \item Trigger a minor (nursery) GC. Retry allocation.
+  \item If still exhausted, trigger a major (full-heap) GC. Retry allocation.
+  \item If still exhausted, signal \code{heap-exhausted}.
+\end{enumerate}
+
+The method on \code{generational-plan-trait} overrides the default method.
+After the major GC in step~3, the nursery from-space is empty (all live objects
+evacuated) so allocation should succeed unless the mature space is genuinely
+exhausted.
+
+\subsection{Sticky Escalation}
+
+\begin{lstlisting}
+(defmethod plan-handle-allocation-failure
+    ((plan stickyimmix-plan) size space-designator)
+  (flet ((try-alloc ()
+           (let* ((space (plan-get-space plan space-designator))
+                  (alloc (space-allocator space)))
+             (alloc alloc size))))
+    (or (try-alloc)
+        (progn
+          (sticky-nursery-collect plan)
+          (or (try-alloc)
+              (progn
+                ;; Force major if nursery GC didn't free enough.
+                (sticky-major-collect plan)
+                (or (try-alloc)
+                    (error 'heap-exhausted :plan plan))))))))
+\end{lstlisting}
+
+For sticky plans, the escalation bypasses \code{plan-collect} and calls
+\code{sticky-nursery-collect} and \code{sticky-major-collect} directly. This is
+necessary because \code{plan-collect} for sticky plans delegates to
+\code{should-minor-gc-p}, which may still return \code{t} after a nursery
+GC, causing an infinite nursery loop. The direct call to
+\code{sticky-major-collect} is the hard escalation.
+
+\section{Mature Dead Tracking}
+
+For sticky generational plans, the space maintains two counters updated during
+sweep:
+
+\begin{lstlisting}
+(defclass sticky-space-metrics ()
+  ((live-young-bytes :accessor space-live-young-bytes :initform 0)
+   (dead-mature-bytes :accessor space-dead-mature-bytes :initform 0)))
+\end{lstlisting}
+
+During \code{space-sweep-young}:
 \begin{itemize}
-  \item Newly allocated objects have the log bit \emph{set} (young/unlogged).
-  \item After surviving a nursery GC, the log bit is \emph{cleared}
-    (promoted to mature/logged).
-  \item \code{is-object-in-nursery} tests whether the object resides
-    in the Immix space and has its log bit set:
-    \code{(and\ (in-space-p\ object)\ (logbitp\ object))}.
+  \item Objects that are marked and had the log bit set (young survivors):
+    added to \code{live-young-bytes}.
+  \item Objects that are unmarked and had the log bit clear (mature dead):
+    added to \code{dead-mature-bytes}.
 \end{itemize}
 
-This avoids the need for a separate nursery space and eliminates copying
-overhead for objects that become garbage before the first collection.
-Promotion is a metadata update.
-
-\paragraph{Sticky nursery GC sequence.}
-\begin{enumerate}
-  \item Stop mutators.
-  \item Scan roots + card table for logged (young) objects.
-  \item For each reachable logged object:
-    \begin{itemize}
-      \item Clear the log bit (promote to mature).
-      \item If age $\geq$ threshold and the space allows opportunistic copy:
-        move to a less fragmented region (\code{trace-kind = :defrag}).
-      \item Otherwise: mark as live in place (\code{trace-kind = :fast}).
-    \end{itemize}
-  \item Transitive closure over newly mature objects.
-  \item Reclaim dead young objects at block/line granularity.
-  \item Clear card table.
-  \item Resume mutators.
-\end{enumerate}
-
-Sticky plans require \code{mixed-age = t} on the nursery space,
-\code{needs-log-bit = t} in the plan constraints, an \code{:object} barrier,
-and VM support for \code{vm-object-generation} and
-\code{vm-object-is-logged-p}.
-
-\section{Copy Semantics}
-\label{sec:copy-semantics}
-
-Copy semantics describe \emph{why} an object is being copied, enabling the
-destination space to handle the copy appropriately (e.g., set the mature
-generation bit on the copy):
-
-\begin{lstlisting}
-(defvar *copy-semantics*
-  '(:default :promote-to-mature :mature :none)
-  "Valid copy semantics.")
-
-;; :default            - normal evacuation within same generation
-;; :promote-to-mature  - nursery object moving to mature space
-;; :mature             - copying within mature space (defrag)
-;; :none               - no copy (for completeness)
-\end{lstlisting}
-
-The copy semantics are passed through the trace chain and interpreted by the
-destination space's \code{space-trace-object} method. For example, a mature
-Immix space receiving a \code{:promote-to-mature} copy sets the promoted
-object's generation to 1 and clears its log bit.
-
-\section{The Plan Metaclass}
-\label{sec:plan-metaclass}
-
-\code{plan-metaclass} enforces plan trait consistency at
-\code{finalize-inheritance}:
-
-\begin{enumerate}
-  \item If the plan has \code{generational-plan-trait}, it must declare
-    \code{num-generations} $\geq$ 2.
-  \item If \code{nursery-kind = :sticky}, the nursery space must have
-    \code{mixed-age = t}, and the plan must have \code{needs-log-bit = t}.
-  \item If \code{nursery-kind = :copying}, the nursery space must have
-    \code{moves-objects = t} and there must be a mature space with
-    \code{accepts-copies = t}.
-  \item If the plan has \code{concurrent-marking-trait}, the barrier must be
-    \code{:satb}.
-  \item The plan class is registered in the global plan registry under its
-    designated keyword.
-\end{enumerate}
-
-\subsection{Plan Registry}
-
-\begin{lstlisting}
-(defvar *registered-plan-types*
-  (make-hash-table :test #'eq))
-
-(defmethod finalize-inheritance :after ((class plan-metaclass))
-  (let ((type (getf (class-options class) :plan-type)))
-    (when type
-      (setf (gethash type *registered-plan-types*) class))))
-
-(defun make-plan (type vm heap-size &rest initargs)
-  (let ((class (gethash type *registered-plan-types*)))
-    (unless class (error "Unknown plan type: ~A" type))
-    (apply #'make-instance class
-           :vm vm :heap-size heap-size initargs)))
-\end{lstlisting}
-
-\section{Barrier Ownership}
-
-The barrier is owned by the plan. The \code{plan-barrier} accessor provides
-the canonical reference:
-
-\begin{lstlisting}
-(defclass plan ()
-  (...
-   (barrier :initarg :barrier :accessor plan-barrier
-    :documentation "The barrier instance. Plans without a barrier
-     set this to an instance of no-barrier.")))
-\end{lstlisting}
-
-Mutator contexts hold a reference to the same barrier instance for fast local
-access, but the plan is the single source of truth.
-
+Both counters are reset to zero at the start of each sweep. After a major
+collection, \code{dead-mature-bytes} is necessarily zero (all dead objects,
+young and mature, were reclaimed).

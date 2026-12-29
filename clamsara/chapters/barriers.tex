@@ -16,10 +16,10 @@ The plan's barrier type is chosen from a fixed set via the plan constraints:
 \end{lstlisting}
 
 \begin{itemize}
-  \item \code{:none} --- No barrier. Used by non-generational, non-concurrent plans.
-  \item \code{:object} --- Card-table post-write barrier for generational plans.
-  \item \code{:satb} --- Snapshot-at-the-beginning pre-write barrier for
-    concurrent marking~\cite{Dijkstra:1976:ODP}.
+  \item \code{:none}: No barrier. Used by non-generational, non-concurrent plans.
+  \item \code{:object}: Card-table post-write barrier for generational plans.
+  \item \code{:satb}: Snapshot-at-the-beginning pre-write barrier for
+    concurrent marking~\cite{Dijkstra:1978:ODP}.
 \end{itemize}
 
 \section{Barrier Classes}
@@ -198,19 +198,4 @@ At boot time, the barrier's \code{compile-to-functions} method generates the
 barrier functions. The generated code resolves VM features: on VMs with
 \code{virtual-memory-mixin}, the write barrier is a no-op (hardware dirty
 tracking); on VMs without, it emits the card-marking code.
-
-\begin{lstlisting}
-(defmethod compile-to-functions append ((barrier object-barrier))
-  (let ((vm (barrier-vm barrier)))
-    (list
-      (cons 'barrier-note-write
-            (if (vm-has-feature-p vm :virtual-memory)
-                '(lambda (source-addr slot new-value)
-                  (declare (ignore source-addr slot new-value))
-                  nil)
-                (compile-card-barrier-write barrier)))
-      (cons 'barrier-card-scan (compile-card-barrier-scan barrier))
-      (cons 'barrier-clear-all
-            '(lambda ()
-              (fill (card-table-cards (barrier-card-table *barrier*)) 0)))))))
-\end{lstlisting}
+The full compilation protocol is specified in \Cref{chap:compilable}.

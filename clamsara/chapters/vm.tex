@@ -8,7 +8,7 @@ access the heap directly.
 
 \section{Instance-Local State}
 
-\textbf{There are no global special variables for heap state.} All state lives
+There are no global special variables for heap state. All state lives
 in the \code{vm-binding} instance:
 
 \begin{lstlisting}
@@ -24,11 +24,12 @@ in the \code{vm-binding} instance:
   (:metaclass vm-metaclass))
 \end{lstlisting}
 
-The \code{forwarding-table} slot from earlier designs is absent. Forwarding is
-handled per the \code{metadata-spec} for the forwarding metadata kind
-(\Cref{sec:side-metadata}). For stop-the-world collectors, forwarding lives
-in-object; for concurrent collectors, a forwarding table can be allocated by
-the VM binding.
+The \code{forwarding-table} slot is optional. Forwarding placement is
+controlled by the \code{metadata-spec} for the forwarding metadata kind
+(\Cref{chap:metadata}). For stop-the-world collectors, forwarding lives
+in-object (\code{:in-header} placement); for concurrent collectors, a
+forwarding table can be allocated by the VM binding (\code{:separate-region}
+placement).
 
 \section{The Active Context}
 
@@ -92,6 +93,9 @@ owners of heap state and configuration respectively.
 (defgeneric (setf vm-object-age) (age vm obj-address))
 \end{lstlisting}
 
+The full metadata layout, lifecycle, and authoritative access paths are
+specified in \Cref{chap:metadata}.
+
 \section{Address and Generation Protocol}
 
 \begin{lstlisting}
@@ -147,7 +151,8 @@ mutators at once:
 \end{lstlisting}
 
 \code{vm-stop-mutator} and \code{vm-resume-mutator} operate on a single
-mutator context, supporting incremental and concurrent collection where only specific threads need to be paused.
+mutator context, supporting incremental and concurrent collection where only
+specific threads need to be paused.
 
 \section{Collection Lifecycle and Clearing Protocol}
 

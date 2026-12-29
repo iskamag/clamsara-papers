@@ -53,14 +53,15 @@ On the simulator, a host thread-local special variable.
 (defgeneric plan-handle-allocation-failure (plan size space-designator)
   (:method ((plan plan) size space-designator)
     (plan-request-gc plan)
-    (plan-collect plan)
+    (plan-collect plan :cycle-kind :major)
     (let* ((space (plan-get-space plan space-designator))
            (alloc (space-allocator space)))
       (alloc alloc size))))
 \end{lstlisting}
 
-For generational plans, this tries minor GC first, then major GC if the minor
-GC did not free enough memory.
+For generational plans, the escalation chain tries minor GC first, then major
+GC if the minor did not free enough memory. The full escalation policy is
+specified in \Cref{chap:plans}.
 
 \section{Tracer}
 
@@ -150,7 +151,7 @@ on the object's space using a \code{case} form. For copying collectors, it
 evacuates the object (or follows the forwarding pointer if already evacuated).
 For non-moving collectors, it marks the object.
 
-The compiler (\code{compile-trace-object}, \Cref{sec:compile-trace}) emits the
+The compiler (\code{compile-trace-dispatch}, \Cref{sec:compile-trace}) emits the
 dispatch from the plan's space list.
 
 \section{Work-Packet Scheduler}

@@ -1,0 +1,54 @@
+\newcommand{\etalchar}[1]{$^{#1}$}
+\begin{thebibliography}{DLM{\etalchar{+}}78}
+
+\bibitem[B{\etalchar{+}}23]{mmtk}
+Steve Blackburn et~al.
+\newblock Mmtk: The memory management toolkit.
+\newblock Technical report, Australian National University, 2023.
+\newblock \url{https://www.mmtk.io/}.
+
+\bibitem[BM08]{Blackburn:2008:IMMIX}
+Stephen~M. Blackburn and Kathryn~S. McKinley.
+\newblock Immix: A mark-region garbage collector with space efficiency, fast
+  collection, and mutator performance.
+\newblock {\em Proceedings of the 29th ACM SIGPLAN Conference on Programming
+  Language Design and Implementation}, 2008.
+
+\bibitem[Che70]{Cheney:1970:NML}
+C.~J. Cheney.
+\newblock A nonrecursive list compacting algorithm.
+\newblock Technical report, ACM, 1970.
+
+\bibitem[DLM{\etalchar{+}}78]{Dijkstra:1978:ODP}
+Edsger~W. Dijkstra, Leslie Lamport, A.~J. Martin, C.~S. Scholten, and E.~F.~M.
+  Steffens.
+\newblock On-the-fly garbage collection: An exercise in cooperation.
+\newblock {\em Communications of the ACM}, 21(11), 1978.
+
+\bibitem[Haf24]{shinmera-shaders}
+Nicolas Hafner.
+\newblock Clos-based shader compilation, 2024.
+\newblock \url{https://shinmera.github.io/}.
+
+\bibitem[JHM11]{Jones:2011:GC}
+Richard Jones, Antony Hosking, and Eliot Moss.
+\newblock {\em The Garbage Collection Handbook}.
+\newblock CRC Press, 2011.
+
+\bibitem[Str]{sicl}
+Robert Strandh.
+\newblock Sicl: A self-hosted common lisp implementation.
+\newblock \url{https://github.com/robert-strandh/SICL}.
+
+\bibitem[Ver23]{verna2023}
+Didier Verna.
+\newblock {\em Method Combinations in the Common Lisp Object System}.
+\newblock PhD thesis, Sorbonne Universit{\'e}, 2023.
+
+\bibitem[Wil92]{Wilson:1992:UGC:645648.664824}
+Paul~R. Wilson.
+\newblock Uniprocessor garbage collection techniques.
+\newblock {\em Proceedings of the International Workshop on Memory Management},
+  1992.
+
+\end{thebibliography}

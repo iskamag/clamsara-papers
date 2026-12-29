@@ -13,16 +13,6 @@ Allocates from a monotone space, never collects. \code{plan-collect} signals
 \code{heap-exhausted}. One \code{nogc-space} with a monotone bump allocator.
 No barrier.
 
-\begin{lstlisting}
-(defclass nogc-plan ()
-  ()
-  (:metaclass plan-metaclass)
-  (:plan-type :nogc))
-
-(defmethod plan-collect gc-phase ((plan nogc-plan))
-  (error 'heap-exhausted :plan plan))
-\end{lstlisting}
-
 \subsection{SemiSpace}
 \label{sec:semispace-coll}
 
@@ -65,8 +55,8 @@ Generational plans combine a base mature-space algorithm with a nursery.
 Two nursery strategies exist: \emph{copying} (the nursery is a dedicated
 semispace that evacuates survivors to the mature space) and \emph{sticky}
 (nursery and mature objects coexist in one space, differentiated by the log
-bit). Copying and sticky collection sequences are described in
-\Cref{sec:copying-gen} and \Cref{sec:sticky-plans} respectively.
+bit). The full collection sequences, escalation policy, and sticky sweep
+semantics are specified in \Cref{chap:plans}.
 
 \begin{table}[ht]
   \centering
@@ -110,12 +100,15 @@ full Immix collection to the mature space and evacuates the nursery.
 Nursery and mature objects share one Immix space~\cite{mmtk}.
 \code{mixed-age = t}. Minor GC clears the log bit on surviving young objects
 (promotion in place). Major GC is full Immix: mark, sweep, optional defrag.
+Escalation from nursery to major GC is governed by the policy in
+\Cref{chap:plans}.
 
 \subsection{StickyMS}
 
 Nursery and mature objects share one mark-sweep space. \code{mixed-age = t}.
 Minor GC clears the log bit on surviving young objects; dead young objects are
-swept back to the free list. Major GC is full mark-sweep.
+swept via \code{space-sweep-young}. Major GC is full mark-sweep. Escalation
+policy: \Cref{chap:plans}.
 
 \section{Summary Table}
 
@@ -125,10 +118,10 @@ swept back to the free list. Major GC is full mark-sweep.
     \toprule
     Plan & Generational & Nursery & Mature & Barrier \\
     \midrule
-    NoGC & no & --- & --- & none \\
-    SemiSpace & no & --- & --- & none \\
-    MarkSweep & no & --- & --- & none \\
-    Immix & no & --- & --- & none \\
+    NoGC & no & N/A & N/A & none \\
+    SemiSpace & no & N/A & N/A & none \\
+    MarkSweep & no & N/A & N/A & none \\
+    Immix & no & N/A & N/A & none \\
     GenCopy & yes & copying & copying & object \\
     GenMS & yes & copying & mark-sweep & object \\
     GenImmix & yes & copying & immix & object \\

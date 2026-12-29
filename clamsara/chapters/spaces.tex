@@ -5,8 +5,8 @@
 
 A space is a contiguous (or discontiguous) region of the heap with a specific
 allocation policy and collection behavior. Spaces are classes using
-\code{space-metaclass}. \textbf{Each space has its own allocator}, and
-different spaces in the same plan may use different allocator types.
+\code{space-metaclass}. Each space has its own allocator, and different spaces
+in the same plan may use different allocator types.
 
 \subsection{Space Base Class}
 
@@ -92,6 +92,9 @@ single-age evacuation model.
 (defgeneric space-prepare (space vm &key cycle-kind))
 (defgeneric space-release (space vm &key cycle-kind))
 (defgeneric space-sweep (space vm))
+(defgeneric space-sweep-young (space vm)
+  (:documentation "Sweep dead young objects. Mature objects are left
+   untouched. Used by sticky generational nursery GC. Default is no-op."))
 (defgeneric space-allocate-pages (space count &key kind))
 \end{lstlisting}
 
@@ -188,7 +191,7 @@ metadata is stored in the immortal \code{chunks-array}, separate from
 the object's first word.
 
 \paragraph{Allocation.} Find best-fit bin (power-of-2 class). Linear scan of
-chunks in the bin. Split if excess $\geq$ 4 words.
+chunks in the bin. Split if excess $\ge$ 4 words.
 
 \paragraph{Free.} Insert chunk. Coalesce with preceding and following chunks
 if adjacent. Coalescing uses binary search on the sorted chunks array.
@@ -268,8 +271,7 @@ allocated here.
   \item If the class inherits \code{free-list-allocator}, it implements
     \code{free} and \code{coalesce}.
   \item If the class inherits \code{immix-allocator}, it implements
-    \code{mark-line} and\\
-    \code{block-is-recyclable-p}.
+    \code{mark-line} and \code{block-is-recyclable-p}.
 \end{enumerate}
 
 \section{Page Resources}

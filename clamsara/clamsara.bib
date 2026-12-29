@@ -1,120 +1,68 @@
-@book{Jones:2011:GCH:2025255,
-  author = {Jones, Richard and Hosking, Antony and Moss, Eliot},
-  title = {The Garbage Collection Handbook: The Art of Automatic Memory Management},
-  year = {2011},
-  publisher = {Chapman and Hall/CRC},
+@article{Blackburn:2008:IMMIX,
+  author    = {Stephen M. Blackburn and Kathryn S. McKinley},
+  title     = {Immix: A Mark-Region Garbage Collector with Space Efficiency, Fast Collection, and Mutator Performance},
+  journal   = {Proceedings of the 29th ACM SIGPLAN Conference on Programming Language Design and Implementation},
+  year      = {2008},
+  doi       = {10.1145/1375581.1375586}
 }
 
-@book{Kiczales:1991:AMP:574212,
-  author = {Kiczales, Gregor and des Rivi\`{e}res, Jim and Bobrow, Daniel G.},
-  title = {The Art of the Metaobject Protocol},
-  year = {1991},
-  publisher = {MIT Press},
+@techreport{Cheney:1970:NML,
+  author    = {C. J. Cheney},
+  title     = {A Nonrecursive List Compacting Algorithm},
+  institution = {ACM},
+  year      = {1970},
+  doi       = {10.1145/362790.362798}
 }
 
-@inproceedings{verna2018,
-  author = {Verna, Didier},
-  title = {Reifiable Method Combinations},
-  booktitle = {Proceedings of the European Lisp Symposium (ELS)},
-  year = {2018},
+@article{Dijkstra:1978:ODP,
+  author    = {Edsger W. Dijkstra and Leslie Lamport and A. J. Martin and C. S. Scholten and E. F. M. Steffens},
+  title     = {On-the-Fly Garbage Collection: An Exercise in Cooperation},
+  journal   = {Communications of the ACM},
+  volume    = {21},
+  number    = {11},
+  year      = {1978},
+  doi       = {10.1145/359642.359655}
 }
 
-@inproceedings{verna2023,
-  author = {Verna, Didier},
-  title = {Alternative Method Combinations},
-  booktitle = {Proceedings of the European Lisp Symposium (ELS)},
-  year = {2023},
-}
-
-@inproceedings{Strandh:2014:RMI:2635648.2635656,
-  author = {Strandh, Robert},
-  title = {Resolving Metastability Issues During Bootstrapping},
-  booktitle = {Proceedings of the International Lisp Conference (ILC)},
-  year = {2014},
-}
-
-@article{Strandh:2002:SA,
-  author = {Strandh, Robert},
-  title = {Satiation},
-  journal = {Proceedings of the European Lisp User Group Meeting},
-  year = {2002},
-}
-
-@inproceedings{mmtk,
-  author = {Yi, Linzhe and Blackburn, Stephen M. and McKinley, Kathryn S.},
-  title = {MMTk: A Memory Management Toolkit},
-  booktitle = {Proceedings of the ACM on Programming Languages},
-  year = {2023},
+@techreport{mmtk,
+  author    = {Steve Blackburn and others},
+  title     = {MMTk: The Memory Management Toolkit},
+  institution = {Australian National University},
+  year      = {2023},
+  note      = {\url{https://www.mmtk.io/}}
 }
 
 @article{Wilson:1992:UGC:645648.664824,
-  author = {Wilson, Paul R.},
-  title = {Uniprocessor Garbage Collection Techniques},
-  journal = {Lecture Notes in Computer Science},
-  year = {1992},
+  author    = {Paul R. Wilson},
+  title     = {Uniprocessor Garbage Collection Techniques},
+  journal   = {Proceedings of the International Workshop on Memory Management},
+  year      = {1992},
+  doi       = {10.1007/BFb0017182}
 }
 
-@inproceedings{Blackburn:2008:IMMIX,
-  author = {Blackburn, Stephen M. and McKinley, Kathryn S.},
-  title = {Immix: A Mark-Region Garbage Collector with Space Efficiency, Fast Collection, and Mutator Performance},
-  booktitle = {Proceedings of the ACM SIGPLAN Conference on Programming Language Design and Implementation (PLDI)},
-  year = {2008},
+@book{Jones:2011:GC,
+  author    = {Richard Jones and Antony Hosking and Eliot Moss},
+  title     = {The Garbage Collection Handbook},
+  publisher = {CRC Press},
+  year      = {2011}
 }
 
-@misc{mezzano,
-  author = {Sylvia H.},
-  title = {Mezzano: A Common Lisp Operating System},
-  howpublished = {\url{https://github.com/froggey/Mezzano}},
+@phdthesis{verna2023,
+  author    = {Didier Verna},
+  title     = {Method Combinations in the Common Lisp Object System},
+  school    = {Sorbonne Universit{\'e}},
+  year      = {2023}
+}
+
+@misc{shinmera-shaders,
+  author    = {Nicolas Hafner},
+  title     = {CLOS-Based Shader Compilation},
+  year      = {2024},
+  note      = {\url{https://shinmera.github.io/}}
 }
 
 @misc{sicl,
   author = {Strandh, Robert},
   title = {SICL: A Self-Hosted Common Lisp Implementation},
   howpublished = {\url{https://github.com/robert-strandh/SICL}},
-}
-
-@inproceedings{squeak,
-  author = {Ingalls, Dan and Kaehler, Ted and Maloney, John and Wallace, Scott and Kay, Alan},
-  title = {Back to the Future: The Story of Squeak, a Practical Smalltalk Written in Itself},
-  booktitle = {Proceedings of the 12th ACM SIGPLAN Conference on Object-Oriented Programming, Systems, Languages, and Applications (OOPSLA '97)},
-  year = {1997},
-  pages = {318--326},
-}
-
-@misc{shinmera-shaders,
-  author = {Shinmera, Nicolas Hafner},
-  title = {Object-Oriented Shader Composition Using CLOS},
-  year = {2023},
-  note = {Available at ResearchGate.},
-}
-
-@article{Blackburn:2006:ULC,
-  author = {Blackburn, Stephen M. and Garner, Robin and Hoffmann, Chris and Khang, Asjad M. and McKinley, Kathryn S. and Bentzur, Rotem and Diwan, Amer and Feinberg, Daniel and Frampton, Daniel and Guyer, Samuel Z. and Hirzel, Martin and Hosking, Antony and Jump, Maria and Lee, Han and Moss, J. Eliot B. and Phansalkar, Aashish and Stefanovi\'{c}, Darko and VanDrunen, Thomas and von Dincklage, Daniel and Wiedermann, Ben},
-  title = {The DaCapo Benchmarks: Java Benchmarking Development and Analysis},
-  booktitle = {Proceedings of the 21st ACM SIGPLAN Conference on Object-Oriented Programming, Systems, Languages, and Applications (OOPSLA '06)},
-  year = {2006},
-  pages = {169--190},
-}
-
-@techreport{Ungar:1984:GENGC,
-  author = {Ungar, David},
-  title = {Generation Scavenging: A Non-disruptive High Performance Storage Reclamation Algorithm},
-  institution = {University of California, Berkeley},
-  year = {1984},
-}
-
-@article{Cheney:1970:NML,
-  author = {Cheney, C. J.},
-  title = {A Nonrecursive List Compacting Algorithm},
-  journal = {Communications of the ACM},
-  year = {1970},
-  volume = {13},
-  pages = {677--678},
-}
-
-@phdthesis{Dijkstra:1976:ODP,
-  author = {Dijkstra, Edsger W. and Lamport, Leslie and Martin, A. J. and Scholten, C. S. and Steffens, E. F. M.},
-  title = {On-the-Fly Garbage Collection: An Exercise in Cooperation},
-  school = {Technische Hogeschool Eindhoven},
-  year = {1976},
 }

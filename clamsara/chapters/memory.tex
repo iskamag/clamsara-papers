@@ -15,8 +15,7 @@ memory on target VMs.
 (defgeneric (setf clamsara.memory:ref-word) (value vm address))
 \end{lstlisting}
 
-\paragraph{Simulator.} Uses \code{svref} on a host
-\code{simple-vector}.
+\paragraph{Simulator.} Uses \code{svref} on a host \code{simple-vector}.
 
 \paragraph{Target.} Uses raw memory access. On Mezzano, this is
 \code{\%sys.int} primitives; on other targets, platform-specific intrinsics.
@@ -65,12 +64,12 @@ plain integers; no struct wrapper is used:
 
 \subsection{VM Address Semantics}
 
-The address representation is VM-defined. A VM
-may embed generation, semispace, area tag, or type-tag bits into the address
-value. The framework queries addresses exclusively through the VM binding
-protocol (\Cref{chap:vm}). Whether a given VM uses bit extraction or range
-checks is an implementation detail of its \code{vm-address-generation} and
-\code{vm-address-in-space-p} methods; the plan is indifferent to which is used.
+The address representation is VM-defined. A VM may embed generation, semispace,
+area tag, or type-tag bits into the address value. The framework queries
+addresses exclusively through the VM binding protocol (\Cref{chap:vm}). Whether
+a given VM uses bit extraction or range checks is an implementation detail of
+its \code{vm-address-generation} and \code{vm-address-in-space-p} methods; the
+plan is indifferent to which is used.
 
 \section{VM-Defined Constants}
 
@@ -119,22 +118,34 @@ object model protocol that the GC calls to query object properties.
 The object header layout is VM-defined. The simulator VM uses a default layout
 occupying one 64-bit word:
 
-$$\underbrace{\texttt{size}}_{24} \,|\, \underbrace{\texttt{type-tag}}_{8}
-\,|\, \underbrace{\texttt{gc-flags}}_{16} \,|\,
+$$\underbrace{\texttt{size}}_{24} \;|\; \underbrace{\texttt{type-tag}}_{8}
+\;|\; \underbrace{\texttt{gc-flags}}_{16} \;|\;
 \underbrace{\texttt{spare}}_{16}$$
 
 \begin{itemize}
   \item \code{size}: Number of reference slots (24 bits).
   \item \code{type-tag}: Object type discriminator (8 bits).
-  \item \code{gc-flags}: GC-managed flags (16 bits): marked, forwarded,
-    pinned, has-young-pointers, logged.
+  \item \code{gc-flags}: GC convenience flags (16 bits):
+    \begin{itemize}
+      \item bit~0: forwarded
+      \item bit~1: pinned
+      \item bit~2: has-young-pointers
+      \item bit~3: logged
+      \item bits~4--15: spare
+    \end{itemize}
   \item \code{spare}: VM-available bits (16 bits).
 \end{itemize}
+
+The gc-flags field contains \emph{convenience mirrors} of side metadata. The
+side metadata bits are authoritative for all liveness and generation queries.
+There is no header mark flag; the mark bit lives exclusively in side metadata
+(\Cref{chap:metadata}). Header flags may be stale; correctness must not depend
+on them.
 
 \subsection{Headerless Cons Cells}
 \label{sec:headerless-cons}
 
-When the VM has \code{headerless-cons-mixin} (see \Cref{chap:philosophy}), a
+When the VM has \code{headerless-cons-mixin} (\Cref{chap:philosophy}), a
 dedicated cons space is used:
 
 \begin{itemize}
@@ -160,93 +171,25 @@ concrete VM class:
   ref)
 \end{lstlisting}
 
-\section{Side Metadata}
-\label{sec:side-metadata}
+\section{Side Metadata (Overview)}
 
-GC flags are stored in a \emph{side metadata} data structure, separate from the
-object payload. The specific layout is VM-defined; the framework accesses
-metadata only through the VM binding protocol.
-
-\subsection{Metadata Kinds}
-
-Each kind of metadata chooses its storage strategy independently:
-
-\begin{lstlisting}
-(defclass metadata-spec ()
-  ((name :initarg :name :reader metadata-name)
-   (placement :initarg :placement :reader metadata-placement
-    :type (member :in-header :side :separate-region))
-   (bit-offset :initarg :bit-offset :reader metadata-bit-offset
-    :documentation "For :in-header, the bit offset within the header.")))
-\end{lstlisting}
-
-\subsection{Default Placements}
+Side metadata stores per-object GC flags in a contiguous array of 64-bit words,
+one per heap word, separate from the object payload. The full specification,
+including the authoritative bit layout, metadata-spec class, forwarding
+placement, and per-field lifecycle, is in \Cref{chap:metadata}.
 
 \begin{center}
 \begin{tabular}{@{}lll@{}}
   \toprule
   Metadata & Default Placement & Notes \\
   \midrule
-  Mark bit & Side (sparse bitmap) & Bulk clear without touching heap \\
-  Log bit (unlogged) & Side & Global, independent of object state \\
-  Forwarding status + pointer & In-header (tag word) & Overwrites dead object first word \\
-  Object-start & Side (card-level) & Delta from card start \\
-  Age/survivor count & Side (per-object) & 4~bits, avoids header write on promotion \\
-  Generation & Side (per-object) & For mixed-age spaces \\
+  Mark bit & Side (authoritative) & Bulk clear without touching heap; no header mark flag \\
+  Log bit & Side & Global, independent of object state \\
+  Forwarding & In-header or separate-region & Controlled by metadata-spec (\Cref{chap:metadata}) \\
+  Object-start & Side (per-word bit) & Set once on allocation \\
+  Age & Side (4 bits) & Survivor count, avoids header write on promotion \\
+  Generation & Side (8 bits) & For mixed-age spaces \\
   Pin bit & Side & Per-word \\
   \bottomrule
 \end{tabular}
 \end{center}
-
-\subsection{Forwarding}
-
-For stop-the-world collectors (the initial nine plans), forwarding pointers are
-stored \emph{in-object}: the dead object's first word is overwritten with a
-tagged forwarding pointer. This costs zero extra memory and requires a single
-instruction to check (test the tag field on the first word).
-
-For future concurrent collectors that require CAS-separated forwarding,
-a \code{forwarding-table} \code{simple-vector} is allocated alongside the heap
-and populated during evacuation. The placement of forwarding information is
-controlled by the \code{metadata-spec} for the forwarding metadata kind; the
-generated code uses whichever placement the spec declares.
-
-\subsection{Mark Bit Layout}
-
-Mark bits use a sparse bitmap: 1~bit per 16~bytes of heap (8-byte word $\times$
-2-word minimum object). Total overhead is $\sim$0.8\% of heap size. This
-follows the approach used by Mezzano's actual GC, which stores mark bits in a
-separate virtual memory region and sets them via the x86-64 \code{bts}
-instruction. The memory overhead is 8$\times$ smaller than a per-word packed
-metadata array.
-
-Clearing all mark bits is a \code{fill} or \code{memset} on the bitmap region; no
-individual object writes required.
-
-\subsection{Object-Start Tracking}
-
-Object-start information is stored per card: each card table
-entry records the byte offset from the card start to the first object within
-that card. This is sufficient for card scanning (the primary consumer of
-object-start data) and uses far less memory than a per-word bit vector.
-
-For VMs that require per-word object-start queries (e.g., conservative stack
-scanning), a dense side bitmap can be allocated, but this is opt-in per VM
-binding.
-
-\subsection{Log Bit}
-
-The log bit (``unlogged'' bit, following MMTk terminology) tracks whether an
-object has been logged in the remembered set. It is stored in side metadata.
-For sticky generational plans (\Cref{sec:sticky-plans}), the log bit serves as
-the young/mature discriminator: newly allocated objects start with the log bit
-set (young); surviving objects have their log bit cleared (promoted to mature).
-
-\section{Generation Metadata}
-
-For plans supporting in-place promotion (sticky generational plans,
-\Cref{sec:sticky-plans}), each object carries a generation field in side
-metadata. The generation is a small integer (typically 2--4 bits) that is
-independent of the object's physical address. A single space may contain
-objects from multiple generations.
-

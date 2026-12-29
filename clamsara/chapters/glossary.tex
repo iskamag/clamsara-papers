@@ -1,94 +1,161 @@
 \chapter{Glossary}
-\label{chap:glossary}
 
-\begin{description}[style=nextline]
-  \item[Address] A fixnum representing a word index into the heap. May
-    incorporate tag bits, generation bits, or semispace bits depending on the
-    VM binding.
-  \item[Barrier] A write or read barrier that intercepts mutator memory
-    accesses to track inter-space or inter-generational pointers, or to handle
-    concurrent evacuation.
-  \item[Block] The basic unit of memory management in Immix. Typically 32~KiB,
-    subdivided into lines. Also used in the virtual memory hierarchy as a
-    4~KiB page.
-  \item[Bump allocator] An allocator that hands out memory from a contiguous
-    region by advancing a cursor.
-  \item[Card table] A \code{simple-vector} where each entry (``card'') tracks
-    whether a region of the heap has been written to. Used by the object
-    barrier for generational plans. Ownership: the plan's barrier.
-  \item[CAS] Compare-and-swap: an atomic primitive. Extended to 16-byte CAS
-    (\code{cas128}) on VMs with \code{has-cas128-mixin}.
-  \item[Compilable components] The architecture where each plan, space, and
-    barrier compiles itself into plain Lisp functions at boot time via
-    \code{compile-to-functions}.
-  \item[Copy semantics] A tag describing \emph{why} an object is being copied:
+\begin{description}
+  \item[Address] A fixnum representing a word index into the heap. Plain
+    integer; no struct wrapper.
+
+  \item[Age] A 4-bit counter in side metadata tracking how many nursery GCs an
+    object has survived. Used for promotion decisions.
+
+  \item[Allocator] A component that manages free memory within a space. Types:
+    bump-pointer, free-list, Immix, large-object.
+
+  \item[Barrier] A component intercepting mutator reads and writes for
+    remembered-set maintenance. Types: \code{:none}, \code{:object}
+    (card-table), \code{:satb} (snapshot-at-the-beginning).
+
+  \item[Boot harness] \code{boot-gc}, the function that invokes
+    \code{compile-to-functions} across all plan components and installs the
+    resulting compiled functions.
+
+  \item[Card table] A byte array with one entry per card. A non-zero byte
+    indicates the card is dirty (a mutator wrote a reference into an object
+    within that card).
+
+  \item[CAS / CAS128] Compare-and-swap, 64-bit or 128-bit (two adjacent words).
+    Used for atomic allocator cursor updates and concurrent forwarding.
+
+  \item[Compilable components] The architecture pattern: each plan, space,
+    barrier, and allocator implements \code{compile-to-functions} to produce
+    plain Lisp lambdas at boot time.
+
+  \item[Copy semantics] A keyword describing the \emph{why} of an object copy:
     \code{:default} (same-generation evacuation), \code{:promote-to-mature}
-    (nursery $\to$ mature), \code{:mature} (within-mature defrag).
-  \item[Cycle kind] The scope of a GC cycle: \code{:minor} (nursery only),
-    \code{:major} (full heap), \code{:full} (emergency/all spaces).
-  \item[Forwarding pointer] A pointer stored in a dead object's first word (or
-    in side metadata) that redirects references from an old address to a new
-    address after evacuation.
-  \item[Function table] A hash table on the plan instance mapping function
-    names to compiled functions. Populated by \code{boot-gc}. No CLOS dispatch
-    occurs through this table.
-  \item[GC phase] One step in the collection protocol: prepare, mark, sweep,
-    compact, release. Defined via the \code{gc-phase} method combination.
-  \item[Heap] The managed memory region from which objects are allocated.
-    Semi-fixed: set at boot, changes between sessions only.
-  \item[Immortal space] A space whose objects are never collected. Used for
-    GC-internal bookkeeping (work queues, free-list arrays, block descriptors).
-  \item[Immix] A mark-region collector that manages memory at block and line
-    granularity~\cite{Blackburn:2008:IMMIX}.
-  \item[Line] A subdivision of an Immix block (typically 128~bytes). Objects
-    occupy one or more lines. Line marks track liveness.
-  \item[Log bit] A side-metadata bit indicating that an object is
-    ``unlogged'': it has not yet been recorded in the remembered set. In
-    sticky generational plans, the log bit serves as the young/mature
-    discriminator.
-  \item[LOS] Large-Object Space. A space for objects exceeding the plan's
-    \code{max-non-los-alloc-bytes} threshold. Uses a treadmill allocator.
-  \item[Mark bit] A side-metadata bit indicating that an object has been
-    reached during tracing. Stored in a sparse bitmap (1 bit per 16~bytes).
-  \item[Mixin] A CLOS class used for orthogonal composition of features. Used
-    for VM features, space traits, and plan traits.
-  \item[Mixed-age space] A space that can hold objects from multiple
-    generations simultaneously. Required for sticky generational plans.
-  \item[Mutator context] Per-mutator-thread state including TLAB and barrier
-    reference.
-  \item[Nursery] The youngest generation in a generational collector. In
-    copying plans, a separate semispace. In sticky plans, a generation tracked
-    by the log bit within a mixed-age space.
-  \item[Object model] The layout of objects in memory: header format, slot
-    arrangement, type tags. Configurable via \code{object-model-metaclass}.
-  \item[Page resource] A component that manages page allocation from the heap.
-    Variants: monotone (no release), free-list (releasable), block (Immix).
-  \item[Plan] A collection strategy composed from spaces, allocators, and a
-    barrier.
-  \item[Promotion] Moving an object from a younger generation to an older one.
-    In copying plans: physical copy to the mature space. In sticky plans:
-    clearing the log bit (metadata update, no move).
-  \item[SATB] Snapshot-At-The-Beginning: a write barrier that captures the
-    pre-write value for concurrent marking~\cite{Dijkstra:1976:ODP}.
-  \item[SFT] Space Function Table. Maps addresses to the space that owns them.
-    Used by the VM binding for \code{vm-find-space-for-address}.
-  \item[Side metadata] Per-object or per-word metadata stored in a separate
-    memory region, not in the object payload.
-  \item[Space] A region of the heap with a specific allocation and collection
-    policy. Has an allocator, page resource, and constraints.
-  \item[Sticky gen] A generational plan where nursery and mature objects share
-    a physical space, differentiated by the log bit. Avoids copying overhead.
-  \item[Tracer] The component that performs transitive closure by processing a
-    pre-allocated ring buffer work queue.
-  \item[Trait] A CLOS mixin class that provides orthogonal functionality.
-    Validated at class finalization time via the metaclass.
-  \item[Trace kind] The mode of tracing: \code{:fast} (no move),
-    \code{:defrag} (allow move), \code{:pin} (guarantee no move).
-  \item[TLAB] Thread-Local Allocation Buffer: a per-thread bump-pointer region
-    for fast allocation without shared-state synchronization.
+    (nursery to mature), \code{:mature} (defrag within mature space).
+
+  \item[Cycle kind] The scope of a collection: \code{:minor} (nursery only),
+    \code{:major} (full heap), \code{:full} (complete collection including
+    immortal-space compaction, reserved for future use).
+
+  \item[Escalation] The process by which an allocation failure triggers
+    progressively more aggressive collection: retry $\to$ minor GC $\to$ major
+    GC $\to$ signal \code{heap-exhausted}.
+
+  \item[Forwarding pointer] A pointer from an evacuated object's old address to
+    its new address. Placed in-object (overwritten first word) for STW
+    collectors or in a separate forwarding table for concurrent collectors.
+
+  \item[Function table] A hash table on the plan instance mapping symbols to
+    compiled functions. Populated by \code{boot-gc}. All hot-path calls after
+    boot read from this table.
+
+  \item[GC phase] One stage of the \code{gc-phase} method combination:
+    \code{:prologue}, \code{:mark}, \code{:sweep}, \code{:compact},
+    \code{:release}, \code{:epilogue}. Phases are sequenced in order; within
+    each phase, methods are called most-specific-first.
+
+  \item[Generation] A small integer (0 = nursery, 1+ = mature) stored in side
+    metadata. Used by generational plans to distinguish object ages.
+
+  \item[Header] The first word of a heap object. Encodes size, type-tag, and
+    gc-flags. Layout is VM-defined.
+
+  \item[Headerless cons] A cons cell of exactly two words (car, cdr) with no
+    header word. Enabled by \code{headerless-cons-mixin} on the VM binding.
+
+  \item[Immix] A mark-region collector operating at block (default 32~KiB) and
+    line (default 128~bytes) granularity. Supports opportunistic defragmentation.
+
+  \item[Immortal space] A space whose objects are never collected. Holds all GC
+    bookkeeping structures (work queues, free lists, block descriptors, card
+    tables, side metadata arrays).
+
+  \item[Log bit] A bit in side metadata indicating the object is young (sticky
+    generational) or has been SATB-logged (concurrent marking). Set on
+    allocation; cleared on promotion.
+
+  \item[LOS] Large-object space. Holds objects exceeding
+    \code{max-non-los-alloc-bytes} (default 8~KiB).
+
+  \item[Mark bit] The authoritative liveness indicator, stored in side
+    metadata. Set during the \code{:mark} phase; bulk-cleared during
+    \code{:sweep}.
+
+  \item[Mature dead ratio] In sticky generational plans, the ratio of dead
+    mature bytes to live young bytes. When this exceeds 2, a major collection
+    is triggered.
+
+  \item[Metadata spec] A descriptor for a metadata kind specifying its
+    placement (\code{:in-header}, \code{:side}, or \code{:separate-region}) and
+    bit offset.
+
+  \item[Mixed-age space] A space that may contain objects from multiple
+    generations. Required for sticky generational plans. Must have
+    \code{mixed-age = t} in space constraints.
+
+  \item[Mutator context] Per-thread state holding a reference to the plan's
+    barrier and the thread's TLAB cursors.
+
+  \item[Nursery] The space or logical region where new objects are allocated.
+    In copying generational plans, a dedicated semispace. In sticky plans, the
+    set of objects with the log bit set.
+
+  \item[Page resource] Manages page allocation from the heap via a dense
+    bitmap. Variants: \code{monotone-pr}, \code{free-list-pr}, \code{block-pr}.
+
+  \item[Plan] The top-level composition: a list of spaces, a barrier, a page
+    resource, a function table, and collection logic. Metaclass:
+    \code{plan-metaclass}.
+
+  \item[Plan constraints] Strategy-wide properties: generational, nursery-kind,
+    number of generations, needs-log-bit, barrier type, needs-forwarding,
+    moves-objects, max-non-los-alloc-bytes.
+
+  \item[Promotion] Moving an object to a higher generation. In copying
+    generational plans, copying to the mature space. In sticky plans, clearing
+    the log bit.
+
+  \item[SATB] Snapshot-At-The-Beginning. A pre-write barrier that captures the
+    overwritten value, used for concurrent marking.
+
+  \item[Shadowing] Replacing a generic function's \code{fdefinition} with a
+    compiled shim that reads from the function table. Applied to
+    \code{plan-collect} at boot.
+
+  \item[Side metadata] A contiguous array of 64-bit words, one per heap word,
+    storing GC flags (mark, log, pin, age, generation, object-start) separate
+    from the object payload.
+
+  \item[Space constraints] Per-region properties: moves-objects,
+    accepts-copies, mixed-age, immortal.
+
+  \item[Space Function Table (SFT)] A \code{simple-vector} mapping page indices
+    to space instances, used for discontiguous space lookup.
+
+  \item[Sticky generational] A generational plan where nursery and mature
+    objects coexist in one space, distinguished by the log bit. Promotion is a
+    metadata update without copying.
+
+  \item[Survivor threshold] The number of minor GCs an object must survive
+    before promotion. Default 4.
+
+  \item[TLAB] Thread-Local Allocation Buffer. A per-mutator bump region
+    allocated from a shared space allocator, enabling allocation without
+    synchronisation.
+
+  \item[Trace dispatch] A \code{case} form compiled from the plan's space list
+    that dispatches to the correct space trace function for a given address.
+
+  \item[Trace kind] The strategy for tracing: \code{:fast} (no move),
+    \code{:defrag} (allow opportunistic copy), \code{:pin} (guarantee no move).
+
+  \item[Tracer] A component holding a pre-allocated ring buffer work queue and
+    a reference to the compiled trace dispatch function.
+
   \item[VM binding] The sole interface between the GC framework and the target
-    runtime. All object access, metadata, and root scanning go through the VM
-    binding protocol.
-  \item[Work queue] A pre-allocated \code{simple-vector} ring buffer holding
-    addresses of objects to be traced.
+    runtime. All heap access, metadata queries, root scanning, and thread
+    control go through this protocol.
+
+  \item[Work queue] A pre-allocated \code{simple-vector} ring buffer used by
+    the tracer for breadth-first transitive closure.
 \end{description}
