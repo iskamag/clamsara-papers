@@ -28,6 +28,26 @@ lambda lists in listings are the reference interface.  An implementation may
 rename them when its package and argument mapping is documented and preserves
 the same observable contract.
 
+\section{Version 12 corrections}
+
+This revision resolves construction and metadata ambiguities in version 11.
+It separates fallible initialization from activation, makes discovery of
+placement and metadata explicit, assigns configuration lifetime to its owner,
+and accounts for both managed and externally supplied work storage.  It
+defines metadata operation results, ranges, projection, failure effects,
+writer ownership, storage shape, and independent destination-transfer and
+source-retention obligations.  Physical checkpoint preservation is separated
+from logical recovery validity.  Forwarding publication follows establishment
+of the destination facts its observers require.
+
+These are specification corrections, not a certification of the current
+simulator.  Existing implementation choices and passing historical tests do
+not settle a contract by themselves.  In particular, externally supplied
+storage still needs construction-time capacity accounting, ephemeral header
+fields still need an executable recovery reset, and supervisor entries still
+need target validation.  The collector, barrier, weak/ephemeron, Wonderworld,
+and adversarial-simulation obligations remain in force.
+
 \section{Conformance units}
 
 Conformance is intentionally granular.  A client announces its capabilities:

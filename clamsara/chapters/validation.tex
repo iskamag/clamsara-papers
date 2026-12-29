@@ -35,6 +35,45 @@ target memory model.
 
 \section{Collector coverage}
 
+\subsection{Construction and metadata regressions}
+
+The following are executable obligations, not a second prose conformance
+ledger.  Each claimed realization and configuration exercises the relevant
+cases:
+
+\begin{itemize}
+  \item Fail initialization after partial acquisition, fail validation, and
+    inject an activation-hook error; observe no publication, dependency-correct
+    cleanup, and preservation of the original diagnostic.  Observe initialized
+    state at validation and complete state at the single publication point.
+  \item Discover a diamond with declarations on its shared dependency; each
+    declaration is collected once.  Reject missing writer coverage, disjoint
+    placement alternatives, overlapping physical fields, insufficient object
+    kinds, and a required bulk operation absent from the chosen realization.
+  \item Check packed and boxed physical capacity, auxiliary storage, and
+    externally supplied work buffers at the smallest admitted geometry and
+    exact exhaustion.  Reject a growing container advertised only by an entry
+    limit.  Construct test spaces through real layout requests.
+  \item Compare scalar return values and invalid-value rejection across dense,
+    sparse, and offered-field handles.  Check nonzero bases, final partial
+    cells, empty and unaligned ranges, default visitation, coarsening
+    projection, alias rejection, forbidden reset, and partial-progress failure
+    before any reclamation depending on completion.
+  \item Move an aged, marked, weak or published object and observe destination
+    facts at the forwarding publication boundary.  Hold an old reader across
+    correction and prove both source metadata and storage survive until grace.
+    Inject transfer failure and competing mover loss without damaging the
+    source or winning destination.
+  \item Recover preserved headers containing stale ephemeral bits, including
+    neighboring ABI fields; reset every admitted object before tracing.  Check
+    that absent reconstruction, incomplete enumeration, or reset failure
+    prevents activation.  Restore authoritative facts from one checkpoint.
+  \item Construct and discard many hosted configurations; diagnostics must
+    not retain them implicitly.  Explicit diagnostic eviction must not
+    deactivate a live plan, and retirement must reject outstanding entries or
+    retention obligations.
+\end{itemize}
+
 \begin{longtable}{@{}p{3.2cm}p{3.4cm}p{7.6cm}@{}}
 \toprule
 Configuration & Mechanisms exercised & Mandatory differentiating checks \\

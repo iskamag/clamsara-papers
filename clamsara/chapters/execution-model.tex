@@ -93,18 +93,26 @@ Every moving component implements the same lifecycle:
   \item select victim storage and prevent its reuse;
   \item allocate destination storage;
   \item copy or establish remapped contents;
+  \item establish destination object identity and all authoritative metadata
+    required by observers, including mark, publication, weak identity, and
+    relation obligations, using the selected transfer rules;
   \item publish exactly one forwarding result per moved object or unit;
   \item make roots and heap references resolve to the result;
   \item advance the move epoch of every scope that can observe the old
     location and await its grace;
-  \item transfer logical metadata according to each datum's rule;
-  \item retire forwarding state and release the old storage.
+  \item discharge checkpoint and other retention obligations, then retire
+    source metadata, forwarding state, and old storage together.
 \end{enumerate}
 
 The move epoch is the retirement contract between a mover and the client.
-\code{await-epoch} returns when every thread admitted before the forwarding
-publication has quiesced, which is the condition under which no reader can
-still name the old contents.  A client with epoch or grace capability hosts
+Forwarding publication makes a prepared destination visible; it does not
+authorize reuse of the source.  After publication and reference correction,
+the mover establishes an epoch boundary covering every domain that may retain
+an old reference, then awaits all operations admitted before that boundary.
+New operations resolve through forwarding and cannot acquire an unprotected
+old-content reference.  Grace alone does not rewrite a persistent root or
+heap slot: correction must also be complete, and all checkpoint and other
+retention obligations must have been discharged.  A client with epoch or grace capability hosts
 concurrent movers; a client whose only coordination is a global stop hosts
 stop-the-world movers.  Construction rejects a concurrent mover whose client
 offers neither epoch grace nor a stop scope covering the old range.
@@ -113,6 +121,15 @@ Concurrent resolution is idempotent.  A load rule returns the healed reference
 even if it cannot update the original slot.  Headerless objects use side or
 off-object forwarding; the object model must not be altered to create a spare
 header solely for the collector.
+
+Competing movers may publish only a fully prepared winning destination.  A
+loser may discard its unpublished candidate after reconciling its private
+metadata and reserved resources; it \mustnot{} modify the winner's facts.
+Transfer failure before publication leaves the source authoritative.  A
+failure after publication cannot roll back by forgetting forwarding: the mover
+must retain both storage and required metadata until correction and retirement
+can finish, or enter the declared fatal path.  Stop-the-world movers obey the
+same ordering, with the covering stop supplying the reader-quiescence proof.
 
 \section{Invariant catalogue}
 

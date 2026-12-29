@@ -38,6 +38,16 @@ semantic equivalence for all admitted calls plus first-call allocation and
 supervisor-context execution, not merely a source inspection or warmed host
 benchmark.
 
+Clamsara remains responsible for allocation performed by its algorithm bodies:
+recording a barrier, inserting metadata, enqueuing work, and exhausting a
+capacity must follow the entry's storage contract.  Snowgrave's CLOS closing
+does not remove allocation from such operations.  Conversely, hosted CLOS
+cache allocation is not a reason to add a second closure or effective-method
+capture system to Clamsara.  The simulator may warm ordinary calls for a
+clearly scoped measurement, but it executes the authored domain protocols.
+First and repeated calls to allocation-sensitive bodies are checked separately
+from host dispatch behavior and from the actual closed target entry.
+
 \section{No adapter for hypothetical implementations}
 
 Clamsara and Wonderworld are portable libraries with small client protocols.

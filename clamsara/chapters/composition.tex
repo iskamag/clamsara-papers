@@ -15,6 +15,9 @@ The semantic protocol is intentionally small:
 (defgeneric component-dependencies (component))
 (defgeneric component-resources (component))
 (defgeneric component-constraints (component))
+(defgeneric component-placement-requests (component))
+(defgeneric component-metadata-specifications (component))
+(defgeneric component-cohort (component))
 (defgeneric validate-component (component configuration))
 (defgeneric initialize-component (component context))
 (defgeneric activate-component (component context))
@@ -27,6 +30,23 @@ restated as descriptors.  \code{component-resources} describes named logical
 requirements, not target addresses.  \code{component-constraints} describes
 facts such as ``requires atomic bit-set'' or ``must precede pointer exposure'',
 not named implementation tiers.
+
+\code{component-placement-requests} returns this component's managed-resource
+requests; \code{component-metadata-specifications} returns its logical metadata
+declarations.  Both default to an empty list.  Their values are opaque to the
+component kernel: the layout and metadata systems interpret them.  This does
+not introduce dependencies from the component kernel to collector or client
+systems.  \code{component-cohort} returns an explicit cohort identity or
+\code{nil}.  Non-null cohort identities compare by \code{eql}.
+
+Discovery \must{} visit each component once by object identity and collect its
+own declarations once, preserving contributor and dependency-path provenance.
+A parent declares its dependencies; it \mustnot{} also concatenate their
+declarations into its own contribution.  Declaration methods have no runtime
+side effects.  Construction snapshots their results before merging: layout
+\mustnot{} rediscover a potentially different specification.  Capabilities,
+barrier rules, entry requirements, and externally supplied work storage are
+named resources or constraints interpreted by their owning domain systems.
 
 Dependencies form a directed graph.  Cycles are legal only when explicitly
 declared as a mutually initialized cohort whose construction protocol does not
@@ -53,7 +73,8 @@ algorithm bodies or be the only path to configuration.
 
 \section{Construction phases}
 
-Construction has seven semantic phases:
+Construction has eight semantic phases.  Implementations may fuse adjacent
+phases only if their ordering, visibility, and failure contracts remain intact:
 
 \begin{enumerate}
   \item \textbf{Construct}: create ordinary CLOS components without activating
@@ -66,17 +87,41 @@ Construction has seven semantic phases:
     the client-offered arenas (\Cref{chap:managed-layout}).
   \item \textbf{Bind}: replace resource specifications by resolved handles and
     construct bounded lookup structures.
+  \item \textbf{Initialize}: initialize private state in dependency order,
+    including fallible storage provisioning, client preparation, and all
+    runtime lookup and diagnostic storage needed by activation.
   \item \textbf{Validate}: check cross-component invariants and every required
-    client capability.
-  \item \textbf{Activate}: initialize state in dependency order and publish
-    exactly one complete runtime configuration.
+    client capability against the initialized, bound configuration.
+  \item \textbf{Activate}: seal the configuration, complete bounded local
+    activation hooks, and publish exactly one complete runtime configuration
+    through one release-ordered publication point.
 \end{enumerate}
 
-Failure before activation leaves no mutator-visible configuration and needs no
-transactional rollback machinery.  Activation \must{} be a short publication
-step after all fallible allocation and validation.  If replacement of a live
-plan is implemented, it is a separate quiescent-state protocol; the portable layer does
-not require live reconfiguration.
+Initialization \may{} inspect bound handles and already initialized
+dependencies.  Validation \mustnot{} repair or provision the configuration; it
+checks the state that will be published.  Validation failure leaves the
+configuration unpublished.  Activation hooks \mustnot{} allocate, perform
+fallible acquisition, call user callbacks, register runtime entries globally,
+or independently enable a mutator.  Hooks only change private, already
+validated state; the coordinator owns the final publication.  Consumers acquire
+that publication before using any component.
+
+Before publication, an error leaves no mutator-visible configuration.  It does
+not imply that initialization acquired no resources: cleanup visits every
+component whose initialization began, including a partly initialized failing
+component, in reverse dependency order.  \code{deactivate-component} \must{}
+support this partial-state cleanup.  Cleanup failure is reported with the
+original failure and \mustnot{} make the configuration eligible for publication.
+An activation-hook error is a violated construction contract, not a normal
+capacity negotiation; a hosted builder can still clean up before publication.
+No fallible bookkeeping may follow the publication point while construction
+could still report an ordinary failure to its caller.
+
+Client layout installation before activation is preparation of private ranges
+and ownership structures.  It \mustnot{} replace an active ownership map or
+expose partially initialized allocator state.  If replacement of a live plan
+is implemented, it is a separate quiescent-state protocol; the portable layer
+does not require live reconfiguration.
 
 \section{Configuration immutability}
 
@@ -90,6 +135,23 @@ already activated plan.
 This rule makes deployment closure possible without making Snowgrave part of
 the semantics.  A new plan or method means constructing and deploying a new
 configuration, not patching supervisor dispatch while collection is running.
+
+\section{Configuration ownership and retirement}
+
+The caller receiving a configuration owns its lifetime.  Publication permits
+runtime use; it does not imply retention by a process-global registry.  An
+implementation \mustnot{} retain past configurations implicitly for diagnostics.
+Diagnostic capture is explicit and bounded, with storage reserved before
+activation; evicting a diagnostic entry neither stops nor destroys a live plan.
+
+To retire a configuration, its owner first prevents new entries, drains active
+mutators and collector entries, and discharges forwarding, root, checkpoint,
+and residency obligations.  Only then may it deactivate components in reverse
+dependency order and release their storage.  Deactivation does not unseal the
+configuration or permit its reactivation.  A reference held for inspection is
+not permission to execute a retired configuration.  Dropping an ordinary Lisp
+reference is sufficient only for a hosted configuration with no outstanding
+external resources or execution obligations.
 
 \section{Constraints and diagnostics}
 

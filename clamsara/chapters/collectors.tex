@@ -19,7 +19,9 @@ SemiSpace uses two contiguous spaces, Cheney tracing, and stop-the-world
 copying \cite{cheney}.  Roots and copied reference locations are rewritten to
 the to-space result.  Forwarding may use an offered header field or a side
 table.  Headerless objects require the latter.  Release swaps semantic roles
-only after no reference can name from-space without resolving forwarding.
+only after reference correction and reader quiescence are complete and no
+checkpoint or other retention obligation still requires from-space contents
+or forwarding state.
 
 Required tests include cycles, shared children, interior or tagged references
 admitted by the client, weak objects, large objects, root updates, and exact
@@ -92,8 +94,10 @@ when their atomicity and coverage satisfy the same invariant.  Construction
 requires each capability separately.
 
 Relocation retires an old range only through the move epoch of
-\Cref{chap:execution-model}: publish forwarding, advance and await the epoch
-over every scope that can resolve the old location, then release.  Tests must
+\Cref{chap:execution-model}: establish destination metadata, publish forwarding,
+correct references, advance and await the epoch over every scope that can
+resolve the old location, discharge other retention obligations, then release.
+Tests must
 force mutator/collector races at forwarding publication, register
 loads, root loads, slot healing, object copy completion, weak processing, and
 old-range retirement.  A reference held in a register must be corrected by the

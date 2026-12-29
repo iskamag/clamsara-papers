@@ -83,8 +83,10 @@ Mature work is triaged among:
     reference whose logical object location changed.  This follows Mapping
     Collector precedent \cite{mapping-collector}.
   \item[Move.] Copy survivors when remapping cannot obtain the desired layout,
-    publish forwarding, repair roots and relations, reconcile any crossed
-    superblock counts, and retire the old storage after quiescence.
+    establish destination metadata and conservative cross-superblock relations
+    and counts before forwarding publication, then repair references and
+    reconcile counts.  Retire source metadata and storage only after reader
+    quiescence and the storage-retention frontier permit it.
 \end{description}
 
 The scheduler may stop after mark, choose map, or escalate to move based on

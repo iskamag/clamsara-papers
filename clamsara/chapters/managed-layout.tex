@@ -88,9 +88,33 @@ The following invariants are mandatory:
     realization.
   \item Metadata sizing is derived from the assigned object range and checked
     for arithmetic overflow before installation.
-  \item The layout includes capacity for all state required while collection
-    cannot allocate; hidden emergency allocation is forbidden.
+  \item The layout includes every resource placed in an offered managed
+    arena.  The complete configuration additionally accounts for all external
+    storage required while collection cannot allocate; hidden emergency
+    allocation is forbidden.
 \end{enumerate}
+
+\section{External storage supplies}
+
+A hosted client may supply host arrays for metadata, tracer packets, barrier
+records, or finalizer queues without consuming simulated heap addresses.  A
+target may supply a separately reserved non-collected work arena.  These are
+explicit resource supplies, not exceptions to the no-allocation contract.
+Each supply \must{} name its owning component, capacity and sizing rule,
+representation, initialization, permitted operations, lifetime, and exhaustion
+action.  Capacities are derived from the solved geometry and admitted runtime
+limits, including mutator count.  All supplies are bound and provisioned before
+validation; their storage identity and capacity cannot grow during a forbidden
+allocation interval.  A declared entry limit on a growing container is
+insufficient.
+
+Validation checks both managed ranges and external supplies and rejects a
+missing or insufficient supply.  There is no fictitious in-arena region for
+host storage and no double accounting.  A deployment may additionally require
+stable addresses, representation lowering, or residence leases; an ordinary
+host array is not evidence that these target obligations hold.  Test spaces
+use the same request, solve, bind, and initialization path as plan spaces;
+small test arenas are client offers, not authored space geometry.
 
 \section{Address-to-space resolution}
 

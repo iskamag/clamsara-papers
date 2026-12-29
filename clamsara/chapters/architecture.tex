@@ -58,7 +58,7 @@ ASDF system per line:
 \begin{verbatim}
 clamsara-protocol.object-model     clamsara-protocol.roots
 clamsara-protocol.coordination     clamsara-protocol.atomics
-clamsara-protocol.address-space
+clamsara-protocol.address-space    clamsara-protocol.diagnostics
                  \                 |                 /
                   clamsara-core / component model
                     /       |       |       \
@@ -95,4 +95,3 @@ leak upward as a fact.  For example, a client may offer spare header bits;
 Clamsara decides whether a selected mark or forwarding component uses them.
 Conversely, Clamsara may request page remapping; the client decides how its page
 tables implement it.
-

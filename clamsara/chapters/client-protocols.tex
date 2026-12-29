@@ -58,6 +58,21 @@ chooses whether a logical datum uses the field.  There are no client methods
 named \code{object-old-p}, \code{object-marked-p}, \code{object-rc}, or
 \code{object-forwarding-pointer}; those are collector-policy accessors.
 
+The field offer describes physical behavior, not logical collector validity.
+Raw copy may incidentally preserve or overwrite field bits; the selected mover
+must be able to establish the required destination fact before publication.
+Binding \mustnot{} require raw copying itself to implement the logical transfer
+policy.  A field may host a datum only if its full value domain, kind coverage,
+required operations, and neighboring-bit preservation are supported.  Two
+independent authoritative facts cannot occupy overlapping bits.  Kind coverage
+must include headerless objects when they are admitted; no field is invented
+to make such objects fit a header-based technique.
+
+For a recoverable configuration, the offer also identifies what bytes survive
+recovery and how the selected reset or reconstruction can address every
+relevant field.  Logical ephemeral state in preserved bytes is permitted only
+under the recovery ordering and reset contract in \Cref{chap:strata}.
+
 \section{Root protocol}
 \label{sec:roots}
 
@@ -167,3 +182,17 @@ Statistics may use a monotonic clock and event counters, but correctness must
 not depend on wall-clock progress.  Every client provides an allocation-free
 fatal diagnostic path for corrupt heap state.  A supervisor deployment must be
 able to report the violated invariant without invoking the allocator or CLOS.
+
+\begin{lstlisting}[caption={Diagnostics seam.}]
+(defgeneric monotonic-clock (diagnostics-client))
+(defgeneric fatal-diagnostic (diagnostics-client reason))
+\end{lstlisting}
+
+\code{reason} names a construction-bound invariant code, with any associated
+diagnostic storage already provisioned.  The fatal entry does not return to
+heap execution.  Formatting text, constructing condition objects, and lazy
+dispatch initialization are outside its permitted path.  A hosted simulator
+may escape to its controlling test harness using a pre-established exit and
+preallocated report storage; rich condition formatting occurs after leaving
+the failed runtime entry.  The fatal sink is a client mechanism.  Closing the
+generic call for supervisor use remains the deployment's responsibility.
