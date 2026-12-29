@@ -1,0 +1,204 @@
+% NON-NORMATIVE WORKING CHAPTER.
+% Deliberately not included by clamsara-v8.tex.
+% It is a register of hypotheses and measurements, not part of the collector spec.
+\chapter{Experimental Parameter Register}
+\label{chap:experiments}
+
+\noindent\textbf{Status: non-normative and excluded from the normal PDF build.}
+The main specification states correctness invariants and the available mechanisms.
+This chapter records numeric candidates, experiment controls, and promotion criteria.
+A reference value is not a claim that it is optimal.  A value becomes normative only
+after a recorded experiment selects it and the relevant specification text is updated.
+Every numeric policy literal introduced by a plan should cite an experiment identifier
+from this register or be identified as a target property discovered at boot.
+
+\section{What is not tunable}
+
+Benchmarking must not weaken correctness.  In every candidate configuration:
+
+\begin{itemize}
+  \item the fused barrier reserves required records before publishing a pointer and
+    performs only one release publication store;
+  \item a missing relation may never justify reclamation;
+  \item occupancy remains separate from reference relations;
+  \item the matrix probe is only a conservative selector, while OVC or a precise
+    mature trace remains the authority for object liveness;
+  \item publication either completes the exact transitive publication required by
+    the selected DLG strategy or guards every unresolved edge; and
+  \item relocation repairs source rows, destination columns, parent relations, and
+    occupancy before physical identity is reused.
+\end{itemize}
+
+The target VM page size and cache-line size are measured properties.  A logical GC
+unit may contain several pages, but it does not change page protection, COW, TLB, or
+persistence granularity.
+
+\section{Fixed-budget nursery graph experiment}
+\label{exp:fixed-nursery-graph}
+
+Let $H$ be the owner-local nursery graph domain, $G$ its logical MGC granule, and
+$N=H/G$ the graph-node count.  A packed directed matrix costs $N^2/8$ bytes and a
+row costs $N/8$ bytes.  The central hypothesis is that holding $N=256$ permits a
+larger nursery without enlarging its hot matrix.
+
+\begin{center}\small
+\begin{tabular}{@{}rrrrl@{}}
+\toprule
+$H$ & $G$ & $N$ & Matrix & Purpose \\
+\midrule
+1~MiB & 4~KiB  & 256 & 8~KiB  & small fixed-budget candidate \\
+1~MiB & 8~KiB  & 128 & 2~KiB  & isolate granule coarsening \\
+2~MiB & 4~KiB  & 512 & 32~KiB & isolate nursery growth \\
+2~MiB & 8~KiB  & 256 & 8~KiB  & large fixed-budget candidate \\
+3~MiB & 8~KiB  & 384 & 18~KiB & preserve power-of-two granules \\
+3~MiB & 12~KiB & 256 & 8~KiB  & exact three-page fixed budget \\
+4~MiB & 16~KiB & 256 & 8~KiB  & upper-range stress point \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The paired 1~MiB/4~KiB and 2~MiB/8~KiB comparison alone cannot attribute an
+outcome to capacity or granularity.  The two isolation controls are therefore
+mandatory.  The 3~MiB/12~KiB point is page-aligned but is not power-of-two, may
+cross 1~MiB metablock boundaries, and needs its address-mapping cost measured.
+An alternative experiment keeps a 2~MiB graph domain and treats the remaining
+metablock only as OVC reserve or overflow.  If ordinary nursery objects occupy an
+unrepresented reserve, another MGC pass must not ignore their edges.
+
+For each candidate, report:
+
+\begin{itemize}
+  \item exact dead bytes from OVC, recognised-dead bytes, and
+    recognised-dead/exact-dead coverage;
+  \item false graph paths introduced by node coarsening, matrix density, stale bits,
+    rows visited per closure pass, and passes performed;
+  \item MGC selections, OVC selections, allocation bytes between collections, and
+    the number of decisions changed solely by granularity;
+  \item owner-thread pause distribution, total collection work, copied or slid
+    bytes, dirty-source bytes rescanned, and peak committed nursery pages;
+  \item barrier bit sets, cache misses, memory bandwidth, publication rate, and
+    graph-domain crossings; and
+  \item results per active-thread count, CPU placement, and shared-cache pressure,
+    rather than only a single isolated thread.
+\end{itemize}
+
+A larger candidate wins only on measured total cost.  A smaller recognised-dead
+fraction is not by itself a loss if the larger domain reclaims more bytes and avoids
+more collections.  Conversely, metadata savings do not justify materially more OVC
+work or worse owner-pause tails.
+
+\section{Nursery policy constants}
+
+The following are plan parameters and require independent sweeps.  Thresholds are
+reported in bytes or a fraction of the active domain, never only as raw node counts.
+
+\begin{center}\small
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{3.3cm}
+                    >{\raggedright\arraybackslash}p{4.0cm}
+                    >{\raggedright\arraybackslash}p{6.0cm}@{}}
+\toprule
+Parameter & Initial candidates & Required observation \\
+\midrule
+Probe boundary & 1, 2, and 3~MiB & allocation between probes, death at each age,
+  owner pause, probe cost per allocated MiB \\
+Maximum nursery capacity & 1--4~MiB & OVC frequency and tail, peak per-thread and
+  aggregate cache footprint \\
+Logical MGC granule & 4, 8, 12, 16~KiB & recognised-dead coverage, false paths,
+  matrix cost, dirty-row scan cost \\
+Graph-node budget & 128, 256, 384/512 controls & matrix footprint, closure work,
+  barrier locality, reclamation precision \\
+MGC selection threshold & workload-derived byte/fraction sweep & MGC work saved
+  against later OVC work; include hysteresis \\
+Closure pass bound & fixed small bounds and convergence & recognised-dead bytes per
+  additional pass and cycles per probe; sanity-check every result \\
+Third-metablock role & ordinary domain, overflow, OVC reserve & correctness of
+  inbound edges, peak space, and whether it avoids or delays OVC \\
+MGC physical action & whole-granule slide and coarse mark/sweep & bytes touched,
+  fragmentation, allocation fast path, and owner-pause tail \\
+Size-mode adaptation & fixed and epoch-only adaptive & stability, phase response,
+  and switching cost; remap only after exact regeneration \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{Mature hierarchy constants}
+
+The 4~KiB block, 1~MiB metablock, 256~MiB superblock, and 256-node matrices form a
+reference geometry, not an unmeasured optimum.  Experiments must vary one level at
+a time and recompute all derived metadata rather than copying the existing byte
+counts.  At minimum they report matrix and summary footprint, candidate-filter
+quality, precise-trace bytes, fragmentation, promotion cost, Fine victim quality,
+relation-repair traffic, cache/TLB behaviour, and persistent dirty pages.
+
+The mature experiment register includes:
+
+\begin{itemize}
+  \item physical/logical block granularity and whether a coarser quotient graph is
+    useful only as a temporary accelerator over canonical 4~KiB metadata;
+  \item metablock payload and node count, including smaller and larger controls
+    around 1~MiB;
+  \item superblock payload and metablock count, including the effect on RC release,
+    cycle tracing, and the size of a full metadata header;
+  \item occupancy/Fine summaries and victim-density thresholds;
+  \item reconciliation batch size and trigger for conservatively high
+    cross-superblock RC; and
+  \item mature relation deletion mechanisms, their bits per source, saturation
+    rate, repair bandwidth, and writer/collector races.
+\end{itemize}
+
+A large mature scheduling or evacuation region must not silently become the only
+object-liveness or reuse unit.  Coarse candidate selection is always checked by the
+precise action that consumes it.
+
+\section{Publication, marking, and persistence parameters}
+
+Publication strategy, SATB versus incremental-update mature marking, and the mature
+matrix deletion protocol are mechanism experiments rather than numeric constants.
+Their benchmarks must hold nursery geometry fixed while measuring barrier branches,
+records reserved, transitive publication work, faults/traps, queue pressure, and
+shared-cache traffic.
+
+Percival experiments independently vary fence work budget, page-protection batch,
+asynchronous commit batch, dirty-page clustering, relocation grace condition, and
+log/checksum cadence.  Report fence and commit distributions separately.  A larger
+logical MGC granule must not be credited with larger-page TLB or COW behaviour unless
+the backing mapping and persistence record actually use that larger unit.
+
+\section{Evaluation sequence}
+
+\begin{enumerate}
+  \item \textbf{Shadow trace.} At exact OVC, retain allocation time/page, exact
+    live pages and objects, roots, edges, and dirty/stale-row state.  Collapse the
+    same snapshot into every candidate graph and run the real conservative probe.
+  \item \textbf{Simulator.} Compare event counts with identical traces, seeds,
+    heap limits, publication strategy, and mature policy.  Include adversarial
+    alternating-page death and clustered death runs.
+  \item \textbf{Native microbenchmark.} Measure barrier cycles, matrix closure,
+    cache misses, row rebuild, offset construction, and page/COW traffic on the
+    target hardware.
+  \item \textbf{System workload.} Measure owner pauses, throughput, peak memory,
+    publication, checkpoints, and behaviour with many active owner threads.
+\end{enumerate}
+
+Required workload classes are allocation-heavy, mutation-heavy, functional and
+relation-sparse, high-publication, low-publication/request-shaped, long-lived mature
+graphs, persistence-write-heavy, and deliberately hostile spatial-liveness patterns.
+Report distributions and per-workload Pareto fronts; do not select a constant solely
+from a geometric mean.
+
+\section{Decision record template}
+
+\begin{verbatim}
+Experiment ID:
+Date / revision / target:
+Hypothesis:
+Constants varied:
+Constants held fixed:
+Workloads and seeds:
+Correctness oracle and sanity-check result:
+Event-count result:
+Native result:
+Memory and pause distributions:
+Decision, confidence, and rejected alternatives:
+Specification paragraphs affected:
+\end{verbatim}

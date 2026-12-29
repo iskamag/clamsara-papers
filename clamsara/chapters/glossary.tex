@@ -1,0 +1,58 @@
+\chapter{Glossary}
+\label{chap:glossary}
+
+\begin{description}[style=nextline]
+  \item[Axis] One design dimension of collector design (\Cref{chap:axes}).
+    A collector is a point: one primitive choice per axis. The axes are not
+    formally orthogonal but independently declarable, jointly constrained.
+  \item[Capability tier] The level of VM power a collector requires: T0 (raw
+    memory + atomics), T1 (userspace virtual memory), T2 (ring-0).
+  \item[Coloured pointer] A reference carrying metadata in its bits
+    (in-pointer location); the basis of C4/ZGC marking and relocation state.
+  \item[DLG invariant] Disjoint local graph: no public object or public root
+    references a private object. Maintained in strong form by eager closure and trap
+    Variant~A; the lazy strategy and trap Variant~B maintain the read-guarded
+    form, in which every public-to-private edge is recorded in the
+    published-roots set and intercepted by the read rule or a trapping
+    stand-in. Enables thread-local collection (\Cref{chap:locality}).
+  \item[Load-value barrier (LVB)] A self-healing read barrier: on load, test the
+    reference; if stale, heal it via the forwarding table and update the slot.
+  \item[Metadata location] Where a datum lives: side stratum, in-header,
+    in-pointer, or off-heap table (Axis 2).
+  \item[OVC] Claimore's precise nursery collector: trace live objects, compute
+    object offsets, slide survivors, rewrite roots/slots, and refresh dirty or
+    physically renumbered nursery relation rows.
+  \item[Matrix probe] The cheap closure at a configured nursery boundary that
+    counts occupied graph nodes it can recognise as dead. The boundary, logical
+    node granule, graph dimension, closure bound, and selection threshold are
+    benchmark parameters. Enough recognised-dead storage selects MGC; too little
+    selects OVC.
+  \item[Mini-GC (MGC), coarse OVC] The whole-granule action selected after a
+    successful matrix probe. It may produce a granule offset vector; its
+    compact-versus-mark/sweep physical policy remains open.
+  \item[Fine/Mature state] A Claimore metablock state distinction: Mature is
+    writable/dirty; Fine has survived Mature and is ready to be, or already,
+    persisted. A write clears Fine before the store so Mature GC considers it.
+    This is not young/old generation terminology.
+  \item[Opportunistic copying] Moving objects when convenient and leaving them in
+    place otherwise, on a mark-region heap.
+  \item[Publication] Installing a pointer to a private object into a public
+    object/root; the event a publication strategy must handle.
+  \item[Publication strategy] How DLG is restored on publication: eager closure,
+    lazy read-barrier, or trap/error-copy (\Cref{chap:locality}).
+  \item[Percival] Claimore's direct-image persistence layer: a microsecond-scale
+    COW/page-dirty fence followed by an asynchronous millisecond-scale page
+    commit; it does not serialize or deserialize the object graph.
+  \item[Points-outside / points-forward] Outbound relation summaries. The
+    former means an edge crosses the current parent boundary; the latter is the
+    subset whose destination address is numerically higher.
+  \item[Reclamation policy] How a space decides what is dead: trace, reference
+    counting, or metadata-assisted search (Axis 3).
+  \item[Software MMU] The simulator's in-software implementation of the virtual
+    memory protocol, giving ring-0 collectors faithful simulation
+    (\Cref{chap:vm-cap}).
+  \item[Stratum] The single side-metadata primitive: a dense array of small cells
+    over a granularity of the address space (\Cref{chap:strata}).
+  \item[Superblock hierarchy] \claimore{}'s mature heap: reference-counted
+    superblocks, metadata-searched metablocks, compacted blocks (\Cref{chap:heap}).
+\end{description}

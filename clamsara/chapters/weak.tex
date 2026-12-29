@@ -1,0 +1,36 @@
+\chapter{Weak References and Finalization}
+\label{chap:weak}
+
+\section{Weak references}
+
+A weak pointer's referent slot is not scanned during normal tracing; it is
+processed in a dedicated phase after the transitive closure, before reclamation.
+
+For each weak pointer: (1) resolve forwarding; (2) ask the referent's space for
+object liveness; (3) keep or clear the slot. Forwarding resolution precedes the
+liveness test. A generic object-RC space may use object count plus its cycle
+backup. Claimore's superblock RC is only a whole-superblock ownership/release
+predicate and never proves an individual object live; weak Claimore referents
+use the precise nursery or mature trace.
+
+Weak references registered against a thread-local space are processed during that
+space's private collection; a referent that has been published is treated as live
+for the duration (DLG guarantees it is reachable elsewhere).
+
+\section{Finalization}
+
+\begin{lstlisting}[caption={Finalization trait.}]
+(defclass finalization-trait ()
+  ((known   :accessor plan-known-finalizers   :initform (immortal-vector))
+   (pending :accessor plan-pending-finalizers :initform (immortal-vector))))
+\end{lstlisting}
+
+In the \code{epilogue} phase, dead objects with registered finalizers move from
+\code{known} to \code{pending}; finalizers run on a mutator after the collection
+pause, never inside it.
+
+\section{Limitations}
+
+No soft/phantom hierarchy; no reference queues; no ordering guarantee between
+finalization and weak clearing; weak pointers move under compaction, so their
+identity (address) changes unless pinned.

@@ -1,0 +1,132 @@
+\chapter{Memory Model and Metadata Locations}
+\label{chap:memory}
+
+\section{Objects}
+
+An object is a contiguous range of words. Word~0 is the header; words~1..$N$ are
+slots. Total size is $1 + \text{slot count}$. The header layout is VM-defined;
+the simulator uses one 64-bit word:
+$$\underbrace{\texttt{size}}_{24}\,|\,\underbrace{\texttt{type-tag}}_{8}\,|\,
+\underbrace{\texttt{gc-flags}}_{16}\,|\,\underbrace{\texttt{spare}}_{16}$$
+
+Type tags: 0 object, 1 cons, 2 array, 3 function, 4 hash-table, 5 struct. The
+\code{gc-flags} field holds only \emph{convenience mirrors}; correctness never
+depends on them. Authoritative metadata lives wherever its \emph{location}
+(below) says it does.
+
+\subsection{Headerless cons}
+
+When a plan uses a cons space, cons cells are exactly two words---CAR at word~0,
+CDR at word~1, no header---identified by address range. This is a Mezzano
+memory-saving representation. The tracer reads CAR and CDR directly. Forwarding a
+cons is \emph{not} done by overwriting CAR: plans that move cons cells use an
+off-heap forwarding table (\Cref{sec:locations}), so the two words always hold
+live values. Stop-the-world cons copying on a VM without colour bits uses the
+address range plus the from/to-space distinction to interpret the cell, exactly
+as Mezzano does.
+
+\section{Metadata locations}
+\label{sec:locations}
+
+This is Axis~2 of \Cref{chap:axes}, made concrete. Every metadatum declares one
+location; the boot compiler emits the corresponding access. The collector code is
+written against the logical accessor (\code{vm-object-is-marked-p}, etc.) and is
+unchanged by where the bit actually lives.
+
+\begin{center}
+\begin{tabular}{@{}l>{\raggedright\arraybackslash}p{5.4cm}
+                    >{\raggedright\arraybackslash}p{4.6cm}@{}}
+\toprule
+Location & What goes here & Mechanism \\
+\midrule
+side (stratum)  & mark, log, card, line, age, pin, public, object-start &
+  \Cref{chap:strata} \\
+in-header       & type tag, size, STW forwarding pointer &
+  header word, VM-defined \\
+in-pointer      & C4/ZGC colour (marked/remapped/finalizable) &
+  \code{ref-colour} (\Cref{chap:vm-cap}) \\
+off-heap table  & concurrent forwarding, reference counts &
+  hash/array keyed by from-address \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Per-object data is a side stratum addressed by object start}
+
+Per-object metadata (mark bit, age, log bit, public bit, reference count) is
+stored as a side stratum at the VM's \emph{minimum object alignment}
+granularity, indexed by the object's start address. The VM object model declares
+that minimum alignment; it sets the finest meaningful granularity, and each
+stratum then declares its own width. This is how MMTk \cite{mmtk} stores
+per-object side metadata, and it avoids both wasting per-word bits on large
+objects and needing an object$\to$index map.
+
+\subsection{Forwarding has two locations}
+
+\begin{itemize}
+  \item \textbf{In-header} (stop-the-world copying): the dead object's first word
+    is overwritten with a tagged forwarding address. Cheap, but only valid while
+    mutators are stopped and only for headered objects.
+  \item \textbf{Off-heap victim table} (Fine relocation, concurrent relocation,
+    and headerless cons): a selected victim descriptor owns a temporary table
+    whose logical entry is a 16-bit old word offset within the 4~KiB victim and
+    a 64-bit new address (physical padding is implementation-defined). Only moved
+    live object starts have entries. The table is published with the relocation
+    epoch and retained until stale readers and writers can no longer access the
+    victim. The load/store fault or LVB (\Cref{chap:barriers}) resolves and heals
+    stale references.
+\end{itemize}
+
+A forwarding table is relocation metadata, not a relation matrix or a
+publication stand-in. Its lifetime is governed by the relocation epoch: the old
+mapping and protected/remapped victim remain available until the plan's grace
+condition is satisfied.
+
+\section{Object-model protocol}
+
+\begin{lstlisting}[caption={Object model generics (VM-implemented).}]
+(defgeneric vm-object-header (vm address))
+(defgeneric (setf vm-object-header) (new vm address))
+(defgeneric vm-object-reference (vm address slot))
+(defgeneric (setf vm-object-reference) (new vm address slot))
+(defgeneric vm-object-reference-count (vm address))   ; slot count
+(defgeneric vm-object-total-words (vm address))
+(defgeneric vm-object-type-tag (vm address))
+(defgeneric vm-object-start-p (vm address))
+(defgeneric vm-object-copy (vm src dst))              ; payload + side metadata
+(defgeneric vm-object-has-children-p (vm address))
+(defgeneric vm-min-alignment-words (vm))             ; finest stratum granularity
+\end{lstlisting}
+
+\code{vm-object-copy} copies payload and preserves side metadata at the
+destination; what ``preserve'' means is the VM's choice given its metadata
+representation.
+
+\section{Logical metadata accessors}
+
+These are the names collector code uses; each resolves to a location at boot.
+
+\begin{lstlisting}[caption={Logical metadata accessors.}]
+(defgeneric vm-object-is-marked-p (vm address))
+(defgeneric (setf vm-object-is-marked-p) (new vm address))
+(defgeneric vm-object-is-logged-p (vm address))
+(defgeneric (setf vm-object-is-logged-p) (new vm address))
+(defgeneric vm-object-is-public-p (vm address))        ; Axis 6 / locality
+(defgeneric (setf vm-object-is-public-p) (new vm address))
+(defgeneric vm-object-age (vm address))
+(defgeneric (setf vm-object-age) (age vm address))
+(defgeneric vm-object-rc (vm address))                 ; reference count
+(defgeneric (setf vm-object-rc) (n vm address))
+(defgeneric vm-object-is-forwarded-p (vm address))
+(defgeneric vm-object-forwarding-pointer (vm address))
+(defgeneric (setf vm-object-forwarding-pointer) (dst vm address))
+\end{lstlisting}
+
+\section{Memory access and atomics}
+
+\begin{lstlisting}[caption={Memory access.}]
+(defgeneric ref-u64 (vm address))
+(defgeneric (setf ref-u64) (value vm address))
+\end{lstlisting}
+
+Atomics and coloured-pointer accessors are in \Cref{chap:vm-cap}.

@@ -1,0 +1,69 @@
+\chapter{Compilation}
+\label{chap:compilation}
+
+The compiler turns the MOP-composed collector into plain functions at boot, so
+the hot path has no generic dispatch---mandatory on Mezzano supervisor threads.
+
+\section{compile-to-functions}
+
+Every component implements \code{compile-to-functions}.
+
+Its result is an alist. Each element has the form \code{(name . lambda-form)}.
+The \code{append} combination aggregates the inheritance chain.
+
+\begin{lstlisting}[caption={Protocol and boot.}]
+(defgeneric compile-to-functions (component) (:method-combination append))
+(defun boot-gc (plan)
+  (let ((table (plan-function-table plan)))
+    (when (zerop (hash-table-count table))
+      (loop for (name . form) in (reverse (compile-to-functions plan))
+            do (setf (gethash name table) (compile nil form))))))
+\end{lstlisting}
+
+\section{What gets compiled, and the axis resolutions}
+
+Each axis choice (\Cref{chap:axes}) is resolved \emph{once}, at boot, into the
+emitted code:
+
+\begin{itemize}
+  \item \textbf{Metadata location} (Axis 2): \code{vm-object-is-marked-p} and
+    friends expand to a stratum access, a header-bit access, a colour-bit test,
+    or an off-heap-table lookup---no run-time branch on location.
+  \item \textbf{Barrier set} (Axis 5): the barrier-rule list is fused into one
+    \code{barrier-note-write} / \code{barrier-note-read} body, VM-feature checks
+    folded away.
+  \item \textbf{Moving model / VM tier}: the load barrier emits the coloured-bit
+    test, the software-LVB test, or nothing (fault-driven), per the VM's tier.
+  \item \textbf{Publication strategy} (Axis 6): \code{publish} and its optional
+    read rule are inlined into the barrier.
+  \item \textbf{Reclamation policy} (Axis 3): \code{space-reclaim} resolves to
+    sweep, refcount, search, or a plan-defined hierarchical dispatcher such as
+    Claimore's selectable superblock/metablock/block actions.
+  \item \textbf{Plan loop}: \code{plan-collect} (including the minor/major
+    decision, \Cref{chap:plans}) is emitted as one function. One \code{gethash}
+    plus one \code{funcall} per cycle; zero dispatch per object.
+\end{itemize}
+
+\section{The compilation boundary}
+
+The bullet list above is not the whole contract: it removes dispatch from the
+\emph{axis} layer, but the emitted bodies still \emph{call} the protocols
+below---\code{vm-object-reference}, stratum accessors, \code{space-trace-object},
+allocator operations, the tracer. Those calls are part of the same compilation
+boundary. Each protocol generic contributes its resolved method functions to
+\code{compile-to-functions} exactly like the axis fragments, and the emitted
+code embeds them as constants or inlines them; nothing generic survives between
+\code{plan-collect} and the raw \code{ref-u64}. The completeness test is
+structural, not empirical: after boot, no generic function dispatch is
+reachable from \code{plan-collect} on the target. The staged build
+(\Cref{chap:bootstrap}) closes this boundary from the outside in---the phase
+layer first, the component protocols next---and the test suite rejects any
+regression that reintroduces dispatch on the collection path
+(\Cref{chap:testing}).
+
+\section{Compile-time resolution}
+
+\code{typep} and \code{vm-has-feature-p} run once on the host at boot; the output
+lambdas contain no feature checks. Method functions are pre-resolved and embedded
+as constants. The result is that two collectors differing only on one axis differ
+only in the corresponding spliced fragment, with no shared run-time cost.

@@ -1,70 +1,82 @@
 \chapter{Design Philosophy}
 \label{chap:philosophy}
 
-\section{Composability}
+\section{MOP for structure, compilation for the hot path}
 
-Plans are composed from spaces, allocators, barriers, and traits. Each
-component is a CLOS class with a metaclass that enforces structural
-invariants at class-finalization time.
+The metaobject protocol is used to \emph{describe} collectors and to
+\emph{branch} primitives: metaclasses validate invariants at
+class-finalization time, method combinations express collection phases, and
+mixins select primitive implementations on each axis (\Cref{chap:axes}). None of
+this dispatch survives into the collection hot path. At boot time, each component
+contributes lambda forms through \code{compile-to-functions}; the plan aggregates
+and compiles them (\Cref{chap:compilation}). After boot, collection is plain
+compiled calls---which is mandatory on Mezzano, where CLOS is unavailable in
+supervisor threads.
 
-A generational copying plan is a copying nursery space, a copying mature
-space, an object barrier, and the generational trait. A sticky Immix plan is
-an Immix space, an object barrier, the sticky trait, and the sticky metrics.
-The framework provides composition; the plan provides the algorithm.
+The slogan: \emph{the MOP composes the collector once; the compiler runs it many
+times.}
 
-\section{VM Abstraction}
+\section{Primitives are branched, not hardcoded}
 
-The framework never accesses the heap directly. All object access goes through
-the VM binding protocol. The VM decides how objects are represented, how
-metadata is stored, and how roots are scanned.
+Each axis in \Cref{chap:axes} is realised as a small protocol plus a set of mixin
+classes. A new primitive---a new publication strategy, a new metadata location, a
+new space structure---is a new class that implements the protocol and is selected
+by composition. The validation machinery (metaclasses) checks that the
+combination is coherent before any code is generated. This is how the framework
+stays extensible without a privileged set of ``blessed'' collectors.
 
-This enables the same plan to run on the simulator (where the heap is a
-\code{simple-vector}), on Mezzano (where objects are tagged pointers), or on
-any other VM that implements the protocol.
+\section{The collector's allocation capability}
 
-\section{GC Allocation}
+During collection the framework may not call the Lisp allocator. Instead it holds
+an \emph{immortal allocator}: a bump-pointer region backed by the page resource
+that never frees. Work queues, free-list chunk descriptors, forwarding tables,
+remembered-set storage, and stratum backing all come from there. If the page
+resource is exhausted, the collector signals \code{heap-exhausted} from a
+preallocated condition instance, since signalling itself must not allocate.
 
-The GC receives an immortal allocator during collection. The immortal
-allocator is a bump-pointer region backed by the page resource. It acquires
-new pages when its current region is exhausted.
+This follows the object-capability model: restrict \emph{what the collector can
+reach} rather than auditing \emph{what it does}. The restriction applies to the
+collection hot path, not to composition: plans, spaces, and their boot-time
+function tables are ordinary host objects, allocated while the MOP is doing its
+work. The collector proper simply has no reference to the Lisp heap allocator.
 
-The GC has no reference to the Lisp heap allocator. Work queues, free-list
-chunks, block descriptors, and other GC-internal structures are allocated from
-the immortal allocator.
+\section{Simulation is not optional}
 
-\section{Compilation}
+Every collector \clamsara{} can express must run in the simulator, including
+collectors that depend on ring-0 virtual-memory tricks. This discipline is
+enforced by routing all hardware-like operations through the VM protocol and
+having the simulator implement them in software (\Cref{chap:vm-cap}). The payoff
+is that a design can be debugged, sanity-checked, and compared against
+alternatives long before a hardware backend exists.
 
-At boot time, \code{compile-to-functions} collects lambda forms from each
-component and compiles them into plain Lisp functions. After boot, the
-collection hot path executes compiled direct calls with no CLOS dispatch.
+\section{Plan constraints versus space constraints}
 
-This follows Shinmera's shader composition
-technique~\cite{shinmera-shaders}: each class in the hierarchy contributes
-code fragments. The plan aggregates them and passes them to \code{compile}.
+Following MMTk \cite{mmtk}, properties that span a whole collector (generational
+behaviour, barrier set, forwarding requirements, scope) are \emph{plan}
+constraints, while properties of a single region (does it move objects, does it
+accept copies, is it mixed-age, what is its reclamation policy) are \emph{space}
+constraints. The separation lets one plan compose spaces with independent
+behaviours---a copying nursery beside a non-moving mature space---without special
+cases.
 
-\section{Plan Constraints vs.\ Space Constraints}
+\section{Metaclasses}
 
-Plan constraints describe properties spanning the entire collection strategy:
-generational behavior, barrier type, number of generations, forwarding
-requirements.
-
-Space constraints describe properties of an individual memory region: whether
-it moves objects, whether it receives copies, whether it holds mixed
-generations.
-
-This separation follows MMTk's architecture~\cite{mmtk}.
-
-\section{Feature Mixins}
-
-VM capabilities are modeled as feature mixins:
-
-\begin{lstlisting}[caption={VM feature mixins.}]
-(defclass vm-feature-mixin () ())
-(defclass virtual-memory-mixin (vm-feature-mixin) ())
-(defclass ring0-mixin (virtual-memory-mixin) ())
-(defclass has-cas-mixin (vm-feature-mixin) ())
-(defclass has-cas128-mixin (vm-feature-mixin) ())
+\begin{lstlisting}[caption={Metaclass hierarchy.}]
+(defclass clamsara-metaclass (standard-class) ())
+(defclass plan-metaclass      (clamsara-metaclass) ())
+(defclass space-metaclass     (clamsara-metaclass) ())
+(defclass allocator-metaclass (clamsara-metaclass) ())
+(defclass barrier-metaclass   (clamsara-metaclass) ())
+(defclass vm-metaclass        (clamsara-metaclass) ())
 \end{lstlisting}
 
-\code{ring0-mixin} inherits \code{virtual-memory-mixin}. Plans and spaces
-dispatch on VM features at boot time to select specialized implementations.
+VM capabilities are mixins, some implying others (\Cref{chap:vm-cap}):
+
+\begin{lstlisting}[caption={Capability mixins.}]
+(defclass vm-feature-mixin () ())
+(defclass virtual-memory-mixin (vm-feature-mixin) ())   ; userspace mmap/protect
+(defclass ring0-mixin          (virtual-memory-mixin) ()); page-table + fault handlers
+(defclass has-cas-mixin        (vm-feature-mixin) ())
+(defclass has-cas128-mixin     (has-cas-mixin) ())
+(defclass coloured-pointer-mixin (vm-feature-mixin) ())  ; in-pointer metadata
+\end{lstlisting}

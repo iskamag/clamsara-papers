@@ -1,0 +1,39 @@
+\chapter{Related Work}
+\label{chap:related}
+
+\section{MMTk}
+MMTk \cite{mmtk} is the primary architectural influence: the decomposition into
+plans, spaces, allocators, barriers, and mutator contexts, the plan/space
+constraint separation, side metadata, and copy semantics. \clamsara{} adapts this
+to CLOS and the MOP, adds explicit design axes, and widens the target set to
+collectors MMTk does not ship as a unit (request-private, coloured-pointer
+concurrent compaction, a persistence-coupled hierarchical collector).
+
+\section{Iso and thread-local collection}
+Iso \cite{iso2025} contributes request-private collection with opportunistic
+copying and a publication write barrier; it is a first-class target and the model
+for \Cref{chap:locality}. The lazy read-barrier publication lineage
+\cite{domani2002,marlow2011,filatov2020} supplies the alternative strategies the
+framework makes swappable.
+
+\section{C4, ZGC, and LXR}
+C4 \cite{c4-2011} and ZGC \cite{zgc} contribute the load-value barrier, coloured
+pointers, and concurrent relocation, which drive the in-pointer metadata location
+and the read-barrier axis. LXR \cite{lxr2022} informs the reference-counting
+policy and its backup trace, used by the \claimore{} superblock level.
+
+\section{Persistence}
+TreeSLS \cite{treesls2023} motivates coupling persistence to the components that
+already track state (the allocator and the collector's dirty metadata) rather
+than bolting a snapshot system on top. Percival applies that coupling to a
+direct memory-image, dirty-page/COW, log-structured checkpoint; it does not add
+an object serialization layer.
+
+\section{Foundations}
+Squeak \cite{squeak} for the simulate-then-deploy model; SICL \cite{sicl} for the
+thread-local sliding-nursery lineage, metacircular bootstrap, and headerless cons; Verna \cite{verna2018,verna2023} for
+portable method combinations; Shinmera \cite{shinmera-shaders} for compiling
+class hierarchies into target code; the GC Handbook \cite{Jones:2011:GCH:2025255}
+and the classic algorithms \cite{Blackburn:2008:IMMIX,Cheney:1970:NML,
+Ungar:1984:GENGC,Dijkstra:1976:ODP,Wilson:1992:UGC} for the textbook collectors;
+and the AMOP \cite{Kiczales:1991:AMP:574212} for the metaobject foundations.

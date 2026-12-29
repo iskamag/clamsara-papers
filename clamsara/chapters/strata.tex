@@ -1,0 +1,224 @@
+\chapter{Strata: the Side-Metadata Primitive}
+\label{chap:strata}
+
+\section{Motivation}
+
+A collector maintains many small pieces of per-address metadata: mark bits,
+card marks, line marks, object-start bits, log and pin bits, ages, dirty-page
+maps. Left unstructured, each becomes its own class, its own storage, and its
+own scan loop, duplicated per plan. The duplication is where bugs breed: a card
+scanner written for one plan is subtly wrong for another, a sweep loop misses an
+edge case, a clear is forgotten.
+
+A stratum is the single abstraction that replaces all of them. Every per-address
+metadata structure has the same shape: a dense array of small cells indexed by a
+coarsening of the address space, with a handful of bulk operations. Making that
+shape explicit means the bulk loops are written, vectorised, and verified once,
+and every collector configures strata rather than reimplementing metadata.
+
+\section{Definition}
+
+\begin{lstlisting}[caption={Stratum.}]
+(defclass stratum ()
+  ((name        :initarg :name)
+   (granularity :initarg :granularity)  ; words per cell, power of two
+   (cell-type   :initarg :cell-type)    ; :bit :u4 :u8 :u16 :ref
+   (default     :initarg :default :initform 0)
+   (storage     :initarg :storage)))    ; see Section 4
+\end{lstlisting}
+
+The cell for an address $a$ is $\lfloor (a - \textit{base}) / g \rfloor$, where
+$g$ is the granularity in words. Granularity is declared per stratum as a power
+of two. The VM supplies the hardware and object-model minimums (object alignment,
+page size); the framework derives the rest, as MMTk parameterises a
+\code{SideMetadataSpec} by \code{log-num-of-bits} and \code{log-bytes-in-region}.
+
+The mark bitmap, the card table, and the dirty-page map are the same type at
+three granularities, all \code{cell-type :bit}. Per-object data (mark, age, log,
+pin, public bit) is a stratum at the VM's minimum object-alignment granularity,
+indexed by object start. This avoids both wasting per-word bits on large objects
+and needing an object-to-index map.
+
+\section{Operations}
+
+Consumers use these and never touch storage. Scalar operations are inlined;
+where a stratum is shared by mutator and collector, they may be atomic
+(Section~6).
+
+\begin{lstlisting}[caption={Stratum operations.}]
+;; scalar (hot path)
+(s-get s addr) (s-set s addr v)
+(s-test-bit s addr) (s-set-bit s addr) (s-clear-bit s addr)
+(s-cas s addr old new)
+;; bulk (write once, vectorise once)
+(s-clear s &optional range)          ; reset to default (memset / SIMD fill)
+(s-fold s range fn acc)              ; reduce; popcount for live/occupancy
+(s-for-set-cells s range fn)         ; iterate set cells (sweep, card scan)
+(s-project src dst reduce)           ; coarsen: dst <- reduce over src cells
+(s-refine src dst)                   ; coarse hint bounds fine scans
+\end{lstlisting}
+
+\code{s-for-set-cells} iterates set cells via SIMD bit-scan: load a 64-bit word,
+skip if zero, else extract each set bit with \code{tzcnt}. The cost is
+$O(n_\text{cells}/64)$ word-loads plus $O(n_\text{dirty})$ extractions, so
+dense-bit iteration is already near-linear in the number of set cells. The
+optional active-set storage policy (Section~4) removes the residual zero-word
+cost for hot STW strata.
+
+\section{Storage policies}
+
+Storage is a stratum field, invisible to consumers. \code{s-get} and
+\code{s-set} dispatch on it at boot-compile time, so no run-time branch remains.
+
+\begin{description}
+  \item[\code{:contiguous}.] One flat array for the heap range. Correct for the
+    simulator and for heaps where a contiguous stratum is affordable. A
+    (word,~bit) mark stratum costs $1/64$ of the heap; a (card,~bit) stratum
+    costs $1/4096$.
+
+  \item[\code{:two-level}.] A directory of chunk tables, faulted in lazily.
+    Required for petabyte virtual heaps, where a contiguous (word,~bit) stratum
+    would itself be petabyte-scale.
+
+  \item[\code{:contiguous-with-active-set}.] A contiguous array plus a
+    maintained vector of set-cell indices, appended on \code{s-set} and truncated
+    on \code{s-clear}. This gives $O(n_\text{dirty})$ iteration with no
+    zero-word scanning. The active set is pre-sized in immortal storage; on
+    overflow, \code{s-for-set-cells} falls back to dense SIMD scan. \\
+    \textbf{STW strata only.} Concurrent \code{s-set} appends race, and a lost
+    append is a missed cell, which is unsound. Strata touched by both mutator and
+    collector must use \code{:contiguous} and rely on the idempotent
+    $0{\to}1$~set. The metaclass rejects this policy for concurrent strata.
+\end{description}
+
+\section{Region relations: the matrix stratum}
+\label{sec:matrix}
+
+A \emph{matrix stratum} records a relation between regions at a granularity:
+cell $M[i,j]$ means ``region $i$ may hold a reference into region $j$''. This is
+the general form of a remembered set and the optional coarse accelerator for
+Claimore's nursery and mature hierarchy. The card table is the column-collapsed,
+card-granular, points-to-younger projection of such a matrix.
+
+A matrix stratum is \emph{directed}. The relation has a direction:
+
+\begin{description}
+  \item[points-to.] $M[i,j]$: region $i$ holds a reference into region $j$.
+    Claimore's per-metablock block matrix and per-superblock metablock matrix
+    use this direction. Closure produces a candidate region set; it does not
+    establish object liveness.
+
+  \item[pointed-by.] $M[i,j]$: region $i$ is referenced by region $j$ (the
+    transpose). This is useful for analysis, but the Claimore superblock level
+    uses its separate RC table for incoming cross-superblock ownership.
+\end{description}
+
+\subsection{Closure}
+
+The central operation over a matrix stratum is \emph{closure}: compute a
+coarse region set reachable from roots by following the relation. Given a root
+set $R$ and a points-to matrix $M$:
+
+\begin{lstlisting}[caption={SIMD closure over a points-to matrix.}]
+live := R
+repeat until the desired bound or fixpoint:
+  for each i in live:
+    live |= row(M, i)              ; SIMD OR of the row into the live vector
+\end{lstlisting}
+
+Each pass is a vectorised OR over rows. A bounded pass is an accelerator and may
+leave unresolved regions; only a complete closure, with current relation
+metadata, may classify a whole region as unreachable. The diagonal is zeroed:
+a self-reference is not a cross-region edge. For a pointed-by relation, closure
+follows the transpose.
+
+Closure is a \emph{bounding} mechanism, not an object-liveness test:
+
+\begin{description}
+  \item[Nursery matrix probe.] At the configured boundary, closure computes
+    possibly-live graph nodes and counts occupied nodes outside that set. The
+    domain capacity, logical granule, node count, closure bound, byte/fraction
+    threshold, and maximum OVC boundary are experimental plan parameters. Enough
+    recognised-dead storage selects MGC/coarse OVC; too little selects precise
+    OVC. MGC may then build a granule offset vector. Compact-versus-mark/sweep for
+    its recognised whole granules remains a policy choice. OVC is mandatory at
+    the configured maximum operating boundary.
+  \item[Hierarchical mature accelerator.] Closure over the per-superblock
+    metablock matrix and then the reached per-metablock block matrices bounds
+    candidate regions. A precise object trace runs only when the selected mature
+    action needs object liveness. Superblock RC still needs a precise backup for
+    cycles; matrices cannot represent RC multiplicity.
+\end{description}
+
+\subsection{Per-region relations}
+
+A global matrix stratum over the whole address space is viable when the region
+count is small (a block remset on a modest heap). For hierarchical structures
+like the superblock hierarchy, the within-parent relations
+(block-within-metablock, metablock-within-superblock) are per-region tables, each
+a small dense matrix allocated per parent region from immortal storage. The
+reference geometry uses $256 \times 256$ bits; matrix dimension and parent size
+remain benchmarked layout constants. These are not global strata; they use the same closure
+operations but differ in storage. The ``same protocol, different storage''
+principle applies exactly as it does for contiguous versus two-level.
+
+\subsection{Nursery repair and mature deletion (open)}
+\label{sec:relation-epochs}
+
+A set cell is existential. Creating a nursery edge adds its bit on the
+thread-local write path before exposure. Replacing a slot marks the source block
+dirty but cannot immediately clear the old bit, because another slot may still
+supply it. The matrix probe therefore reads a conservative nursery graph. Stale
+ones recognise fewer dead blocks and steer the policy toward OVC. OVC scans the
+dirty source blocks precisely, removes relations no longer present, and rebuilds
+physical indices affected by sliding. Clean source rows need no deletion scan.
+
+Mature storage does not receive this periodic OVC reset. Its performance problem
+is long-term saturation, not correctness of stale ones. Claimore has not yet
+selected immediate source rescans, dirty-source epochs, edge counts, or another
+lossless mature deletion protocol. Whatever is selected must define bit cost,
+seal/clear races, writers, and consumers, while preserving the rule that a
+missing edge never justifies reclamation. Percival persists the resulting state
+in place and imposes no checkpoint-time rebuild.
+
+\subsection{Direction and escape bits}
+
+The dense Claimore baseline keeps outbound summary bits at both hierarchy
+levels alongside the matrices:
+
+\begin{itemize}
+  \item \textbf{points-outside}: the source has an edge outside its containing
+    parent (a block outside its metablock, or a metablock outside its
+    superblock).
+  \item \textbf{points-forward}: the source has such an outside edge whose
+    destination address is numerically higher. Thus
+    $\textit{points-forward} \subseteq \textit{points-outside}$.
+\end{itemize}
+
+These are outbound summaries, not incoming RC counts and not allocation-age
+metadata. They are hints for deciding which source regions need the relation
+protocol; the matrices and precise trace remain authoritative.
+
+\section{Concurrency}
+\label{sec:strata-conc}
+
+Cells touched by both mutator and collector need a declared atomicity policy.
+Idempotent $0{\to}1$ semantics do not make a plain-language data race safe:
+the implementation must use an atomic byte/word OR, exclusive ownership, or a
+sealed private log. Multi-bit cells (age, line state) need real CAS
+(\code{s-cas}) or must be collector-private. Declaring the policy at the
+stratum level is what lets concurrent plans be built without re-auditing every
+metadata touch.
+
+The active-set storage policy is incompatible with concurrent access, as noted in
+Section~4: the append is not idempotent, and a lost append is unsound. This is
+why dense bit arrays, not active lists, are the default for concurrent strata.
+
+\section{Simulator versus Mezzano}
+
+The protocol is identical on both; only \code{storage} differs. On the simulator,
+a stratum is a host \code{bit-vector} or packed array, and bulk operations use
+\code{bit-ior}, \code{bit-and}, and \code{count}. On Mezzano, a stratum is raw
+immortal pages, and bulk operations are open-coded over \code{memref} with SIMD
+kernels for the matrix closure. This seam lets the simulator validate metadata
+logic before the Mezzano backend exists.

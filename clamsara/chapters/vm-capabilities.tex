@@ -1,0 +1,311 @@
+\chapter{VM Capabilities and the Software MMU}
+\label{chap:vm-cap}
+
+Collectors differ sharply in what they ask of the machine. SemiSpace needs
+nothing special. C4/ZGC needs userspace virtual memory: multiple virtual
+mappings of one physical page, and the ability to protect pages. \claimore{} is
+built around ring-0 access: it installs page-fault handlers and rewrites page
+tables directly. The problem this chapter solves is how to admit all three
+\emph{cleanly}, and---crucially---how to keep every one of them
+\emph{simulatable}.
+
+\section{The principle}
+
+The collector never touches hardware. It calls the VM protocol. The hardware (or
+the simulator) implements that protocol. Therefore a collector that relies on
+page faults is, to the framework, just a collector that calls
+\code{vm-mprotect} and installs a fault handler
+(\code{vm-install-fault-handler}); whether those are
+serviced by an MMU or by software bookkeeping is invisible to it.
+
+This single indirection is what lets a ring-0 collector run unchanged in the
+simulator. The simulator provides a \emph{software MMU} (\Cref{sec:software-mmu})
+that implements the same protocol the Mezzano backend implements with real
+hardware.
+
+\section{Capability tiers}
+
+VM power is layered. Each tier is a mixin; a collector declares the tier it
+requires, and the metaclass refuses to boot a plan whose VM lacks it.
+
+\begin{center}
+\begin{tabular}{@{}lp{8.2cm}l@{}}
+\toprule
+Tier & Capability & Mixin \\
+\midrule
+T0 & raw memory read/write, atomics & (base \code{vm-binding}) \\
+T1 & userspace virtual memory: protect, multi-map, dirty query & \code{virtual-memory-mixin} \\
+T2 & ring-0: install fault handlers, rewrite page tables, TLB control & \code{ring0-mixin} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Examples. ZGC needs \textbf{T1}: it multi-maps a heap region at several virtual
+addresses (one per ``colour view'') and protects from-space; it does not need
+fault handlers because its load barrier is in compiled code. \claimore{} needs
+\textbf{T2}: it services reads to relocating pages with a fault handler and
+remaps pages during compaction. The textbook collectors need only \textbf{T0}.
+
+A collector may also \emph{degrade}: a C4/ZGC-style plan can run at T0 by
+emitting a software load barrier instead of relying on protection, at higher
+per-load cost. The plan declares both paths; the compiler picks the best the VM
+offers (\Cref{chap:compilation}).
+
+\section{The virtual-memory protocol (T1)}
+
+\begin{lstlisting}[caption={Userspace virtual memory.}]
+(defgeneric vm-mprotect (vm page-index count protection)
+  (:documentation "PROTECTION is :none, :read, :read-write, :read-execute."))
+(defgeneric vm-map-alias (vm phys-page virt-page count)
+  (:documentation "Map the same physical pages at a second virtual range.
+   Backs ZGC-style coloured views; returns the alias base."))
+(defgeneric vm-unmap (vm virt-page count))
+(defgeneric vm-page-dirty-p (vm page-index))
+(defgeneric vm-clear-page-dirty (vm page-index))
+\end{lstlisting}
+
+\section{The ring-0 protocol (T2)}
+
+\begin{lstlisting}[caption={Ring-0 virtual memory.}]
+(defgeneric vm-install-fault-handler (vm handler-fn)
+  (:documentation "HANDLER-FN is called as (handler-fn fault-address access-kind);
+   it must resolve the fault and return, or signal."))
+(defgeneric vm-remap (vm virt-page phys-page count)
+  (:documentation "Repoint a virtual page at a different physical page
+   (used during concurrent block compaction)."))
+(defgeneric vm-flush-tlb (vm &optional page-index count))
+\end{lstlisting}
+
+Read and write barriers via faults are then expressed on top of T2: protect the
+relevant pages, and let the installed handler do the work (evacuate-and-heal for
+a read fault; record-dirty-and-unprotect for a write fault).
+
+\section{The software MMU}
+\label{sec:software-mmu}
+
+The simulator implements T1 and T2 entirely in software so that hardware-bound
+collectors are testable. The model is small.
+
+\begin{lstlisting}[caption={Software MMU state.}]
+(defclass software-mmu ()
+  ((phys      :reader mmu-phys :documentation "Backing store: a simple-vector.")
+   (vpt       :reader mmu-vpt  :documentation "Virtual page table:
+                virt-page -> (phys-page . protection).")
+   (dirty     :reader mmu-dirty :documentation "Bit per virtual page.")
+   (handler   :accessor mmu-handler :initform nil)))
+\end{lstlisting}
+
+The heap accessors check the table on every access (this is slow, and that is
+acceptable in a simulator):
+
+\begin{lstlisting}[caption={Checked access drives software faults.}]
+(defun mmu-ref (mmu virt-addr access-kind)
+  (let* ((vp   (ash virt-addr (- +log-page-words+)))
+         (ent  (svref (mmu-vpt mmu) vp))
+         (prot (cdr ent)))
+    (when (mmu-access-violates-p prot access-kind)
+      (funcall (mmu-handler mmu) virt-addr access-kind)  ; software page fault
+      (setf ent (svref (mmu-vpt mmu) vp)))               ; handler may have remapped
+    (when (eq access-kind :write) (mmu-set-dirty mmu vp))
+    (svref (mmu-phys mmu) (mmu-translate mmu ent virt-addr))))
+\end{lstlisting}
+
+\code{vm-map-alias} inserts a second virtual page pointing at the same physical
+page---so a ZGC ``remapped view'' and a ``marked view'' of the same object are
+two virtual addresses translating to one cell. \code{vm-remap} repoints a virtual
+page at a freshly compacted physical page. \code{vm-install-fault-handler} sets
+\code{mmu-handler}. The collector code is byte-for-byte the same as on Mezzano;
+only the implementation behind the protocol differs.
+
+\paragraph{Fidelity, not speed.} The software MMU trades throughput for
+faithfulness: it reproduces the \emph{observable semantics} of protection,
+aliasing, faults, and dirty bits, which is what a collector's correctness depends
+on. Pause-time and barrier-cost measurements are taken from event counts (faults
+serviced, barriers executed, words copied), not wall-clock, so simulator results
+remain meaningful (\Cref{chap:testing}).
+
+\section{Coordination: safepoints, roots, and the phase machine}
+\label{sec:coordination}
+
+A collector and the persistence layer coordinate mutators at \emph{safepoints}:
+points where every mutator is stopped and the coordinator sees a consistent
+snapshot of mutator state. This section defines the safepoint primitive, the
+root-scanning and object-iteration protocols that make a safepoint useful, the
+phase machine that governs concurrent collection, and the invariants every
+coordination point must satisfy. The simulator enforces the invariants at every
+boundary (\Cref{chap:testing}).
+
+\subsection{The safepoint protocol}
+
+\begin{lstlisting}[caption={Safepoint.}]
+(defgeneric vm-safepoint (vm &key reason)
+  (:documentation "Bring all mutators to a coordination point. REASON names
+   the coordination (:gc-cycle, :checkpoint, :publication-flush). Returns when
+   every mutator has reached a safepoint and a memory fence has been issued.
+   The coordinated action runs while all mutators are stopped."))
+\end{lstlisting}
+
+Mutators poll safepoint flags at allocation points and at backward branches; the
+compiler inserts these polls. On a safepoint request, each mutator runs to its
+next poll and suspends. The VM ensures all are suspended before the coordinator
+proceeds, and issues a fence so prior mutator writes are visible. The coordinated
+action (a GC phase, a checkpoint fence, a publication flush) runs in this window;
+mutators resume when it completes. The stop-the-world primitive
+\code{vm-stop-mutators} is the degenerate case of the same protocol: it reaches
+the coordination point and \emph{holds} it for the duration of a coordinated
+action, which is all a stop-the-world plan needs.
+
+\subsection{Roots and stack maps}
+\label{sec:roots}
+
+\begin{lstlisting}[caption={Root scanning.}]
+(defgeneric vm-scan-roots (vm collector-state fn)
+  (:documentation "Invoke FN on each root reference: static roots, thread
+   stacks, and registers."))
+\end{lstlisting}
+
+A \emph{stack map} describes, for a function at a given program counter, which
+stack slots hold live references. The VM supplies stack maps;
+\code{vm-scan-roots} uses them to enumerate roots precisely. Without a stack map
+for a frame, the scan falls back to conservative treatment (treat every
+word-sized slot as a potential reference), which is safe but blocks reclamation.
+Precise concurrent collection requires stack maps for every frame that may be
+live at a safepoint, or it will miss roots and free reachable objects.
+
+Per-thread roots (the thread's nursery, its mutator-context allocations) are
+scanned by the owning thread at its safepoint. Thread-local collection
+(\Cref{chap:locality}) scans only the owning thread's roots, which is what makes
+it cheap.
+
+\subsection{Object iteration}
+\label{sec:iteration}
+
+\begin{lstlisting}[caption={Object reference iteration.}]
+(defgeneric vm-scan-object-references (vm address fn)
+  (:documentation "Invoke FN on each reference slot of the object at ADDRESS.
+   The VM decides how to walk slots: headered objects expose slots 1..N;
+   cons cells expose CAR and CDR; arrays expose their element vector."))
+\end{lstlisting}
+
+This is the seam between the VM object model and the collector's tracer. The
+tracer uses \code{vm-scan-roots} to seed its work queue. It then walks each
+object's children via \code{vm-scan-object-\allowbreak references}. The VM's object model
+(\Cref{chap:memory}) decides what counts as a reference slot; the collector
+never interprets object layout directly.
+
+\subsection{The phase machine}
+
+A concurrent collector transitions through ordered phases, each tagged
+stop-the-world or concurrent:
+
+\begin{center}
+\begin{tabular}{@{}llp{6.2cm}@{}}
+\toprule
+Phase & Mode & Action \\
+\midrule
+\code{:initial-mark} & STW & Install the snapshot (SATB barriers armed), scan
+  roots into the mark queue. \\
+\code{:concurrent-mark} & concurrent & Drain the mark queue while mutators run;
+  the SATB barrier captures overwritten references. \\
+\code{:remark} & STW & Drain the SATB queue, finish marking. \\
+\code{:relocate} & concurrent & Copy live objects, install forwarding, recolour
+  or protect from-space. \\
+\code{:remap} & concurrent & Update stale references through the load barrier. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The phase list is plan-declared; a stop-the-world collector uses only the STW
+phases. Every transition between concurrent and STW occurs at a safepoint, so
+the collector sees consistent mutator state at each transition. The phase state
+is collector-owned; the VM provides only the safepoint that gates transitions.
+
+\subsection{Work packets and the scheduler}
+
+The unit of parallel GC work is a \emph{work packet}: a preallocated record---a
+function designator plus a description of the region it touches. The scheduler
+distributes packets to workers; idle workers steal from busy ones. Work packets
+come from a pre-sized pool in immortal storage, never from the Lisp heap (a
+closure would be a Lisp allocation; the pool is not).
+
+\begin{lstlisting}[caption={Scheduler protocol.}]
+(defgeneric scheduler-enqueue (scheduler packet))
+(defgeneric scheduler-steal   (scheduler))
+(defgeneric scheduler-drain   (scheduler))
+\end{lstlisting}
+
+The single-threaded default uses one worker and no stealing; the abstraction
+exists so concurrent and parallel collectors are expressible without reworking
+the collection loop. The tracer's work queue spills to immortal storage on
+overflow rather than dropping references.
+
+\subsection{The invariant catalogue}
+
+Every coordination point must satisfy a set of cross-cutting invariants. These
+are the soundness conditions for concurrent collection and persistence; the
+simulator's sanity checker asserts them at every phase and fence boundary.
+
+\begin{description}
+  \item[SATB snapshot.] Before the concurrent marker reads the heap, the SATB
+    barrier is installed on every mutator. A reference overwritten during
+    concurrent marking is enqueued and traced. No object reachable at the
+    snapshot is missed.
+
+  \item[Relocate-vs-mutate ordering.] During concurrent relocation, a mutator
+    reading a reference sees the new copy or is healed. On a coloured-pointer VM,
+    the colour encodes the state and the load barrier tests it. On a T2 VM, page
+    protection forces healing on fault. No mutator dereferences a stale copy
+    without healing.
+
+  \item[DLG publication.] On every publication event the barrier restores the
+    plan's declared publication invariant: strong DLG (no public object
+    references a private one) for eager closure and trap Variant~A, or
+    read-guarded DLG for the lazy strategy and trap Variant~B (every
+    public-to-private edge is registered/pinned before exposure and intercepted
+    by the read rule or a trapping stand-in (\Cref{chap:locality}). Before
+    private reclaim, the owner seals and drains the active publication epoch;
+    racing publications join that epoch, wait, or publish directly to shared
+    storage. From-space is not released until this closing handshake finishes.
+    At every safepoint the declared form holds,
+    so a private region can be collected independently.
+
+  \item[Snapshot fence.] At the checkpoint safepoint, the heap's reference state
+    is consistent: in-flight relocation is quiesced (drained or exposed), and all
+    writes prior to the fence are visible. The snapshot is a valid, complete heap.
+\end{description}
+
+\section{Atomics and colour bits}
+
+\begin{lstlisting}[caption={Atomics (T0) and coloured-pointer access.}]
+(defgeneric cas    (vm place expected new))
+(defgeneric cas128 (vm place exp-lo exp-hi new-lo new-hi))
+(defgeneric atomic-incf (vm place delta))
+(defgeneric memory-fence (vm))
+;; Only on coloured-pointer-mixin VMs:
+(defgeneric ref-colour       (vm reference))
+(defgeneric ref-set-colour   (vm reference colour))
+(defgeneric ref-good-colour-p (vm reference))
+(defgeneric ref-strip        (vm reference) ; reference with colour bits cleared
+  )
+\end{lstlisting}
+
+On a coloured-pointer VM, \code{ref-strip} yields the bare address and the
+colour bits carry marking/relocation state; the simulator models colour as high
+bits of the word index, masked by \code{ref-strip}. On a VM without coloured
+pointers, a plan that wants colour must fall back to side strata
+(\Cref{chap:strata}) plus a software load barrier---again, the plan declares both
+and the compiler chooses.
+
+\section{Mezzano backing}
+
+\begin{lstlisting}[caption={Mezzano VM binding.}]
+(defclass mezzano-vm (vm-binding ring0-mixin has-cas128-mixin)
+  ((raw-heap-base :initarg :raw-heap-base :reader mezzano-raw-heap-base)))
+(defmethod ref-u64 ((vm mezzano-vm) address)
+  (mezzano.internals::memref-unsigned-byte-64
+    (+ (mezzano-raw-heap-base vm) (* address 8))))
+\end{lstlisting}
+
+Mezzano provides T2 natively (page tables, fault handlers) and 128-bit CAS via
+\code{\%sys.int}. The same plan that was simulated against the software MMU boots
+here with the hardware implementations of \Cref{sec:software-mmu}'s protocol.

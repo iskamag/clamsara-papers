@@ -1,0 +1,64 @@
+\chapter{Simulation and Testing}
+\label{chap:testing}
+
+\section{The sanity checker}
+
+After every collection the sanity checker verifies the heap invariants the axes
+promise: no live object references a free or unmarked-and-dead object; no
+forwarding state remains after \code{release} (in-header markers cleared, off-heap
+tables drained or consistent with the concurrent protocol); after a tracing
+reclaim every mark bit is zero; the plan's declared publication invariant holds
+(strong DLG---no public object references a private one---for eager closure and
+trap Variant~A, or, for read-guarded strategies, every public-to-private edge
+is recorded in the published-roots set and intercepted by the read rule or a
+trapping stand-in);
+after reconciliation, a generic object-RC count equals object in-degree and a
+Claimore superblock count equals the number of incoming cross-superblock pointer
+slots. Before reconciliation Claimore may be high but never low. It also checks
+that every actual block/metablock edge is represented or explicitly unknown,
+occupancy equals nonempty children, points-forward is a subset of points-outside,
+a nursery probe's recognised-dead set contains no live graph node, OVC clears
+the dirty-source rows it refreshes, and a write into Fine clears the Fine bit before
+exposure. A violation aborts
+the run with the offending addresses, which is how collector bugs are caught in
+development rather than as silent corruption. The suite also asserts
+the compilation boundary: after boot, no generic-function dispatch is reachable
+from \code{plan-collect} (a wrapped trace on the host; a static audit on the
+target).
+
+\section{Experimental constants}
+
+Correctness invariants belong to this specification; numeric policy choices do
+not become normative merely because they appear in a reference configuration.
+The deliberately unincluded file \code{chapters/experiments.tex} is the working
+register for candidate nursery capacities and granules, matrix dimensions,
+probe and OVC boundaries, closure bounds, MGC thresholds, hierarchy geometry,
+reconciliation batches, and persistence budgets. It defines controls, metrics,
+and a decision-record template without presenting unvalidated constants as part
+of the collector contract. Every candidate runs under the same sanity checker.
+
+\section{Measuring in event counts, not wall-clock}
+
+Because the software MMU (\Cref{chap:vm-cap}) trades speed for fidelity, timing
+is measured in \emph{events}, which transfer to hardware: faults serviced,
+barriers executed, words copied, pages written at checkpoint, queue spills,
+closure passes. Pause time is the event cost of the longest stop-the-world (or
+stop-the-thread) interval. This lets the simulator rank collectors meaningfully
+before any of them runs on Mezzano.
+
+\section{Comparing collectors}
+
+The point of the framework is comparison. A test harness runs the same workload
+(driven by the Maclina simulator, \Cref{chap:bootstrap}) under several plans and
+reports the event metrics side by side. Because collectors differ only in axis
+coordinates, a comparison isolates the effect of one axis---e.g.\ the four
+publication strategies (\Cref{chap:locality}) under identical allocation, or
+card versus bitmap remembered sets under identical mutation.
+
+\section{Workloads}
+
+The harness includes allocation-heavy, mutation-heavy, request-shaped (for Iso
+and \claimore{} nurseries, with publication events), and long-lived-graph
+(for mature/persistence) workloads. Heap-composition traces like those motivating
+Iso \cite{iso2025}---where live size periodically falls to near zero---are
+included to expose well-timed-collection effects.

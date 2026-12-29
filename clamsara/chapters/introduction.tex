@@ -1,69 +1,87 @@
 \chapter{Introduction}
 \label{chap:intro}
 
-\clamsara{} is a composable garbage collection framework for Common Lisp.
-A collector is composed from spaces, allocators, barriers, and plans. Each
-component is a CLOS class. Plans compose components into complete collection
-algorithms.
+\clamsara{} is a composable garbage-collection framework for Common Lisp. MMTk
+\cite{mmtk} showed that garbage collectors decompose into interchangeable parts:
+spaces, allocators, barriers, plans, and mutator contexts. \clamsara{} adapts
+that idea to Common Lisp, using the CLOS Metaobject Protocol (MOP) for
+composition and boot-time compilation for deployment.
+
+\section{What changed in Version~8}
+
+Version~7 was, in effect, a faithful MMTk port: nine textbook stop-the-world
+collectors over card tables and a work queue. That was a good substrate but a
+poor fit for the project's actual goals, which are (i) to \emph{simulate and
+compare} many collector designs, and (ii) to build \claimore{}---a thread-local,
+persistence-first collector for Mezzano. Neither goal is served by a fixed menu
+of whole-heap collectors.
+
+Version~8 makes three structural changes.
+
+\begin{enumerate}
+  \item \textbf{The framework is organised around explicit design axes}
+    (\Cref{chap:axes}). A collector is a \emph{point} in this axis space, and
+    each axis is a swappable primitive. The textbook collectors are the
+    degenerate corner of the space, not its definition.
+  \item \textbf{The target set is widened} to force generality. Beyond the
+    textbook collectors, \clamsara{} must express Iso \cite{iso2025}
+    (request-private collection), C4/ZGC \cite{c4-2011,zgc} (concurrent
+    compaction with a load barrier), and \claimore{}. If a target cannot be
+    written as configuration over the axes, that is a framework gap.
+  \item \textbf{Hardware dependence is virtualised} (\Cref{chap:vm-cap}). VM
+    power is modelled as capability tiers, and the simulator implements every
+    tier in software. A collector that needs ring-0 page-table control runs in
+    simulation exactly as it will on Mezzano, because it only ever calls the VM
+    protocol, never the hardware.
+\end{enumerate}
 
 \section{Motivation}
 
-Mezzano's current GC has two problems: it is slow with large heaps, and
-snapshotting dumps the entire heap. \clamsara{} provides composable GC
-algorithms that can be simulated, tested, and deployed on the target runtime.
+Mezzano's current collector is slow on large heaps, and its snapshotting writes
+the whole heap. \claimore{} is the response: thread-local nursery pauses, a
+normally non-moving concurrent mature heap with rare Fine relocation, and direct
+image persistence that writes only modified pages. Its design objectives include
+cache-resident nursery work, small dense relation metadata, low synchronization,
+and preserving sparsity to minimize DRAM and storage bandwidth. \clamsara{} is
+the framework in which \claimore{} and alternatives are measured side by side.
 
-The design follows the Squeak~\cite{squeak} model: compose a plan from
-existing components, simulate it against heap snapshots, iterate using a
-sanity checker, deploy the result.
+The development model follows Squeak \cite{squeak}: compose a collector from
+existing parts, simulate it against heap workloads, iterate with a sanity
+checker, and deploy the compiled result on the target runtime.
 
-\section{Influence}
+\section{Constraints from Common Lisp and Mezzano}
 
-MMTk~\cite{mmtk} demonstrated that GC algorithms decompose into orthogonal
-components: spaces, allocators, barriers, plans, and mutator contexts.
-\clamsara{} adapts this design to Common Lisp and the CLOS Metaobject
-Protocol.
+Common Lisp imposes constraints that shape the design. The collector is
+self-hosted: it runs inside the runtime it manages and cannot call the Lisp
+allocator during collection. Delivery is image-based, so the collector must
+bootstrap alongside the language. On Mezzano \cite{mezzano}, CLOS is unavailable
+in supervisor threads, so the collection hot path cannot use generic dispatch.
 
-Shinmera's shader composition technique~\cite{shinmera-shaders} demonstrates
-compiling class hierarchies into target code. \clamsara{} uses the same
-approach for boot-time compilation.
+These constraints are met by the same mechanism: the MOP is used for
+\emph{structure} (composition, validation, branching of primitives), and a
+boot-time compiler turns the composed structure into plain functions for the
+\emph{hot path} (\Cref{chap:compilation}). The collector allocates its own
+bookkeeping from a restricted immortal allocator, not the Lisp heap
+(\Cref{chap:philosophy}).
 
 \section{Scope}
 
-\clamsara{} includes: nine collection plans; a metaclass hierarchy for GC
-components; a VM binding protocol; a simulator backend; weak reference and
-finalization support; write-barrier support (software and hardware); a virtual
-memory protocol; a snapshot integration protocol; and a testing strategy.
+In scope: the design-axis framework; a metaclass hierarchy for collector
+components; a VM-binding protocol with capability tiers and a software-emulated
+virtual-memory layer; a metadata-stratum primitive; thread-local and
+request-private heaps with pluggable publication strategies; reference counting
+as a first-class reclamation policy; a load/read-barrier path; a persistence
+layer coupled to the allocator; the textbook collectors, Iso, a C4/ZGC-style
+collector, and \claimore{} as worked examples; weak references and finalization;
+and a simulation and testing strategy.
 
-It does not include: runtime concurrent GC, snapshot persistence, compiler
-integration, or a thread-local collector.
+Explicitly \emph{not} promised as finished: a production concurrent \claimore{}
+on real Mezzano hardware. The spec defines the protocol and the simulation; the
+hardware backend is staged (\Cref{chap:bootstrap}).
 
-\section{Supported Collectors}
+\section{Addresses}
 
-\begin{center}
-\begin{tabular}{llll}
-\toprule
-\textbf{Plan} & \textbf{Algorithm} & \textbf{Moving} & \textbf{Barrier} \\
-\midrule
-NoGC        & Monotone bump        & No              & None       \\
-SemiSpace   & Cheney copying       & Yes             & None       \\
-MarkSweep   & Mark-and-sweep       & No              & None       \\
-Immix       & Mark-region          & Defrag only     & None       \\
-GenCopy     & Generational copying & Yes             & Card table \\
-GenMS       & Copying + MS         & Nursery only    & Card table \\
-GenImmix    & Copying + Immix      & Nursery + defrag& Card table \\
-StickyImmix & Sticky Immix         & Defrag only     & Card table \\
-StickyMS    & Sticky MS            & No              & Card table \\
-\bottomrule
-\end{tabular}
-\end{center}
-
-\section{Heap Sizing}
-
-The heap is semi-fixed: its size is determined at image load and does not
-change during a session. Metadata is allocated once during initialization.
-
-\section{Address Type}
-
-Addresses are \code{(unsigned-byte 64)}. The VM defines the representation:
-a word index into a flat array, a tagged pointer, a raw memory address, or
-any other encoding.
+An address is an \code{(unsigned-byte 64)}. The VM defines what the bits mean: a
+word index into a flat array (simulator), a tagged pointer (Mezzano), or a
+pointer carrying colour bits (a C4/ZGC-style VM). The framework never interprets
+address bits directly; it asks the VM (\Cref{chap:vm-cap,chap:memory}).

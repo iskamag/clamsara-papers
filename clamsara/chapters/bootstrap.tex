@@ -1,0 +1,60 @@
+\chapter{Bootstrapping and Targets}
+\label{chap:bootstrap}
+
+\clamsara{} follows a metacircular bootstrap inspired by SICL \cite{sicl}: the
+same source runs in several phases, with the MOP present for composition and the
+hot path progressively replaced by generated code.
+
+\section{Phases}
+
+\begin{description}
+  \item[1. Host definition.] Define metaclasses, protocols, and component
+    classes on any conforming CL host. Ordinary CLOS.
+  \item[2. Simulator development.] Run the suite against the simulator VM, whose
+    heap and strata are host vectors and whose virtual memory is the software MMU
+    (\Cref{chap:vm-cap}). Every collector---including ring-0 \claimore{}---runs
+    here.
+  \item[3. Boot compilation.] \code{boot-gc} resolves the axes and emits the
+    function table (\Cref{chap:compilation}). After this, collection runs without
+    CLOS dispatch, to the compilation boundary defined in
+    \Cref{chap:compilation}.
+  \item[4. Bridge.] The target loader creates bridge classes representing target
+    MOP classes; the framework dispatches on them while still running on the host.
+  \item[5. Target memory.] \code{ref-u64} switches from vector access to raw
+    memory; strata, page tables, and immortal allocators move to target physical
+    memory. The software MMU is replaced by the hardware MMU behind the same
+    protocol. During image construction only, the stop-the-world boot collector
+    compacts the initial image and establishes a well-formed root superblock~0;
+    this bootstrap fact is not Claimore's concurrent Fine specification.
+  \item[6. Target CLOS.] The target runtime's own CLOS runs; bridge classes
+    become target classes. The function table is unaffected.
+  \item[7. Supervisor entry.] The supervisor invokes \code{plan-collect} through
+    the pre-compiled function table. No CLOS dispatch inside the supervisor.
+\end{description}
+
+\section{The simulator is the reference}
+
+\begin{lstlisting}[caption={VM bindings.}]
+(defclass simulator-vm (vm-binding ring0-mixin has-cas128-mixin
+                        coloured-pointer-mixin) ())  ; emulates every tier
+(defclass mezzano-vm   (vm-binding ring0-mixin has-cas128-mixin) ())
+\end{lstlisting}
+
+The simulator VM advertises \emph{every} capability tier and implements them in
+software, so it can host any collector the framework expresses. The Mezzano VM
+advertises the tiers the hardware actually provides. A plan that boots on the
+simulator boots on Mezzano if Mezzano's tier is sufficient; the metaclass check
+(\Cref{chap:plans}) catches a shortfall at finalization, not at run time.
+
+\section{The Maclina simulator}
+
+The existing Maclina VM integration (the bytecode simulator under \code{src/vm})
+is the one component carried forward from earlier \clamsara{} code. It provides a
+real Lisp object graph to collect, driving the framework with realistic
+allocation and mutation rather than synthetic traces.
+
+\section{Non-CL targets}
+
+The VM-binding protocol can be implemented in another language; the plan, space,
+and barrier classes stay in CL and boot-compile on the host. Only the binding
+moves.
