@@ -41,9 +41,12 @@ process-local function object.  The metadata consists of:
     layout version, class identity, effective slot names, and bound-state
     shape;
   \item the \term{external-operation list}, with each operation's identity and
-    ordinary lambda-list contract; and
+    ordinary lambda-list contract;
   \item stable definition keys for diagnostics, dependency reports, and host
-    code-root naming.
+    code-root naming; and
+  \item deployment evidence naming the root policy, public entries, complete
+    sealed source keys and retained or omitted callable keys. Omitted keys
+    describe proven absence and have no callable code binding.
 \end{itemize}
 
 The ABI describes what the host receives; it does not define a loader or a
@@ -52,6 +55,11 @@ unit $U_2$ is an external operation in $U_1$ and an entry of $U_2$.  Both units
 must declare that boundary, and any record crossing it must match the
 published layout identity.  Units do not share CLOS dispatch state, caches, or
 class metaobjects.
+
+A definition key used for diagnostics or internal linking does not make that
+definition an admitted entry. Obtaining its callable does not enlarge its
+proved input or state domain. Publishing it with another caller contract must
+join that contract into admission and recompute the affected closure proofs.
 
 \section{Host admission and lifetime}
 
@@ -76,11 +84,73 @@ unit and retiring the old one under the host's own lifetime rules.
 
 \section{Configuration values}
 
-A build-time object graph is ordinary source input.  Class lowering may turn
-its instances into closed records and preserve \code{eq} sharing, including
-cycles, through the adapter's constant externalization.  Mutable state is not
-constant merely because its build-time value is known.  The source contract
-or an extension must specify any immutability.
+This section applies when an adapter admits existing object graphs or uses
+their state to justify a specialization. Such capture is an optional source
+extension; closed construction and ordinary checked record operations do not
+require a live configuration importer. The following obligations are
+conditional on that extension, not extra steps in every two-pass close.
+
+An admitted build-time object graph is source input. Its externalization and
+any retained state facts are separate obligations. Capture the entry roots
+jointly under consistent custody, preserving identity, distinct equal objects,
+sharing, cycles and bound/unbound slots. Native arrays retain their geometry
+and shared backing relationships, including displacement. Lowering an existing
+instance must not rerun initialization or obtain an unbound field through a
+slot restart. The adapter maps source identities to finalized private
+representatives and installed counterparts; builder objects are not deployed.
+If an outside native alias remains observable, it must map to the corresponding
+installed value or retain its unchanged identity through an admitted import.
+Copying a backing array while leaving that alias live does not preserve its
+effects. Unsupported graph or alias mappings require rejection.
+
+A snapshot does not make mutable fields constant. Retaining a fact such as
+``this field is bound and contains a vector'' requires both initial validation
+and preservation for every admitted execution. Entry restrictions must name
+the installed roots or a domain whose every entrant satisfies that fact. A
+class-only entry cannot borrow state observed in one instance or constructor.
+The implementation must preserve the justification for these qualified
+facts through MOP-selected cells and effective method bodies; class-cell
+selection must not replace a qualified caller fact with a stronger state
+assumption. Selected methods and escaping captures retain their conservative
+root obligations unless complete reachability or entrant-state proofs justify
+narrowing them. An unqualified or possibly unbound read retains its ordinary
+slot errors and restarts.
+
+Preservation includes replacement, unbinding, element writes, callbacks,
+external effects and non-local exits, through the same source and ABI analysis
+as other calls and stores. An imported native object's admission must validate
+every initial-state, alias and origin property used by that proof, not merely
+its geometry. Shape and element contents remain distinct: a vector can retain
+its shape while its elements change. Declaring an external operation does not
+establish its effects on graph state. Unknown effects require weaker facts,
+checked operations or rejection. Exposing a record or callable through values,
+conditions, globals or external calls also exposes its mutation or invocation
+authority; those aliases must join the proof or remain outside an explicitly
+held installation boundary.
+
+The host binding owns that boundary and its lifetime. Custody begins before
+capture and covers publication and each complete invocation, including
+cleanup and non-local exits. Retirement, reentrant calls and external mutation
+must not invalidate a fact between entry admission and its last use. Either
+the host excludes such interference or its coordination protocol proves its
+ordering; a boolean installed/private flag alone proves neither. A public
+callable must not bypass these obligations. Each binding incarnation fixes
+its roots and proof dependencies: reusing globals or validity storage must not
+reactivate a retained callable from a retired incarnation. Invalidation precedes
+unsupported mutation, with active invocations protected by the host's lifetime
+rules; a new state requires renewed admission. Failure publishes no partially
+validated callable. Invocation quiescence does not release application resource
+custody: held state and its roots/imports must remain owned until the source
+owner protocol releases them or an explicit recovery owner takes responsibility.
+Stopping future entries alone cannot justify discarding or rebinding them.
+
+Graph validation and materialization are cold work. Established facts do not
+require a whole-graph rescan on each hot call or a new per-object lookup
+protocol. When the host cannot maintain their lifetime, the adapter must
+retain ordinary checked semantics or reject the state-dependent specialization.
+Serializable metadata records identities and obligations; process-local roots,
+imports and custodians belong to the installed binding. Target allocation,
+residency and calling-context acceptance remain separate obligations.
 
 \section{Dependency direction}
 

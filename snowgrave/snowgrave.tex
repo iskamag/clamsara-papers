@@ -80,9 +80,12 @@
 \snowgrave{} converts an authored, finite CLOS world into ordinary static
 Common Lisp definitions.  Authors use compatible \code{defclass},
 \code{defgeneric}, and \code{defmethod} forms.  The first compilation records
-provenance, finalizes classes, and asks the Metaobject Protocol to materialize
-each effective method for every admitted dispatch cell.  A second compilation
-recompiles the whole reachable cohort with those static definitions visible.
+provenance and finalizes classes. The Metaobject Protocol then supplies the
+effective-method compositions for the admitted dispatch cells. Class lowering
+supplies ordinary structures and their operations. A second compilation
+reprocesses the owned method bodies and the whole deployed source cohort with
+the closed bindings visible, so effective methods call closed helpers,
+dispatchers and record operations.
 The resulting closed unit contains ordinary functions, closed records,
 constants, and explicitly admitted external operations; it contains no runtime
 method lookup or class metaobject required by the unit.
@@ -95,7 +98,10 @@ The host compiler remains responsible for ordinary compilation, and a target
 host separately decides whether the resulting unit meets allocation, residency,
 and calling-context constraints.  This document defines the source contract,
 MOP boundary, class lowering, two-pass algorithm, unit ABI, and conformance
-requirements for an independently implementable closer.
+requirements for an independently implementable closer. Hosted configuration
+capture and mutable-state inference remain separate extensions. The rebuilt
+source core omits them; the validation chapter distinguishes specification
+requirements from its current implementation and repository evidence.
 \end{abstract}
 
 \tableofcontents
@@ -111,6 +117,7 @@ requirements for an independently implementable closer.
 \input{chapters/composition}
 \input{chapters/build}
 \input{chapters/conformance}
+\input{chapters/hosted}
 \input{chapters/validation}
 \input{chapters/related}
 

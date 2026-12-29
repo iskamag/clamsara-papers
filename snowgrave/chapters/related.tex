@@ -7,9 +7,10 @@ The Metaobject Protocol separates method selection, effective-method
 construction, and invocation, which gives Snowgrave a semantic source for
 static methods \cite{amop}.  Closer MOP supplies a compatibility layer across
 implementation MOPs \cite{closer-mop}.  Snowgrave requires an adapter to expose
-one callable effective-method operation with the argument contract in
-\Cref{chap:methods}; implementation-specific calling conventions are not
-application semantics.
+effective-method composition and owned method bodies, or an equivalent
+recompilable representation, under the contract in \Cref{chap:methods}.
+Implementation-specific method-function calling conventions are not application
+semantics.
 
 \section{Static dispatch and sealed generic functions}
 

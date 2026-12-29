@@ -17,5 +17,3 @@ $(TARGET).pdf: $(TARGET).tex snowgrave.bib $(wildcard chapters/*.tex)
 clean:
 	rm -f $(TARGET).aux $(TARGET).bbl $(TARGET).blg $(TARGET).log \
 	      $(TARGET).out $(TARGET).toc $(TARGET).pdf chapters/*.aux
-
-.PHONY: all check clean

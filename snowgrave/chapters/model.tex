@@ -3,27 +3,31 @@
 
 \section{Worlds and dispatch cells}
 
-An authored program is an ordered set of Common Lisp source files.  Loading
-those files with ordinary CLOS produces a finalized \term{open world} $O$:
+An authored program has an ordered, rebuildable source representation in the
+sense of \Cref{chap:introduction}. Building it with ordinary CLOS produces a
+finalized \term{open world} $O$:
 classes, generic functions, methods, method combinations, ordinary functions,
 and constants.  A closing declaration selects part of $O$ and freezes its
 source order, class universe, external entries, and external operations.
 
 For each selected generic function $g$, finalization supplies its congruent
 lambda list, argument precedence order, finite method set $M_g$, and
-method-combination object $C_g$.  The declaration supplies a finite set of
-argument values and classes that may reach each entry.  The closer cuts this
-domain at every class and \code{eql} specializer boundary.  The resulting
-product cells are $D_g$.  For a cell $d$, let $A(g,d)$ be its ordered
-applicable-method list.  The effective method and callable effective-method
-function are obtained from the host MOP:
+method-combination object $C_g$.  The declaration supplies the argument
+domains that may reach each entry. These domains can contain infinitely many
+values; what must be finite is the partition at the sealed class and
+distinguished \code{eql} boundaries. The resulting product cells are $D_g$.
+For a cell $d$, let $A(g,d)$ be its ordered applicable-method list. The host
+MOP supplies the effective-method form:
 \[
- E(g,d) = \operatorname{CEMF}\bigl(g,
-       \operatorname{CEM}(g,C_g,A(g,d))\bigr).
+ C(g,d) = \operatorname{CEM}(g,C_g,A(g,d)).
 \]
-The notation denotes a build-time operation.  $E(g,d)$ may be represented by
-a function object or by generated ordinary code, but it must implement the
-MOP result without open lookup.
+The adapter realizes this form and its method definitions as an ordinary
+closed effective method $E(g,d)$, with calls and class operations resolved in
+the closed environment. This can use retained source or an equivalent
+host compiler representation, as described in \Cref{chap:methods}. The rebuilt
+code and captured references must satisfy the closure obligation.
+The MOP determines effective behavior;
+the adapter makes that behavior available to the second compilation.
 
 A class universe is \term{sealed} when the classes and superclass relations
 used for closing are fixed together with the method set. The names in
@@ -89,19 +93,42 @@ Object addresses, elapsed time, compiler warnings, and forbidden metaobject
 identity are outside this relation.  Target allocation and residency checks
 are additional host properties, not portable semantic observations.
 
-Let $\mathcal{T}(P,e,a)$ be this trace for entry $e$ of program $P$ and
-arguments $a$.  If $D_e$ is the product of the argument domains in the entry
-record, a close is correct exactly when
+The open and closed executions use corresponding representations. An open
+CLOS instance and its closed record are different physical objects. For each
+entry $e$, let $\mathcal{R}_e$ relate admitted open configurations
+$x_O=(H_O,a_O)$ to closed configurations $x_S=(H_S,a_S)$, where $H$ includes
+the relevant heap and visible state, and $a$ is the argument tuple. The
+relation preserves logical classes, effective slots and boundness, and the
+admitted identity relationships among records, constants and callables. Shared objects
+remain shared, distinct identities remain distinct, and cycles correspond.
+Corresponding allocations extend this relationship during execution.
+
+Every admitted open configuration must have a related closed configuration
+under the declared entry and installation ABI. Let $\mathcal{T}(P,e,x)$ be
+the observation trace from configuration $x$. The correctness obligation is
 \[
-  \forall e\in\operatorname{Entries}(K),\ \forall a\in D_e:\quad
-  \mathcal{T}(O,e,a)=\mathcal{T}(S,e,a),
+  \forall e\in\operatorname{Entries}(K),\quad
+  (x_O,x_S)\in\mathcal{R}_e
+  \;\Longrightarrow\;
+  \mathcal{T}(O,e,x_O)\simeq_{\mathcal{R}}
+  \mathcal{T}(S,e,x_S),
 \]
-where $S$ is the closed artifact.  This includes errors.  A host adapter may
-materialize an open operation's condition in target-specific code, but the
-materialized condition must have the same observable type and specified
-payload.  If the adapter cannot provide that mapping, the operation is
-rejected; replacing it with a merely convenient \code{\&KEY} error is not
-equivalent.
+for all such configurations, where $S$ is the closed artifact. Related traces
+have the same event order, scalar values, control transfers and logical
+observations, with identity-bearing payloads related by the same evolving
+representation correspondence. This is not physical equality of the two
+heaps. The entry ABI specifies how closed arguments are supplied; the relation
+does not imply an automatic runtime conversion of arbitrary CLOS objects.
+
+This obligation includes errors. A materialized condition has the same
+observable condition type and specified scalar information; object-bearing
+payloads must preserve their admitted observations under the representation
+mapping. An unchanged external operation receives the values and identities
+required by its actual ABI. The correspondence does not authorize giving it
+a record where it expects an original CLOS instance, or silently substituting
+an encoded callable. If the adapter cannot establish the required mapping,
+the operation is rejected. A convenient \code{\&KEY} error cannot replace an
+open construction error with different observable type or information.
 
 \section{External operations and effects}
 
@@ -114,6 +141,31 @@ shared special variables, also belong to the observation trace even when all
 called functions are compiled inside the cohort. Generated dispatch and record
 operations must preserve those updates and their order, together with the
 specified return and condition behavior.
+
+Declaring an external call does not establish a representation ABI for its
+arguments, results, conditions or shared storage. The adapter must establish
+that the boundary preserves their interpretation, or reject the use. Unchanged
+native values retain the value and identity guarantees of that boundary.
+Transport through a helper, multiple values, a callback or a container does
+not by itself establish representation compatibility. An internal call to an
+entry must still satisfy that entry's declared admission contract.
+
+Representation obligations follow observable operations. A list or vector
+can contain lowered records even when its own representation is unchanged;
+proving the container's shape does not prove its elements suitable for every
+external operation. Likewise a source type predicate or equality operation
+must retain its logical meaning after class lowering. The adapter can realize
+the operation over records, establish that its operands are unchanged native
+values, or reject the occurrence when neither realization is available.
+
+Mutable fields require the state that exists at the operation's evaluation
+point. Initial values and declared types alone cannot substitute for current
+boundness or contents after writes, unbinding or callbacks. Effects through
+aliases and during argument or generalized-place evaluation remain ordered
+source effects. A field read from one receiver cannot acquire facts belonging
+only to another receiver of the same class. These are semantic obligations;
+they prescribe neither a particular state-analysis algorithm nor capture of
+an existing configuration graph.
 
 Special variables, handlers, restarts, dynamic binding, multiple values,
 non-local exits, and cleanup in admitted method bodies are ordinary language

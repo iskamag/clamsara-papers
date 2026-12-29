@@ -22,6 +22,13 @@ none of these claims.
 
 \section{Baseline-1 fragment}
 
+Baseline-1 is a requested capability level, not a statement that the current
+SBCL or Mezzano adapter implements every row. It requires the behavior below,
+without prescribing caller inference, scratch emission, a particular IR,
+configuration capture, or an unboxed calling convention. Implementation
+evidence and known boundaries are listed in
+\Cref{sec:sg-repository-evidence}.
+
 An implementation claiming \term{baseline-1} must support and preserve:
 
 \begin{itemize}
@@ -84,8 +91,8 @@ The following are nonconforming:
     can still reach that branch with a value outside the asserted type.
 \end{itemize}
 
-An ordinary closed dispatcher is a conforming optimization.  Open semantics
-are not a fallback.
+An ordinary closed dispatcher is a valid baseline realization. Eliminating
+dispatch is an optional optimization; open lookup is not a fallback.
 
 \section{Conditions and extensions}
 

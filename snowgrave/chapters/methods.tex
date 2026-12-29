@@ -5,30 +5,45 @@
 
 CLOS owns method applicability, ordering, and method combination.  Snowgrave
 uses a normalized host Metaobject Protocol (MOP) seam rather than implementing
-those rules in a dispatcher generator.  For each dispatch-cell representative,
-the adapter supplies applicable methods and performs this operation:
+those rules in a dispatcher generator. For each retained dispatch cell, the
+adapter obtains the ordered applicable methods and asks the MOP for their
+effective-method form and options \cite{amop}:
 
-\begin{lstlisting}[caption={The normalized effective-method operation.}]
-(multiple-value-bind (effective-method options)
-    (closer-mop:compute-effective-method
-      generic-function
-      (closer-mop:generic-function-method-combination generic-function)
-      applicable-methods)
-  (closer-mop:compute-effective-method-function
-    generic-function effective-method options))
+\begin{lstlisting}[caption={The MOP supplies composition before closed compilation.}]
+(closer-mop:compute-effective-method
+  generic-function
+  (closer-mop:generic-function-method-combination generic-function)
+  applicable-methods)
 \end{lstlisting}
 
 When class metaobjects suffice, applicable methods come from
-\code{compute-applicable-methods-using-classes}.  A cell distinguished by an
+\code{compute-applicable-methods-using-classes}, including its certainty
+result. A cell distinguished by an
 \code{eql} value uses \code{compute-applicable-methods} with that representative
-value.  The adapter normalizes the callable convention: the portable closer
-requires a function that receives the generic function's ordinary arguments
-and implements the MOP-produced effective method.  It must not expose an
-implementation-specific argument protocol to application code.
+value, together with the partition-uniformity proof. Sampling one tuple does
+not establish the behavior of the whole cell.
+
+An effective-method form describes composition; its \code{call-method}
+leaves can refer to method metaobjects. The closer resolves those leaves to
+owned method bodies or an equivalent inspectable host representation, lowers
+class operations, and compiles the resulting ordinary functions in the closed
+environment. This is rebuilding from source in the sense defined in
+\Cref{chap:introduction}. An adapter may also provide an
+effective-method-function operation for invocation or inspection.
+
+The deployed result accepts the generic function's ordinary arguments and
+implements the MOP-produced composition. Any method-function calling
+convention is private to the adapter. Effective-method composition and its
+constituent bodies participate in the same second compilation as other source.
+
+The current source core uses retained Lisp forms. It captures composition source through an owned standard method combination
+and Closer MOP, resolves authored methods and generated accessors, and emits
+their bodies through its source transformer. Unsupported
+effective-method options cause rejection.
 
 \section{Static methods and dispatch}
 
-For generic $g$ and cell $d$, the first pass records a static effective method
+For generic $g$ and retained cell $d$, the first pass records a static effective method
 $E(g,d)$.  It contains every selected \code{:around}, \code{:before}, primary,
 and \code{:after} method in CLOS order, the next-method continuation, custom
 method-combination behavior, multiple values, non-local exits, cleanup, and
@@ -36,11 +51,33 @@ the generic function's complete argument contract.  An implementation may
 store $E(g,d)$ under an ordinary name or emit ordinary code, but the second
 pass must see a stable binding that cannot perform open lookup.
 
+All generated method and dispatcher names are assigned before their bodies
+are compiled. A call from one effective method to another generic then names
+that generic's closed dispatcher; a helper or accessor reference follows the
+same binding map. Mutually recursive methods require no special runtime
+linking protocol: the host compiler handles ordinary mutually referring
+functions once their closed names and definitions are available.
+
 The public generic name becomes an ordinary dispatcher.  It chooses one cell,
 then calls its static effective method.  A dispatcher may be a decision tree,
 table, type test, or direct call.  It must use the finalized argument
 precedence order for multiple dispatch and must give the same ordered method
 list for every tuple in a cell.
+
+The compiler need not select one effective method for every source call.
+When a call can reach several admitted cells, finite runtime dispatch is the
+ordinary closed result. Proving a unique target can remove that dispatch, but
+is an optimization rather than a premise of the basic construction. Likewise,
+configuration capture and receiver-state inference can support additional
+admission or specialization; they are not prerequisites for asking the MOP
+for composition over an already established finite domain.
+
+For a collector configured once, those fixed component choices instead
+define a stronger deployment boundary: its admitted entry selects effective
+methods at compilation, and unresolved selection rejects the binding.
+The general finite dispatcher can remain in the cold construction
+environment. It need not remain in the configured collector's execution.
+\Cref{sec:sg-configured-binding} describes the current hosted realization.
 
 \begin{lstlisting}[caption={A generated dispatcher has no open fallback.}]
 (defun %closed-account (policy object)
@@ -57,8 +94,10 @@ external entry, the declared fixed violation operation may signal a specified
 closed-world condition or transfer to a target-supplied non-returning failure
 operation.  It must never invoke the open generic.  Standard
 \code{no-applicable-method} and \code{no-next-method} behavior for admitted
-tuples is materialized through the MOP; the violation path is only for outside
-the declared domain.
+tuples is materialized according to the finalized open protocol; the violation
+path is only for outside the declared domain. A host error mapping can supply
+stock behavior, while admitted authored miss methods require their own closed
+realization.
 
 \section{Argument contracts and specializers}
 
@@ -67,6 +106,17 @@ Optional, rest, and keyword arguments do not select methods, but wrappers and
 dispatchers preserve congruence, defaults, supplied-p variables, keyword
 checking, and \code{:allow-other-keys}.  A congruence error belongs to the
 open pass; the close does not accept an incongruent world.
+
+The portable source core transports bounded required/optional calls as scalar
+arguments plus a supplied-prefix count. Each method binds its own ordinary
+lambda list, so omitted defaults execute locally, and a next-method call
+receives the original arguments even if a method assigns its parameters.
+Generics with rest or keyword tails retain list transport. The bounded
+dispatcher accepts an overflow tail solely to preserve the host's ordering
+of no-applicable-method and excess-argument errors; valid bounded calls have
+an empty tail. Argument lists for miss conditions are constructed only on
+the exceptional path. Removing these lists does not itself remove method
+selection: the current whole-source dispatcher still selects a finite cell.
 
 Class specializers are partitioned over the sealed class universe.  A built-in
 specializer such as \code{number}, \code{symbol}, or \code{sequence} requires
@@ -113,15 +163,15 @@ inside the combination as well as authored bodies.
 A generic with no applicable method is closed in one of two ways: materialize
 its ordinary miss behavior, including a specialized miss generic when the
 world supplies one, or reject the generic.  The generated domain-violation
-operation is not a miss implementation.  Setf generic functions close their
-setf expander, function cell, and function-valued references under the same
-rule.
+operation is not a miss implementation. A setf generic's function binding and
+function-valued references follow the same rule. Any admitted generalized-place
+expansion must also resolve its resulting calls to the closed bindings.
 
 \section{Functions as values}
 
-A closed generic can be used as \code{\#'name}, passed to \code{funcall} or
-\code{apply}, or captured by \code{load-time-value}.  The second pass binds
-all such references to the ordinary closed dispatcher.  A reference that
+For each admitted use of a closed generic as \code{\#'name}, an argument to
+\code{funcall} or \code{apply}, or a \code{load-time-value} capture, the
+second pass binds the reference to the ordinary closed dispatcher. A reference that
 retains the pass-one funcallable object is a residual dependency and causes
 rejection.  This applies inside method bodies and helper closures, not only at
 source forms whose operator is the generic name.

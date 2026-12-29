@@ -1,102 +1,125 @@
 \chapter{Authored Interface}
 \label{chap:interface}
 
-\section{Definition forms}
+\section{Definition forms and source ownership}
 
-A source package opts into closing by importing Snowgrave replacements for the
-three CLOS definition forms.  In the open pass these forms have the specified
-effects of \code{defclass}, \code{defgeneric}, and \code{defmethod}; they also
-record source provenance needed to repeat the definitions.  The wrappers do
-not introduce a plan language or a new method body syntax.
+An authored library uses ordinary CLOS definitions and ordinary Lisp bodies.
+The closer needs the ordered definitions, including method bodies and the
+ordinary functions that call or capture them. An adapter may provide
+recording wrappers with the ordinary defining effects, but wrappers are not
+part of the rebuilt core's public API. It accepts explicitly supplied
+ordinary Common Lisp definitions through \code{:forms} or \code{:files}.
 
-\begin{lstlisting}[caption={A source package uses the ordinary CLOS shape.}]
-(defpackage #:example.policy
-  (:use #:common-lisp)
-  (:shadowing-import-from #:snowgrave
-    #:defclass #:defgeneric #:defmethod))
+The source owner preserves documentation, declarations, lambda lists,
+qualifiers, specializers, generic options, observable definition order and
+relevant lexical environments. Macro-generated definitions need the same
+provenance. MOP mutation that bypasses the owned definitions is rejected unless
+an adapter can reproduce it. An ambient method-combination registration alone
+is insufficient: an admitted authored combination includes its defining source.
 
-(in-package #:example.policy)
+The following form list illustrates the current explicit-source interface.
+The library's definitions themselves have no dependency on Snowgrave.
 
-(defclass policy () ())
-(defclass fast-policy (policy) ())
-
-(defgeneric account (policy object))
-(defmethod account ((policy policy) object) 1)
-(defmethod account ((policy fast-policy) object)
-  (+ 1 (call-next-method)))
+\begin{lstlisting}[caption={Owned ordinary source for a small closing cohort.}]
+(defparameter *policy-source*
+  '((defclass policy () ())
+    (defclass fast-policy (policy) ())
+    (defgeneric account (policy object))
+    (defmethod account ((policy policy) object) 1)
+    (defmethod account ((policy fast-policy) object)
+      (+ 1 (call-next-method)))
+    (defun run-policy (policy) (account policy nil))))
 \end{lstlisting}
-
-A wrapper preserves the defining form's documentation, declarations, lambda
-list, qualifiers, specializers, generic options, source order where observable,
-and lexical environment.  A macro-generated definition is admitted only if it
-reaches the wrapper with this provenance.  MOP mutation that bypasses the
-wrapper is rejected unless an adapter can reproduce its source and semantics.
 
 \section{Closing declaration}
 
-The driver operation
-\code{close-source-unit} takes an ordered source unit and one immutable
-closing declaration.  The declaration contains:
+The driver operation \code{close-source-unit} takes the source and an
+immutable closing declaration containing:
 
 \begin{itemize}
-  \item a stable unit identity (name and version);
-  \item the wrapped classes and generic functions to close;
-  \item a sealed class universe, including each non-universal built-in class named by a
-        method specializer and every class admitted at an external entry;
-  \item externally callable ordinary-function entries and the class/\code{eql}
-        domain at every required argument position;
-  \item names of operations that remain external calls; and
-  \item the target-independent policy for a domain violation.
+  \item a stable unit identity;
+  \item the classes and generic functions to close;
+  \item a sealed class universe, including the non-universal built-in class
+    roots used by specializers or admitted entry domains;
+  \item ordinary-function entries and their required-argument domains;
+  \item operations permitted to remain external; and
+  \item the domain-violation policy and any explicitly selected extensions.
 \end{itemize}
 
-The operation returns one closed unit on success. It signals a build condition
-from the hierarchy in \Cref{chap:conformance} on an unsupported form, incomplete
-domain, nonreproducible source, MOP failure, unclosed call or class operation,
-residual metaobject, or failed audit.  It
-must publish no partial unit.  The unit identity is not a live namespace and
-cannot be reused to add definitions.
-
-The following form illustrates the data shape.  Names are part of the build
-contract even if an implementation exposes a different host API.
-
-\begin{lstlisting}[caption={A finite closed-world declaration.}]
+\begin{lstlisting}[caption={Closing the owned source with the source core loaded.}]
 (snowgrave:close-source-unit
-  '(:system "example-policy")
+  (list :forms *policy-source*)
   :unit-name '(example.policy :version 1)
   :closed-classes '(policy fast-policy)
-  :universe '(policy fast-policy number symbol)
+  :universe '(policy fast-policy)
   :closed-generics '(account)
   :entries '(run-policy)
   :external-domains '((run-policy (policy)))
   :external-operations '())
 \end{lstlisting}
 
-A class domain names possible values, not memory placement or application
-policy.  Naming \code{policy} admits its sealed subclasses, including
-\code{fast-policy} in this declaration.  A built-in domain root is included when named; its frozen subclasses are
-included with it. The universal specializer \code{t} follows the rule in
-\Cref{chap:model}.  Explicit tuple enumeration may supplement inference when a
-foreign entry cannot be analyzed.
+The class domain \code{policy} includes its sealed subclass
+\code{fast-policy}. It names logical input values, not memory placement.
+Closed callers supply the corresponding admitted records under the unit ABI;
+this declaration does not install an automatic converter for arbitrary open
+CLOS instances. The universal specializer \code{t} follows the partition
+rule in \Cref{chap:model}. Entry domains can contain infinitely many values
+while admitting a finite dispatch partition.
+
+Success returns one closed unit. Failure signals a diagnostic from
+\Cref{chap:conformance} and publishes no usable partial unit. The unit identity
+cannot be reused to add definitions. The caller resolves an entry through
+\code{unit-function}; serializable source, metadata and reports are separate
+from that installed function binding.
 
 \section{Ordinary calls and captures}
 
-An ordinary function joins the cohort when its code can call or capture a
-closed definition, or when a closed root reaches it.  The second compilation
-must recompile it.  References through \code{\#'name}, \code{funcall},
-\code{apply}, setf function names, macros, and \code{load-time-value} are
-references to the closed binding after that compilation.  A call outside the
-cohort is allowed only if its operation is listed as external.
+The deployed cohort includes each ordinary function and effective-method body
+needed by calls, captures, construction and published values. The second
+compilation reprocesses this entire cohort. References through \code{\#'name},
+\code{funcall}, \code{apply}, setf function names, macros and load-time values
+must bind to the closed definitions. Ordinary Common Lisp operations use the
+admitted host realization. Other calls outside the cohort require declared
+external operations. An internal code key does not publish an
+additional entry or enlarge an existing input domain.
 
-The declaration does not contain target names such as wired, supervisor,
-allocator, garbage collector, pager, or placement.  A target adapter reports
-whether the ordinary closed unit is usable in a particular context.
+An implementation may conservatively retain all selected definitions.
+Pruning code or dispatch cells needs a complete reachability argument; it is
+not necessary merely to replace open dispatch with an ordinary finite
+function. Constructors retain their admitted defaults, initforms and actual
+initialization methods. Unknown callees or argument tails do not prove that
+an operation is unreachable.
+
+The rebuilt core retains the complete supplied cohort. When supplied,
+\code{:closed-classes} and \code{:closed-generics} must name its complete
+owned sets; partial selection is rejected. The earlier deployment-root
+policies and pruning analyses are absent. \Cref{chap:hosted} states the
+current fragment. Source provenance applies to the complete supplied input.
+
+\section{Optional configuration input}
+
+An implementation can additionally close existing objects, instead of relying
+only on closed construction. This requires a joint representation mapping for
+roots, sharing, cycles, boundness and any native aliases. Capture alone gives
+no invariant about subsequent mutation. An optimization using captured field
+facts needs preservation over every admitted execution, or an exact runtime
+check whose behavior satisfies the contract.
+
+\Cref{chap:composition} states those conditional obligations. The rebuilt
+core rejects configuration capture and \code{:native-bindings}; the earlier
+implementation is retained in Git history. Configuration capture and its
+state analysis are not prerequisites for the basic construction.
 
 \section{Sealing and redefinition}
 
-After the declaration is frozen, no method, subclass, superclass edge, slot,
-lambda list, argument precedence order, or method combination may change.
-Adding or redefining one requires a new unit.  An implementation must reject a
-builder definition that can participate but lacks reproducible provenance.  A
-failed close leaves the source environment and any previously published unit
-unchanged; recovery is a build-system responsibility, not a runtime rollback
-protocol.
+After sealing, no method, subclass, superclass edge, slot, lambda list,
+argument precedence order or method combination may alter the closed unit.
+A change requires a new close. Source effects performed by admitted
+compile-time code retain their ordinary semantics; isolation of the builder
+must not be mistaken for transactional rollback of arbitrary external effects.
+A failed close publishes no replacement unit and leaves previously installed
+units unchanged.
+
+Target concepts such as wired placement, supervisor execution, allocation or
+paging do not belong in the portable closing declaration. The target adapter
+separately reports whether the ordinary result is usable in a given context.

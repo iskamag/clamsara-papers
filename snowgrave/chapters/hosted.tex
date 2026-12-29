@@ -1,0 +1,276 @@
+\chapter{Portable Source Core}
+\label{chap:hosted}
+
+This chapter describes the portable source implementation. Configuration
+image capture, mutable-field inference and native target adapters are outside
+its supported fragment.
+
+The current code implements a restricted MOP-to-functions-and-structures
+mechanism. The broader semantic and validation requirements in this paper
+remain requirements; this chapter does not claim full Baseline-1 conformance.
+
+\section{Owned source and the two environments}
+
+The entry point accepts ordered ordinary definitions through
+\code{(:forms forms)} or \code{(:files pathnames...)}. Source packages must
+already exist. Classes, generic functions, methods, ordinary functions and
+source globals have owned definitions. The current core retains the whole
+supplied cohort; it performs no caller reachability or field-state inference.
+
+\code{src/source.lisp} indexes the definitions and constructs the disposable
+open definitions. \code{src/normalize.lisp} freezes a host-expanded snapshot
+of bodies and initializers before either pass. Both binding transformations
+consume that same representation. \code{src/walker.lisp} uses the portable
+\code{cl-form-types} walker and \code{cl-environments} lexical interface;
+\code{src/rewrite.lisp} rebinds calls, captures and supported class operations.
+Small adapters in \code{src/hosts/} normalize private macro-expansion helpers
+and optimization declarations back into ordinary source. Standard native
+places, multiple-value bindings, and condition/restart forms retain their
+portable syntax. Preserving multiple-value bindings avoids retaining closure
+allocations introduced by a host macro expansion. No generic pass imports an implementation
+package or queries compiler IR.
+
+\code{close-source-unit} in \code{src/unit.lisp} builds the open CLOS world
+in a fresh package, prepares layouts and MOP compositions, and installs the
+generated ordinary definitions in a different package. The host handles the
+compilation of those definitions, and compilation failures abort the close.
+Disposable builder functions and class bindings are removed before a completed
+unit returns, and the builder package is deleted. Cleanup leaves constant
+bindings intact on their detached symbols; Common Lisp does not permit
+unbinding a constant.
+The generated source is also available for
+ordinary source loading or \code{compile-file} in another host process.
+
+\section{MOP compositions and ordinary calls}
+
+\code{src/dispatch.lisp} obtains ordered applicable methods through Closer MOP.
+\code{src/composition.lisp} creates a disposable compatible generic function
+and calls \code{closer-mop:compute-effective-method} with an owned long-form
+method combination implementing standard ordering. The combination captures
+its source before the host can turn it into an opaque compiled function.
+This avoids assuming that the MOP returns an inspectable Lisp form on every
+host. Owned short-form \code{define-method-combination} definitions use a
+shared source producer parameterized by the authored qualifier, operator,
+single-method identity flag and primary ordering. Both producers materialize
+ordinary source; no disposable combination type is installed in a host-global
+registry. Long-form custom combinations remain outside the admitted fragment.
+The emitter resolves
+\code{call-method} leaves to owned method bodies and generated accessor
+operations. Ordinary calls inside those bodies use the same closed binding
+map as calls in helpers. Each required argument is classified once in the
+finite partition. Cells with the same ordered applicable methods share one
+effective body and keyword validator. This general construction environment
+uses ordinary generated method selection, with no effective-method cache
+populated on first invocation. It is an intermediate result for a configured
+collector, not evidence that its final entry needs runtime dispatch.
+
+Named function references and literal symbol callbacks in recognized standard
+operator positions are rebound through that map. Quoted callback names denote
+global functions; lexical function bindings retain their separate scope.
+This transformation does not prove the provenance of arbitrary computed
+function designators or functions returned by external operations.
+
+The initial method fragment includes standard primary, before, after and
+around combination, no-argument next-method continuations, and ordinary
+optional, rest and keyword binding. Each method is emitted with an ordinary
+lambda list. Generated validators account for the generic's applicable-method
+keyword contract. Required-argument partitions distinguish owned record
+classes and supported nested or disjoint built-in class domains. An unresolved
+native intersection is rejected.
+
+Generated method leaves retain their required-argument specializers as
+compiler-visible types: owned class types become unions of their sealed
+physical record types. Bounded leaves declare their fresh ABI parameters;
+list-based leaves assert the required elements before binding method
+parameters and evaluating defaults. Source parameters remain assignable,
+and no specializer declaration is imposed on their later values.
+
+\code{eql} method specializers, custom generic-function classes, long-form method
+combinations and unsupported effective-method options are rejected. Authored
+changed-argument next-method calls and captures of the next-method function
+are also rejected by the initial continuation profile. These are
+implementation boundaries rather than limitations of MOP composition in the
+specification. Error timing still requires its own differential evidence;
+successful ordinary calls do not establish every condition row.
+
+\section{Actual structure layouts}
+
+\code{src/records.lisp} obtains finalized effective slots and class precedence
+from the MOP. It generates a distinct \code{defstruct} for each owned class,
+with flattened instance fields and an integer boundness bitmap. The runtime
+record contains no CLOS class or slot-definition metaobject. Logical class
+predicates use the sealed superclass relation, including multiple inheritance;
+the physical structure types need not reproduce that inheritance hierarchy.
+
+Each field carries a physical \code{:type} derived from its effective slot
+declaration. Numeric unbound placeholders use zero in the corresponding
+scalar family, allowing the host's ordinary raw-slot selection. Reference
+fields use \code{nil}. When the placeholder is outside the logical slot
+type, the physical type also admits its scalar family or reference placeholder. Checked stores still
+enforce the full logical declaration, and bound reads assert its translated
+type. Neither construction placeholders nor unbinding evaluate authored
+initforms. The boundness bitmap has a bounded unsigned-integer type.
+An unbound read's restart result remains outside the bound-field assertion.
+
+Stock constructors preserve initargs, inherited defaults and per-construction
+initform evaluation. Slot operations distinguish bound \code{nil} from an
+unbound field. An unbound read signals \code{unbound-slot} with the related
+record and slot name, and supplies use-value and store-value restarts. A store
+checks the admitted slot type before updating the field and boundness.
+
+The first construction fragment requires owned standard classes with instance
+slots. It rejects class-allocated storage, custom metaclasses, external
+superclasses and authored construction or slot-error protocol methods.
+Construction uses one replacement \code{make-instance} binding in the
+second environment. A source class symbol resolves to its closed descriptor;
+a descriptor already supplied by the caller is used directly. The descriptor
+holds its generated constructor function. Direct calls, captured function
+references and supported symbol callbacks use this same binding. There is no
+separate class-selection case at each construction site. In the first
+environment, a symbol-name table resolves source names to the isolated CLOS
+classes before ordinary CLOS construction.
+
+Slot operations accept runtime symbol names and select among the sealed
+layouts. There is no conversion of existing arbitrary CLOS object graphs.
+Unsupported type predicates and representation observations require an
+explicit realization before they can be admitted.
+
+\code{src/metadata.lisp} emits ordinary class and effective-slot descriptors
+for cold layout admission. The supported queries are \code{find-class},
+\code{class-of}, \code{class-name}, \code{class-slots},
+\code{finalize-inheritance}, and slot name, allocation and type queries.
+Class identity and stock effective-slot identity are stable within this table.
+Finalization is a no-op only for owned layouts already finalized by pass one.
+This is a sealed read-only projection, not a runtime MOP: native foreign class
+queries, mutable metaobjects and general metadata type tests remain outside
+its admitted domain.
+
+\code{src/observation.lisp} preserves CLOS identity under \code{equalp},
+including records nested in lists and arrays. Applying the host's structural
+comparison directly to lowered records would silently change this behavior.
+Opaque foreign structures and hash-table comparisons require a further
+realization and currently signal an unsupported observation.
+
+\paragraph{Clamsara integration boundary.}
+The complete engine rewrite at Clamsara revision \code{19bd1e7}, together
+with its word-memory model, supplies 272 definitions from 15 ASDF source
+files. The whole-source gate retains the consumer's cold MOP admission checks and
+exact class-identity tests. These execute against the closed descriptors; no
+original CLOS admission helper is passed through as an external operation.
+\Cref{sec:sg-repository-evidence} describes the workloads and replay phases
+that measure this integration.
+
+\section{Literals, output and evidence}
+
+The source owner copies supported cons, string and simple-vector literal
+graphs while preserving their identity relationships. Emitted allocation and
+edge-setting forms reconstruct those literals without relying on compiler
+constant coalescing. Each string node uses \code{copy-seq}, preserving fresh
+identity without generating a separate assignment for every character.
+This literal mechanism does not supply live configuration capture or named
+native resource imports.
+
+The unit exposes installed public functions, emitted source and metadata.
+Source printing uses standard readable syntax rather than requesting host
+readable extensions such as SBCL's specialized-array reader syntax. After
+package bootstrap, definitions are printed and compiled in their owned output
+package: a host may intern structure helper names during macro expansion.
+Portable argument errors use a generated subclass of \code{program-error}; native
+private condition classes and private report payloads are not preserved.
+The residual source check rejects builder-package symbols and non-source
+objects in the emitted forms. It does not inspect every constant or capture
+of the final compiled machine code, nor establish the transitive behavior of
+arbitrary declared external operations. It is construction evidence for this
+source route, not a complete compiled-root conformance proof.
+
+Public entries currently have required parameters and declared argument
+domains. The constructor and slot implementations cover the supported owned
+record operations. A general exact mapping of foreign-receiver failures,
+missing-slot reports, native parser payloads and every host error timing is
+not established. These omissions limit the equivalence claim; tests of valid
+record operations cannot turn them into supported error behavior.
+
+\section{Binding one fixed configuration}
+\label{sec:sg-configured-binding}
+
+\code{bind-entry} in \code{src/configuration.lisp} takes a closed unit, an
+entry name, its actual argument objects, and explicit component-role
+declarations. It returns a zero-argument function for that configuration.
+The configured collector's model, allocator and pending-storage choices are
+compilation inputs. Runtime reconfiguration is outside this contract.
+
+A role declaration names a source class and its component slots. A slot
+group permits an exchange of its initially validated identities: Cheney's
+source and destination can exchange without admitting a new allocator.
+Admission follows only declared component edges, checks that each role is
+bound, and records the exact structure types and permitted identities.
+Native data arrays and ordinary mutable state are not traversed or frozen.
+An immediate class match alone is insufficient for replacement: an unrelated
+instance could contain a different nested configuration.
+
+The binder enforces the seal through the unit's exposed writers and
+\code{slot-makunbound} operations as well as the specialized entry's writes.
+A sealed role cannot become unbound or acquire an undeclared component.
+Ordinary slots retain their boundness, type checks, missing-slot failures and
+unbound-slot restarts. The representation's private raw structure accessors
+are outside the source program's interface. Binding is a cold publication
+operation; it must not race execution or another binding operation on that
+unit. Every configured implementation records its physical write/unbind
+dependencies, including currently unsealed fields. A new seal regenerates
+affected implementations against the staged write restrictions. Their
+original admitted role identities are retained rather than resampled from
+mutable exchange groups. Read specialization continues to use only those
+original role facts.
+
+Each returned callable invokes a permanent named target under an explicit
+\code{notinline} declaration. New generations compile in private packages;
+all replacement code and ordinary writer guards compile before any live
+target or seal changes. Publication restores function bindings and unit state
+if commit fails. Replaced generation packages are retired after commit.
+Generated stores contain static identity guards where a seal applies, and
+ordinary physical operations otherwise; they neither capture the unit nor
+consult its seal registry at invocation time. Binding recipes, seals and
+permanent entry names have the unit/process lifetime; dropping a returned
+function does not unload them.
+
+Pass one retains plain selection recipes: partition axes, cell-to-effective-
+method source, physical slot realizations and generated function identities.
+These contain no open MOP objects. For each binding, helper names are isolated
+in a private package. \code{src/specialization/} specializes ordinary source
+using actual root types, sealed role types, lexical bindings and source type
+declarations. A call is selected only when every possible partition cell has
+the same retained composition. Selected methods and helper clones expose those
+facts to subsequent source calls. Ordinary mutable fields are never sampled
+as constants; assignments and dynamic bindings invalidate incoming facts.
+Recursion publishes its generated name before walking the body and uses an
+unknown result fact until the body is available. There is no compiler-IR
+inspection, mutable-field inference or scratch-emission fixed point.
+
+The retained plan distinguishes stock accessor leaves from authored method
+graphs. Configured calls expand those leaves after selecting their physical
+slot operation, allowing host optimization across field reads and writes.
+Other specialized helpers keep ordinary named calls, preserving shared
+branch and escalation graphs. Unbound-slot continuation results retain their
+original domain; expansion does not assert the slot type over a restart result.
+
+An unresolved method or slot selection causes rejection during this source
+pass, before compilation or publication. Unknown callbacks, escaping owned
+functions, lexical closures requiring capture conversion and component
+construction are also rejected. Authored load-time evaluation requires an
+explicit cold realization; the binder's own component captures are introduced
+after this source admission check. A unique physical slot layout can retain an
+ordinary receiver validity check and its existing error mapping. Native
+condition/restart slow paths retain hosted semantics and are not supervisor
+admitted. The profile supports bounded required/optional generic calls;
+variable argument tails and ambiguous layout choices require further
+realization. Host compilation receives ordinary functions with resolved
+method and slot calls; it does not decide which collector is configured.
+
+Borrowed live arguments and components use mutable \code{load-time-value}
+captures rather than quoted immutable literals. Their data remains live.
+The current binding is a live host function, not an independently
+externalized configured image. The earlier source/FASL replay boundary still
+applies to the general source unit. Independent configured-image replay,
+native resource import and Mezzano installation require further target work;
+the current result makes no supervisor-residency or native-target claim.
+\Cref{sec:sg-repository-evidence} records the separate configured gate.

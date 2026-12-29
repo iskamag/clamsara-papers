@@ -8,6 +8,9 @@ choose different names and record layout, but it must provide every helper
 operation specified here and the same observations. The fixture requires
 baseline-1 plus admitted \code{eql} specializers; baseline-1 alone does not
 promise support for the two \code{lookup} methods.
+The current source core rejects those specializers and the authored
+initialization method below; this is a specification fixture, not its runtime
+test suite.
 
 \section{Authored source}
 
@@ -62,7 +65,7 @@ they appear in \code{:universe}.
 
 \begin{lstlisting}[caption={The closing declaration for the fixture.}]
 (snowgrave:close-source-unit
-  '(:system "example-world")
+  (list :forms *example-world-source*)
   :unit-name '(example.world :version 1)
   :closed-classes '(unit sensor labeled tagged-sensor)
   :universe '(unit sensor labeled tagged-sensor number symbol)
@@ -73,6 +76,10 @@ they appear in \code{:universe}.
                       (boot-world ()))
   :external-operations '())
 \end{lstlisting}
+
+Here \code{*example-world-source*} denotes the ordered forms in the preceding
+source listing. It is source input, not a request to discover an ASDF system
+or inspect already compiled functions.
 
 The declaration has no admitted external operation.  The entries expose
 returned values and the mutation of \code{*log*}; those are ordinary language
@@ -145,7 +152,12 @@ are outside the declared reachable domain and use the fixed violation path.
 
 The following operations are the complete helper contract used by the closed
 forms in this fixture.  They are ordinary generated operations, not CLOS
-calls:
+calls. These are fixture-local schematic helpers. The fixture's allocator
+accepts a class token and its predicate includes unit membership. The current
+core instead emits private per-class structure constructors and predicates,
+as described in \Cref{chap:hosted}; these helper names are not public exports.
+
+The fixture contract is:
 
 \begin{description}
   \item[\code{(sg-make-record class)}] allocates a record for one named class

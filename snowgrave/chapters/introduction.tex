@@ -20,6 +20,54 @@ closed artifact can be emitted.  A target adapter may then place and admit the
 ordinary result.  Garbage collection, paging, persistence, scheduling, and
 memory placement are not Snowgrave concepts.
 
+\section{The basic construction}
+
+Throughout this paper, \term{source} means a rebuildable program
+representation, including the bindings and defining environments needed for
+recompilation. Retained Lisp forms and suitable host compiler representations
+are both source in this sense. Rebuildability is part of the original premise.
+
+The design starts with a small construction:
+
+\begin{enumerate}
+  \item Load the owned source in a disposable CLOS environment and finalize
+    the selected classes and generic functions.
+  \item Ask the MOP for each admitted effective method, retaining a form or
+    another adapter-supported representation whose dependencies can be rebuilt.
+  \item Generate ordinary record definitions and operations for the finalized
+    classes, and ordinary functions for the effective methods and dispatchers.
+  \item Reprocess the method bodies and the rest of the deployed source in the
+    closed environment. Compile them with references bound to those generated
+    functions and record operations, then check the resulting dependencies.
+\end{enumerate}
+
+This is the meaning of ``compiling twice.'' The second pass rebuilds the
+code inside effective methods, ordinary helpers and function captures against
+the closed bindings. \Cref{chap:methods} describes the MOP boundary.
+
+Class-to-structure conversion supplies storage, while generated operations
+preserve the admitted class predicates, slot boundness and initialization.
+A finite ordinary dispatcher may remain when runtime arguments select among
+several precomputed effective methods. Neither operation requires runtime MOP
+lookup. The host compiler still compiles ordinary Lisp bodies.
+
+\section{Contract, implementation, and extensions}
+
+The construction above is the core design. It does not require capturing a
+live configuration, proving that a mutable field always contains one kind of
+value, removing every dispatch branch, or choosing a special call convention.
+Those capabilities introduce additional premises and validation obligations.
+Ordinary checked record operations and a complete finite dispatcher are valid
+results when they preserve the admitted observations.
+
+The specification states those observations and the required artifact
+properties. \Cref{chap:hosted} separately describes the current source core's
+source restrictions and the boundary with optional configuration analysis;
+\Cref{chap:validation} distinguishes required tests from repository evidence.
+An adapter's conservative refusal is not automatically a limitation of the
+two-pass design. Conversely, describing a mechanism here does not establish
+that every adapter implements it.
+
 \section{Normative terms}
 
 The words \emph{must}, \emph{must not}, \emph{should}, and \emph{may} have

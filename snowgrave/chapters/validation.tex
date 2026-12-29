@@ -3,6 +3,12 @@
 
 \section{Validation layers}
 
+This chapter states validation obligations.  A required row is not a claim
+that the repository implements or has passed it.  The implementation map in
+\Cref{sec:sg-repository-evidence} identifies existing mechanisms and fixtures;
+an execution report must separately identify the revision, environment, rows
+run, failures, and omissions.
+
 A conformance suite compares the finalized open world with the closed unit,
 checks that no builder object remains reachable, and then applies the target's
 execution-context checks.  These are separate layers:
@@ -19,7 +25,10 @@ execution-context checks.  These are separate layers:
 
 A layer cannot discharge another.  In particular, an allocation result does
 not establish method order, and method equivalence does not establish absence
-of an open discriminator.
+of an open discriminator.  Tests exercise the MOP materialization, record
+lowering, and recompilation mechanism independently of optional configuration
+capture.  A failure in the latter is not by itself a counterexample to the
+former; its failing assumption must be identified.
 
 \section{Generic-function matrix}
 \label{sec:sg-generic-matrix}
@@ -49,10 +58,12 @@ Setf generic & Closed expander, function cell, call, and \code{\#'} reference \\
 \bottomrule
 \end{longtable}
 
-The suite includes recursion between closed generics, a helper cycle, a
+A conformance report includes recursion between closed generics, a helper cycle, a
 non-local exit through an around method, and a handler or cleanup whose order
-is visible.  Each row is run on the representative and on all values needed
-to establish cell uniformity.
+is visible.  Each row exercises representative values and boundary cases.
+Finite observations can refute cell uniformity but cannot establish it for
+an infinite domain; the adapter's partition construction must separately
+justify the uniformity claim.
 
 \section{Class, capture, and error matrix}
 \label{sec:sg-class-matrix}
@@ -67,13 +78,247 @@ comparing exact observable type and specified payload.  A raw keyword parser
 is not accepted as a substitute for an open construction error unless the
 adapter's mapping proves equivalence.
 
+Positional-call tests compare omitted and supplied optional values, supplied-p
+flags, method-local defaults, qualifier order, original-argument next methods,
+finite indirect identity choices, and runtime CEM effects before errors.
+Runtime-only artifacts repeat these observations. Hosted allocation measurements
+pair warmed native and closed loops with an allocating calibration; they check
+argument transport separately from allocations performed by authored bodies.
+They do not establish Mezzano supervisor admission.
+
 Capture tests create references before and after materialization: name calls,
 \code{(load-time-value \#'g)}, generic values in constants and closures,
 internal calls in method bodies, mutually recursive generics, macro expansions
-to \code{\#'g}, accessors, and class operations.  The harness replaces each
-pass-one generic with an unconditional failure where the host permits it.
+to \code{\#'g}, accessors, and class operations.  The harness should replace
+the relevant open generics with unconditional failures where the host permits
+it, then invoke the closed entries.  A report identifies which generics were
+actually replaced.
 The structural report must additionally show no open class, method, generic,
 slot-definition, or method-combination object reachable from deployed roots.
+
+\section{Optional configuration and state proofs}
+\label{sec:sg-state-validation}
+
+The following rows apply when an adapter captures a particular live
+configuration or uses inferred mutable-field invariants to admit code.  They
+validate those additional premises.  They do not prescribe a graph analysis,
+relational domain, or fixed-point implementation for every closer.
+
+Configured-state tests also inspect implicit callable authority in native
+conditions. A generic's initial arity error, standard
+\code{no-applicable-method} error, or \code{no-next-method} error can retain
+that generic without an authored \code{function} expression. Auditing unknown
+inputs alone does not establish an external result or effect contract for the
+relocated callable. A profile that forbids this exposure must close that path
+or reject it. Missing caller facts must not be replaced by a constructor's
+poststate.
+
+An adapter using admitted-state invariants at retained roots also tests a
+captured bound field against an added constructor that omits it, explicit
+reinitialization after unbinding, escaped arbitrary callers, and same-class
+instances with different states. A valid state in which either a cursor or
+its backing space is bound must not become a claim that both are bound.
+Helpers called before and after stock initialization contribute both input
+states. A proved empty private population retains its bodies, dependencies
+and residual checks; adding a producer must restore its private-state audit.
+These rows are required when that proof is used, not evidence that the current
+hosted profile implements it.
+
+Helper state transport also requires equal, distinct and may-alias callers of
+the same ordinary body; before/after initialization calls; returned primary and
+secondary aliases; value-before-effect forms; and finite alternative callees
+whose effects differ. Tests compare open and closed values and effects, retain
+private unbound-slot refusal, and check that different layout field orders
+converge without an iteration cutoff. Emitted artifacts retain one ordinary
+body per helper and no scoped analysis identities. These checks do not replace
+the admitted-state ingress and transition proof above.
+
+Class-conditioned helper views additionally test disjoint fields and generated
+readers, same-class instances with different values or boundness, writes and
+unbinding before dispatch, must and may aliases, unsupported helper effects,
+opaque and mixed native ingress, multidispatch, and multiple inheritance with
+both populated and empty layouts. A peer-field effect must retain the peer's
+source class rather than borrowing the target's class. Finite empty coverage,
+pending bottom and unknown coverage are checked separately. These facts remain
+cold compiler data and are absent from the emitted source and metadata.
+
+Native container-store rows distinguish the record field holding a container
+from the cells of that container.  They check that a completed cell store
+preserves an unchanged field, while effects during receiver, index, and value
+evaluation remain visible.  Stores of private records or relocated callables,
+replacement or unbinding of the enclosing field, nested generalized places,
+and setter error payloads require their own observations or refusals.
+
+\section{Repository evidence and limits}
+\label{sec:sg-repository-evidence}
+
+This source map identifies implementation mechanisms and fixtures, not a
+fresh execution report.
+
+\paragraph{Core construction.}
+\code{src/literals.lisp} owns literal graphs and preserves their identity.
+\code{src/source.lisp} indexes source definitions and prepares the open definitions. \code{src/normalize.lisp} freezes macro-expanded bodies and
+initializers before either environment is built.
+\code{src/rewrite.lisp} uses the portable lexical walker to
+rebind calls, function references and supported record operations.
+\code{src/dispatch.lisp} constructs the finite class partition and groups
+its applicable-method lists. \code{src/methods.lisp} emits owned method bodies
+and continuations, using the argument transport in \code{src/method-abi.lisp}.
+\code{src/records.lisp} emits one ordinary structure type per class, direct
+slot operations, boundness and stock construction. \code{src/metadata.lisp}
+emits the sealed class and slot projection used by cold admission and runtime
+construction; \code{src/observation.lisp} preserves logical record identity
+under admitted aggregate comparisons. \code{src/unit.lisp}
+coordinates the open and closed environments and exposes the resulting code.
+\code{src/artifact.lisp} audits and serializes source for independent replay.
+\code{src/configuration.lisp} validates role graphs and publishes seals;
+\code{src/specialization/} specializes bindings, calls and source forms, and
+\code{src/configuration-entry.lisp} coordinates configured entry publication.
+There is no mutable-field inference pass or scratch emission fixed point.
+
+\paragraph{Current fixtures.}
+\code{tests/framework.lisp} loads original ordinary CLOS definitions and
+compares selected executions with the emitted unit. The linkage fixture in
+\code{tests/methods.lisp} follows an
+effective method through a helper into another generic and a generated
+accessor, and checks qualifier order, multiple values and cleanup. It also
+poisons the original source generic and helper bindings before invoking the
+closed entries again. Quoted callback names and keyword function designators
+are exercised through \code{mapcar} and \code{find}, including a lexical
+function shadow that must not capture a quoted global name.
+This tests those concrete dependencies; it does not
+inspect every possible compiled capture.
+
+The fixtures in \code{tests/records.lisp} cover flattened multiple inheritance, logical superclass
+predicates, instance-specific initforms, stores, boundness and an unbound-slot
+condition's receiver and name. It checks that output contains per-class
+\code{defstruct} forms and that constructed values are ordinary structures.
+Additional fixtures cover runtime class symbols, captured constructors, class
+descriptor arguments, duplicate initargs, default effects, dynamic slot names,
+read-only metadata and record identity under nested \code{equalp}.
+Argument, lexical-binding, native-partition and control fixtures exercise
+selected ordinary source paths. \code{tests/rejections.lisp} covers selected unsupported features, and
+\code{tests/lifecycle.lisp} checks namespace cleanup after failed closes. These are bounded observations, not a claim of complete coverage of
+the preceding matrices.
+
+\code{tests/overhead.lisp} adds bounded optional-call observations across
+qualifiers and repeated next calls, applicability versus excess-arity errors,
+checked restart stores, untyped use-value results, missing slot identities,
+and a large cyclic literal graph. Warmed bounded calls and accessor writes
+must allocate zero bytes under the SBCL or CCL counter, with an allocating
+calibration. The default SBCL test heap is 1 GiB. Hosts without an allocation counter
+run the semantic checks without an allocation claim. These checks address transport
+and compilation overhead; they do not establish Mezzano supervisor admission.
+
+\code{tests/configuration.lisp} checks simultaneous bindings with different
+component types, mutable data, exposed setter/unbinding rejection, missing
+role facts, escaped callbacks and computed callback keywords, and slot
+failures after ordinary data mutation. Qualifier/default observations include
+parameter mutation and repeated next-method calls in configured entries.
+\code{tests/publication.lisp} covers previously returned callables after new
+seals, aliased receivers, multiple publications, preserved exchange identities,
+staging failure rollback and post-commit retirement failure. It also executes
+generated mutations with the unit's cold seal registry unavailable.
+\code{tests/combinations.lisp} compares owned short-form combinations with
+native execution, including primary order, around methods, identity,
+short-circuit operators and writes in an owned combining helper. The latter
+must participate in cold publication through the same specialization walk.
+The configured profile must refuse unresolved selectors and function values
+before returning a callable entry. \code{tests/portability.lisp} exercises
+symbol-macro stores, lexical argument capture, dynamic variables, function
+operand evaluation order, native array places, and callable escape rejection.
+Boolean observations normalize generalized truth values. CCL's native
+next-method defaults and store-value restart differ from the admitted profile;
+those rows use explicit expected closed results, without claiming native
+agreement on that host. ECL's native unbound-slot errors provide neither
+use-value nor store-value; those restart rows also use the specified closed
+results as their oracle.
+
+A separate snapshot fixture checks one expansion per macro occurrence across
+bodies and initializers, then stable repeated execution. It also covers a
+zero-argument generic and the original method block name. This fixture does
+not independently expand an open reference before closing.
+
+The fresh-artifact fixture writes generated source, starts another process of the current host, and exercises both ordinary source loading and a
+\code{compile-file}/load path. The artifact driver does not load Snowgrave.
+It checks a closed method/helper/accessor path and selected literal identity
+relationships. This demonstrates the tested artifact boundary when executed
+successfully; it does not establish another Lisp implementation or target ABI.
+
+\paragraph{Clamsara application gates.}
+\code{scripts/check-clamsara-configuration.lisp} binds four collectors:
+Cheney and mark/sweep with both pair and headered formats. Each binding
+collects an 8,192-object chain repeatedly, with mutable roots and storage.
+Both the original CLOS generics and the general closed selectors are poisoned
+before all four bound entries execute and their 32,772 chain assertions run.
+The gate measures warmed allocation and time against ordinary CLOS and
+requires zero allocation in the measured collection loops. It uses a 1 GiB
+host heap. This tests live configured bindings; it does not claim fresh
+configured-image replay or native Mezzano execution.
+
+\code{scripts/check-clamsara.lisp} derives the engine and word-memory source
+inventory from the selected checkout's ASDF components. Package directives
+establish reader context; all 272 engine/model definitions remain in the
+input. At Clamsara revision \code{19bd1e7}, nine unchanged test definitions
+and one entry wrapper bring the close to 282 definitions. The selected
+workloads execute 2,222 original assertions: Cheney cycles in pair and headered
+formats (58 and 66), mark-sweep cycles (24 each), all reference tags (32 each),
+and graph oracles with seeds 1, 7 and 42 under both collectors (534, 93 and 366
+per collector). The test source and its assertions are retained unchanged.
+
+These workloads pass original CLOS execution, closed execution, and a second
+closed execution after all original authored function and accessor bindings
+are poisoned. Original generic objects are poisoned too. Separate fresh host
+processes load the emitted source, compile it, and load the resulting FASL;
+both replay processes repeat all 2,222 assertions. They start without
+Snowgrave, Clamsara, ASDF or Closer MOP, and assert after loading that original
+authored function bindings remain absent. No external operation exemptions
+are declared. This establishes those collector workloads on the hosted SBCL
+artifact; it does not establish every Clamsara collector family, its entire
+test suite, or a native target.
+
+\code{scripts/check-clamsara-index-set.lisp} separately closes the complete
+unchanged index-set component: two classes, seven ordinary functions and a
+constant. Its three-level test checks duplicate and boundary writes, ordered
+draining, empty results, clearing and reuse. It compares original and closed
+execution, poisons the original functions, and uses separate fresh processes
+for source replay, compilation and FASL replay. This exposed constant emission
+order and builder cleanup defects, now covered by the core regressions.
+Success here is component evidence, not collector integration.
+
+\paragraph{Evidence boundaries.}
+\code{check-residual-source} checks emitted forms for builder-package symbols
+and unsupported embedded objects. It is a source-structure check, not a
+compiled-code root or closure inspection. The current report identifies the
+source-core mechanism and makes no target-acceptance claim. Full error
+mapping, all malformed receiver and argument paths, arbitrary external
+callbacks and the complete Baseline-1 fragment need further evidence or
+explicitly narrower admission. Passing the current fixtures cannot establish
+those untested claims.
+
+Configuration capture, field-state reasoning and Mezzano installation are
+absent from this implementation. The optional rows in
+\Cref{sec:sg-state-validation} are requirements for future extensions that use
+those premises, not currently implemented analyses or tests.
+
+\paragraph{Reproducing checks.}
+\code{make check} at the repository root runs \code{scripts/test.lisp}, which
+loads the ASDF test system, then checks whitespace. A report records the actual
+revision, host environment, checks run and omissions. No fixed passing count
+is inferred from the presence of the fixtures.
+
+\code{make check-clamsara} and \code{make check-clamsara-index-set} run the
+optional consumer gates. Set \code{CLAMSARA\_ROOT} to the engine rewrite
+checkout; the gates need their ASDF dependencies registered. Select a host with
+\code{LISP=sbcl}, \code{LISP=ccl}, or \code{LISP=ecl}. \code{SBCL\_TEST\_HEAP\_MB} defaults to 1024 MiB; the whole-engine
+replay children inherit that heap setting. The report records source hashes,
+checkout revisions, the implementation, heap size and each completed phase.
+Any refusal or failed phase makes the gate exit unsuccessfully.
+
+\code{make -C paper check} checks references, citations, and the syntax and
+declaration shape of listings using stub packages; it does not execute their
+behavior. \code{make -C paper all} builds the document. Paper checks do not
+substitute for runtime tests or establish specification conformance.
 
 \section{Target acceptance}
 \label{sec:sg-target-validation}

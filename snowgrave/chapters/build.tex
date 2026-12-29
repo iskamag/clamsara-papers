@@ -3,6 +3,13 @@
 
 \section{Host compiler contract}
 
+The core construction has two compilation environments. The first provides
+the finalized CLOS world from which the adapter obtains method composition
+and effective slot layouts. The second contains the generated ordinary
+functions and record operations. Authored bodies and effective-method bodies
+are processed against those closed bindings and compiled again. The first
+environment is build-time input and can then be discarded.
+
 The host Common Lisp implementation expands and compiles source, constructs
 and finalizes pass-one CLOS metaobjects, compiles generated ordinary functions
 and records, honors declarations and compiler macros, and represents constants,
@@ -12,10 +19,25 @@ unreported captures impossible.
 
 Snowgrave supplies provenance capture, finite partitioning, MOP materialization,
 closed-record descriptions, generated definitions, and the close diagnostics.
-It does not perform instruction selection, register allocation, linking, code
-placement, loading, or target image construction.  A host adapter is required
+It does not perform instruction selection, register allocation, machine-code
+relocation, placement, loading, or target image construction. A host adapter is required
 where an obligation depends on compiler reports, calling conventions, or object
 representation.
+
+Reprocessing covers the complete closing cohort: methods, helpers, generated
+accessors, initialization code, function-valued references and the relevant
+constant recipes. Recompiling only entry wrappers leaves old function bodies
+and captured functions untouched. The binding transformation also respects
+lexical function bindings and definition environments; textual symbol
+replacement is not the contract.
+
+This design permits a source-to-source closer with a small host adapter. It
+does not require a new optimizing compiler or a particular intermediate
+representation. The implementer must nevertheless make the ownership of
+bindings, generated code and residual dependencies explicit. Richer analyses
+may be needed to admit programs with opaque external values or mutable
+captured configurations. Their particular fixed points and state encodings
+are implementation choices rather than part of the two-pass mechanism.
 
 \section{Adapter obligations}
 
@@ -24,7 +46,8 @@ The adapter documents and implements the following seams:
 \begin{itemize}
   \item creation of the fresh second-pass environment and seeding from the
     deterministic registry;
-  \item normalization of the MOP effective-method-function operation;
+  \item MOP composition with owned method source or an inspectable equivalent,
+    and normalization of any host method-function calling convention;
   \item realization of logical records, class predicates, slot boundness, and
     constant object graphs;
   \item materialization of open-operation conditions with the exact observable
@@ -34,11 +57,32 @@ The adapter documents and implements the following seams:
   \item translation of an admitted unit into target code and metadata.
 \end{itemize}
 
-The adapter may not silently add semantics.  A capability outside this list is
-an explicit specification extension or a rejection.  Target-specific
-acceptance is performed after the portable close.
+The adapter may not silently change the admitted program's semantics. It may
+choose its internal representations and analyses without extending the source
+contract. A new admitted source capability requires a documented semantic
+realization; otherwise the adapter rejects it. Target-specific acceptance is
+performed after the portable close.
+
+\section{Current implementation boundary}
+
+The source core constructs fresh builder and output packages, obtains layouts
+from finalized classes, emits ordinary method and helper definitions, and
+compiles the emitted source. Its effective-method emitter reuses the source
+transformer for ordinary CEM code and gives \code{call-method} leaves a
+method-specific lowering. The current residual audit inspects generated
+source; it does not inspect compiled captures.
+
+The rebuilt implementation emits from the MOP compositions and finalized
+layouts without caller/return inference, field-state analysis or scratch
+emission. It checks final source for builder symbols and live objects, and
+compiles the generated definitions. That source check is not a complete
+compiled-root audit. Supported source and error boundaries are described in
+\Cref{chap:hosted}, with bounded test evidence in \Cref{chap:validation}.
 
 \section{Mezzano as an optional adapter}
+
+The rebuilt core contains no Mezzano adapter. The following describes the
+contract for a future optional integration.
 
 Mezzano motivates the target boundary because supervisor paths cannot invoke
 arbitrary CLOS or allocate.  Its adapter must integrate both source
@@ -48,11 +92,12 @@ for the residual audit.  It also owns target checks for wired residency,
 allocation, forbidden locks, calling convention, stack maps, and interrupt
 entry.
 
-Prior test evidence establishes the specific host mechanism that wired
-Snowgrave effective-method functions can execute from an interrupt handler.
-That fact is a premise for this target adapter.  It does not establish the
-closing algorithm, class lowering, second-pass capture elimination, or unit
-installation; those remain obligations of the corresponding contracts.
+Any interrupt-handler or wired-code experiment establishes only its tested
+host mechanism. A claim of target support needs a reproducible artifact and
+execution evidence for the closed unit under the claimed context. Such an
+experiment alone does not establish class lowering, second-pass capture
+elimination, configuration installation or supervisor admission. Those remain
+separate obligations; this chapter does not assert that they currently pass.
 
 The adapter must never boot an open generic and patch it into a closed one.
 Open builder metaobjects may exist in a disposable build environment, but they
