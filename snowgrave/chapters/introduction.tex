@@ -1,0 +1,67 @@
+\chapter{Purpose and Scope}
+\label{chap:introduction}
+
+\section{Problem and tool boundary}
+
+Common Lisp Object System (CLOS) is useful for assembling low-level systems:
+independent files contribute methods, method combination composes policies, and
+classes describe configuration objects.  An execution context may not be able
+to use open generic dispatch, class metaobjects, method lookup, or the
+allocation and locks used by those facilities.  \snowgrave{} makes a selected
+CLOS world into an ordinary static program before that context runs it.  The
+open world is build-time input; it is not a fallback implementation.
+
+\snowgrave{} is a source-to-artifact tool.  It keeps the host Common Lisp
+compiler responsible for macro expansion, declarations, optimization, calling
+conventions, and ordinary object representation.  It supplies definition
+provenance, finite-world analysis, MOP-based effective-method materialization,
+class lowering, a second compilation, and the checks that decide whether a
+closed artifact can be emitted.  A target adapter may then place and admit the
+ordinary result.  Garbage collection, paging, persistence, scheduling, and
+memory placement are not Snowgrave concepts.
+
+\section{Normative terms}
+
+The words \emph{must}, \emph{must not}, \emph{should}, and \emph{may} have
+their usual specification meanings.  A \term{closed world} is the finalized
+set of classes, generic functions, methods, method combinations, ordinary
+functions, and constants named by a closing declaration.  A \term{closing
+cohort} is the transitive set of definitions that can call, capture, construct,
+or access a closed definition.  A \term{closed artifact} is the ordinary
+compiled result after the cohort has passed both compilations and the residual
+object audit.  A \term{closed unit} is that artifact together with the stable
+metadata in \Cref{chap:composition}.
+
+A conforming close either establishes the equivalence obligation in
+\Cref{chap:model} for every declared entry or rejects the source before
+publication.  In particular, a declaration is not permission to return a
+nearby value, to call an open generic on an unknown tuple, or to omit an
+initialization method.  Target acceptance is a separate claim: a target may
+reject an otherwise semantically closed artifact for allocation, residency,
+lock, stack, or interrupt restrictions.
+
+\section{What is closed}
+
+The closed artifact replaces each selected generic function with a finite
+dispatcher and MOP-materialized effective methods.  It replaces each admitted
+class with a record representation and operations over that representation.
+Function-valued references and calls in the cohort are rebound during the
+second compilation.  Construction, slot boundness, class predicates, method
+combination, multiple values, cleanup, and specified error behavior remain
+part of the equivalence claim.
+
+The declaration fixes a finite class universe, \code{eql} constants, external
+entry domains, and admitted calls that remain outside the cohort.  Definitions
+or subclasses added after sealing cannot enter the artifact.  If an external
+entry can receive a value outside its declared domain, the closed violation
+operation is used; a statically reachable such call is a build error.  The
+artifact cannot be reopened or extended by installing another method.
+
+\section{Non-goals}
+
+Snowgrave is not a replacement Common Lisp compiler, linker, loader, hot
+redefinition facility, incremental method cache, or general partial evaluator.
+It does not define target memory areas or execution contexts.  Libraries such
+as Clamsara or Wonderworld can be source cohorts and can remain ordinary open
+CLOS libraries when no closer is needed.  An optional target integration owns
+references to those libraries; Snowgrave has no dependency on their domains.

@@ -1,0 +1,47 @@
+\chapter{Related Work}
+\label{chap:related}
+
+\section{The Metaobject Protocol and Closer MOP}
+
+The Metaobject Protocol separates method selection, effective-method
+construction, and invocation, which gives Snowgrave a semantic source for
+static methods \cite{amop}.  Closer MOP supplies a compatibility layer across
+implementation MOPs \cite{closer-mop}.  Snowgrave requires an adapter to expose
+one callable effective-method operation with the argument contract in
+\Cref{chap:methods}; implementation-specific calling conventions are not
+application semantics.
+
+\section{Static dispatch and sealed generic functions}
+
+\code{static-dispatch} retains method information and supports direct method
+calls through compiler integration \cite{static-dispatch}.  Its dispatch
+choice may depend on compiler-known types and may leave an open behavior when
+static selection is unavailable.  \snowgrave{} instead closes a declared
+finite world, rejects an uncovered tuple, removes the open runtime world, and
+also lowers classes.  \code{fast-generic-functions} demonstrates sealed
+argument domains and optimized calls while preserving an open outside domain
+\cite{fast-generic-functions}; Snowgrave applies the stronger close-or-reject
+boundary.
+
+\section{Reifiable combinations and generalized dispatch}
+
+Reifiable method combinations expose effective behavior for inspection and
+transformation \cite{verna2018}.  Generalizers extend method selection beyond
+ordinary class and \code{eql} specializers \cite{rhodes2014}.  They are
+possible extensions, but the baseline here obtains combination semantics from
+the MOP and does not define a parallel combination language.
+
+\section{Partial evaluation and modular implementations}
+
+The two-pass result resembles partial evaluation: a known class world and
+method set become static calls and layouts.  Snowgrave is narrower than a
+general partial evaluator and leaves ordinary optimization to the host
+compiler.  Closed-world object-oriented compilers provide related techniques
+for hierarchy analysis and structure layout; Snowgrave packages an explicit
+Common Lisp source contract around those techniques.
+
+SICL explores a modular, bootstrap-conscious Common Lisp implementation
+\cite{sicl}.  It is relevant to the broader library architecture, but this
+paper defines no SICL interface or global-environment requirement.  Mezzano is
+an operating system written in Common Lisp and is a motivating target
+\cite{mezzano}; its adapter owns image construction and target acceptance.

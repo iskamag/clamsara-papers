@@ -1,0 +1,49 @@
+\newcommand{\etalchar}[1]{$^{#1}$}
+\begin{thebibliography}{KdRB91}
+
+\bibitem[C{\etalchar{+}}]{closer-mop}
+Pascal Costanza et~al.
+\newblock Closer to mop.
+\newblock \url{https://github.com/pcostanza/closer-mop}.
+\newblock Portable compatibility layer for the Common Lisp Metaobject Protocol.
+
+\bibitem[Gut]{static-dispatch}
+Alexander Gutev.
+\newblock static-dispatch: Static generic function dispatch for common lisp.
+\newblock \url{https://github.com/alex-gutev/static-dispatch}.
+\newblock Accessed 2026-08-30.
+
+\bibitem[Hc]{mezzano}
+Henry Harrigan and contributors.
+\newblock Mezzano: An operating system written in common lisp.
+\newblock \url{https://github.com/froggey/Mezzano}.
+\newblock Accessed 2026-08-30.
+
+\bibitem[Hei]{fast-generic-functions}
+Marco Heisig.
+\newblock fast-generic-functions.
+\newblock \url{https://github.com/marcoheisig/fast-generic-functions}.
+\newblock Sealed generic functions and compiler macros for Common Lisp.
+
+\bibitem[KdRB91]{amop}
+Gregor Kiczales, Jim des Rivi\`{e}res, and Daniel~G. Bobrow.
+\newblock {\em The Art of the Metaobject Protocol}.
+\newblock MIT Press, 1991.
+
+\bibitem[RML14]{rhodes2014}
+Christophe Rhodes, Jan Moringen, and David Lichteblau.
+\newblock Generalizers: New metaobjects for generalized dispatch.
+\newblock In {\em Proceedings of the European Lisp Symposium}, 2014.
+
+\bibitem[Sc]{sicl}
+Robert Strandh and contributors.
+\newblock Sicl: A new common lisp implementation.
+\newblock \url{https://github.com/robert-strandh/SICL}.
+\newblock Related architectural work; not a Snowgrave target contract.
+
+\bibitem[Ver18]{verna2018}
+Didier Verna.
+\newblock Reifiable method combinations.
+\newblock In {\em Proceedings of the European Lisp Symposium}, 2018.
+
+\end{thebibliography}

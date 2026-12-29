@@ -1,0 +1,105 @@
+\chapter{Closed Units and Composition}
+\label{chap:composition}
+
+\section{Composition before closing}
+
+Snowgrave has no component or policy model.  Independent libraries compose in
+the ordinary open CLOS world: classes inherit, methods from several source
+systems contribute to a generic function, and CLOS method combination defines
+the result.  An optional integration system may define those cross-library
+methods and include all of the participating definitions in one closing
+cohort.
+
+For example, place the fixture's \code{unit}, \code{sensor} and \code{level}
+definitions in a sensor source system, and \code{labeled} in a separate label
+system. An integration source system adds \code{tagged-sensor} as a subclass of
+\code{labeled} and \code{sensor}, and adds its \code{level} primary method.
+\Cref{chap:worked-example} gives both definitions and their combined method
+chain.
+
+The integration includes both systems in its source cohort. The sensor and
+label systems remain usable separately; neither needs a dependency on the
+other or on Snowgrave. Their combined finalized methods and classes are the
+input to the same two-pass algorithm.
+
+\section{Closed-unit ABI}
+
+A successful close emits one \term{closed unit}.  It contains the ordinary
+functions, records, constants, and external operations of its cohort, plus
+serializable metadata.  No metadata field contains a builder class,
+generic-function, method, slot-definition, method-combination object, or
+process-local function object.  The metadata consists of:
+
+\begin{itemize}
+  \item a \term{unit identity}, the stable name and version from the
+    declaration;
+  \item one \term{entry record} per externally callable root, containing its
+    stable definition key, code key, ordinary lambda list, required-argument
+    domains in terms of closed class identities and \code{eql} values, and a
+    stable key naming the fixed domain-violation action;
+  \item a \term{record-layout identity} for each emitted class, containing
+    layout version, class identity, effective slot names, and bound-state
+    shape;
+  \item the \term{external-operation list}, with each operation's identity and
+    ordinary lambda-list contract; and
+  \item stable definition keys for diagnostics, dependency reports, and host
+    code-root naming.
+\end{itemize}
+
+The ABI describes what the host receives; it does not define a loader or a
+runtime method-extension mechanism.  A call from unit $U_1$ to an entry of
+unit $U_2$ is an external operation in $U_1$ and an entry of $U_2$.  Both units
+must declare that boundary, and any record crossing it must match the
+published layout identity.  Units do not share CLOS dispatch state, caches, or
+class metaobjects.
+
+\section{Host admission and lifetime}
+
+The host admission service resolves each entry's code key and violation-action
+key within the named unit. It produces target callables and checks their
+transitive call closure against the external-operation list. These process-local
+callables belong to an installed binding, separate from serializable unit
+metadata; a loader or restart resolves the keys again before activation.  It registers
+reachable constants and records, verifies target allocation, residency,
+calling-context, stack-map, and synchronization constraints, and assigns a
+bounded resident lifetime.  It publishes an immutable entry binding and
+retires a replaced unit only after no execution can call its entries.  A host
+may reject a unit at any of these steps; rejection does not alter an already
+published unit.
+
+Snowgrave does not define the host's image-consistency or publication-gate
+protocol.  A host coordinator that owns such a protocol may use this ABI as
+its unit-admission input.  A scheduler or policy library may consume an
+already admitted entry, but cannot use it to add a method, subclass, slot, or
+open generic to the unit.  Replacing behavior means admitting a new closed
+unit and retiring the old one under the host's own lifetime rules.
+
+\section{Configuration values}
+
+A build-time object graph is ordinary source input.  Class lowering may turn
+its instances into closed records and preserve \code{eq} sharing, including
+cycles, through the adapter's constant externalization.  Mutable state is not
+constant merely because its build-time value is known.  The source contract
+or an extension must specify any immutability.
+
+\section{Dependency direction}
+
+The dependency direction is:
+
+\begin{center}
+\begin{tabular}{p{0.25\textwidth}p{0.30\textwidth}p{0.34\textwidth}}
+\toprule
+Layer & May know & Must not require \\
+\midrule
+Domain library & CLOS and its own domain & Snowgrave or target internals \\
+Optional integration & participating domain libraries & Snowgrave internals \\
+Snowgrave core & Common Lisp, normalized MOP, source provenance & domain protocols \\
+Target adapter & Snowgrave ABI and target compiler/runtime & sibling library internals \\
+Target runtime & ordinary unit definitions & build-time CLOS metaobjects \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Snowgrave is therefore a general source-to-artifact tool.  Mezzano, Clamsara,
+Wonderworld, or another system can be an optional integration or target
+adapter, but none is a required semantic dependency of the closer.

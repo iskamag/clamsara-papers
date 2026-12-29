@@ -1,0 +1,93 @@
+\chapter{Required Validation}
+\label{chap:validation}
+
+\section{Validation layers}
+
+A conformance suite compares the finalized open world with the closed unit,
+checks that no builder object remains reachable, and then applies the target's
+execution-context checks.  These are separate layers:
+
+\begin{enumerate}
+  \item MOP seam tests check effective-method construction and invocation;
+  \item differential tests compare values, effects, control transfers, and
+    conditions for every admitted entry and cell;
+  \item structural tests inspect bindings, constants, captures, and residual
+    metaobjects; and
+  \item target tests check allocation, residency, locks, stack maps, and
+    calling conventions in each context where an entry is admitted.
+\end{enumerate}
+
+A layer cannot discharge another.  In particular, an allocation result does
+not establish method order, and method equivalence does not establish absence
+of an open discriminator.
+
+\section{Generic-function matrix}
+\label{sec:sg-generic-matrix}
+
+For every supported feature, tests include at least these rows:
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{0.29\textwidth}>{\raggedright\arraybackslash}p{0.61\textwidth}}
+\toprule
+Case & Required observations \\
+\midrule
+Single primary & Values, effects, and ordinary binding \\
+Superclass and subclass primaries & Specificity, order, and next method \\
+All standard qualifiers & Around/before/primary/after order and cleanup \\
+No next method & Correct miss condition and specified information \\
+Changed-argument next method, same set & New values reach the same ordered chain \\
+Changed-argument next method, changed set & Host continuation and values, or exact host error type and payload \\
+One or several \code{eql} specializers & Identity cell and class remainder \\
+Multiple dispatch & Tuple selection and argument precedence \\
+Optional, rest, and keyword arguments & Congruence, defaults, supplied-p, and keyword errors \\
+Multiple values & Exact number and order of values \\
+Short custom combination & Operator, grouping, and around behavior \\
+Long custom combination & Predicates, groups, order, \code{call-method}, and \code{make-method} \\
+Function-valued reference & Direct call, \code{funcall}, \code{apply}, \code{\#'}, and capture \\
+Unknown external tuple & Fixed violation and no open discriminator \\
+Specialized miss methods & Closed \code{no-applicable-method} and \code{no-next-method} \\
+Setf generic & Closed expander, function cell, call, and \code{\#'} reference \\
+\bottomrule
+\end{longtable}
+
+The suite includes recursion between closed generics, a helper cycle, a
+non-local exit through an around method, and a handler or cleanup whose order
+is visible.  Each row is run on the representative and on all values needed
+to establish cell uniformity.
+
+\section{Class, capture, and error matrix}
+\label{sec:sg-class-matrix}
+
+Class tests include single and multiple inheritance, CPL predicates, inherited
+and overridden slots, one effective slot identity, bound and unbound state,
+class-allocated sharing, default initargs, initialization methods,
+shared/cyclic constant graphs, finite dynamic slot names, and admitted
+\code{typep}/\code{class-of} observations.  They also test missing-slot,
+unbound-slot, invalid-initarg, allocation, and initialization conditions by
+comparing exact observable type and specified payload.  A raw keyword parser
+is not accepted as a substitute for an open construction error unless the
+adapter's mapping proves equivalence.
+
+Capture tests create references before and after materialization: name calls,
+\code{(load-time-value \#'g)}, generic values in constants and closures,
+internal calls in method bodies, mutually recursive generics, macro expansions
+to \code{\#'g}, accessors, and class operations.  The harness replaces each
+pass-one generic with an unconditional failure where the host permits it.
+The structural report must additionally show no open class, method, generic,
+slot-definition, or method-combination object reachable from deployed roots.
+
+\section{Target acceptance}
+\label{sec:sg-target-validation}
+
+For each admitted execution context, the target suite tests first invocation
+in a fresh image or thread, warmed repeated invocation, every dispatch cell
+including \code{eql} cells, standard and custom combinations, changed-argument
+next methods, fixed-arity and rest/keyword calls, and fixed violation or miss
+paths where the context permits them.  It measures allocation and checks
+residency, forbidden synchronization, stack maps, and calling conventions.
+
+A target integration must also build the source unit through both compilations
+without object-file edits, install only ordinary closed definitions, and prove
+that no builder metaobject is an image root.  This test validates the
+integration of the contracts in this paper; it is not evidence that an
+unrelated target mechanism or a different unit has been validated.  Any
+skipped row is reported as skipped, not passed.

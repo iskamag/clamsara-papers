@@ -1,0 +1,296 @@
+\chapter{Worked Conformance Fixture}
+\label{chap:worked-example}
+
+This fixture gives an authored world, a declaration, its finite dispatch
+partition, and selected closed forms.  The forms below are a semantic fixture,
+not a claim that a generated unit is present.  A conforming implementation may
+choose different names and record layout, but it must provide every helper
+operation specified here and the same observations. The fixture requires
+baseline-1 plus admitted \code{eql} specializers; baseline-1 alone does not
+promise support for the two \code{lookup} methods.
+
+\section{Authored source}
+
+\begin{lstlisting}[caption={Classes, methods, construction, and a captured function.}]
+(defparameter *log* nil)
+
+(defclass unit ()
+  ((name :initarg :name :reader unit-name)))
+(defclass sensor (unit)
+  ((reading :initarg :reading)
+   (calibrated)))
+(defclass labeled
+  ()
+  ((label :initarg :label :accessor label)))
+(defclass tagged-sensor (labeled sensor) ())
+
+(defgeneric level (sensor load))
+(defmethod level :before ((s unit) (l number))
+  (note :unit-number-before))
+(defmethod level ((s unit) l)
+  (list 'unit (unit-name s) l))
+(defmethod level ((s sensor) (l number))
+  (list 'sensor (unit-name s) l))
+(defmethod level ((s tagged-sensor) l)
+  (cons 'tagged (call-next-method)))
+
+(defgeneric lookup (key))
+(defmethod lookup ((key (eql 'home))) (values 1 'eql-cell))
+(defmethod lookup ((key symbol)) (values 2 'symbol-cell))
+
+(defmethod initialize-instance :after ((s sensor) &key)
+  (setf (slot-value s 'calibrated) :auto))
+(defun note (x) (pushnew x *log*))
+
+(defparameter *level-fn* #'level)
+(defun run-level (s)
+  (values (level s 42)
+          (funcall *level-fn* s 'x)
+          (lookup 'home)
+          (lookup 'other)))
+(defun boot-world ()
+  (make-instance 'tagged-sensor
+                 :name "t1" :label "L" :reading 3))
+\end{lstlisting}
+
+The declaration closes the two concrete classes that can be supplied by the
+entry.  It also names the built-in classes used by method specializers.  The
+class domain of \code{sensor} includes its sealed subclass
+\code{tagged-sensor}; therefore \code{(run-level s)} is admitted for both
+classes.  The built-in \code{number} and \code{symbol} cells are not implicit:
+they appear in \code{:universe}.
+
+\begin{lstlisting}[caption={The closing declaration for the fixture.}]
+(snowgrave:close-source-unit
+  '(:system "example-world")
+  :unit-name '(example.world :version 1)
+  :closed-classes '(unit sensor labeled tagged-sensor)
+  :universe '(unit sensor labeled tagged-sensor number symbol)
+  :closed-generics '(level lookup unit-name label (setf label)
+                     initialize-instance shared-initialize)
+  :entries '(run-level boot-world)
+  :external-domains '((run-level (sensor))
+                      (boot-world ()))
+  :external-operations '())
+\end{lstlisting}
+
+The declaration has no admitted external operation.  The entries expose
+returned values and the mutation of \code{*log*}; those are ordinary language
+observations preserved by recompilation.  The standard initialization
+protocol used by \code{boot-world} is part of the closed class operations.
+
+\section{Finalized classes and construction}
+\label{sec:sg-worked-classes}
+
+Among the authored classes, the precedence order for \code{tagged-sensor}
+is \code{(tagged-sensor labeled sensor unit)}. The host's finalized precedence
+list also supplies the inherited implementation classes used by its MOP.
+The fixture's four effective instance slots are \code{name}, \code{reading},
+\code{calibrated}, and \code{label}.  A valid \code{boot-world} call allocates
+one record, binds the supplied \code{name}, \code{label}, and \code{reading},
+and runs the \code{initialize-instance :after} method, which binds
+\code{calibrated} to \code{:auto}.  Omitted slots remain unbound.
+
+The fixture does not admit an entry that supplies arbitrary initargs.  If an
+implementation exposes the constructor to another entry, its error
+materialization mapping must reproduce the open \code{make-instance} condition
+type and specified offending-initarg information.  A generated raw
+\code{\&KEY} rejection is not by itself that mapping; without one the
+constructor exposure is rejected.  The valid constant call in \code{boot-world}
+is therefore not evidence for accepting invalid construction.
+
+\section{Dispatch partition}
+\label{sec:sg-worked-partition}
+
+For \code{level}, the first argument is cut at \code{sensor} and
+\code{tagged-sensor}; the second is cut at \code{number}.  The four cells and
+ordered applicable methods are:
+
+\begin{center}
+\begin{tabular}{lp{0.57\textwidth}}
+\toprule
+Cell (first, second) & Ordered applicable methods \\
+\midrule
+(\code{tagged-sensor}, \code{number}) &
+  primary \code{tagged-sensor/t}, primary \code{sensor/number},
+  \code{:before unit/number}, primary \code{unit/t} \\
+(\code{tagged-sensor}, other) &
+  primary \code{tagged-sensor/t}, primary \code{unit/t} \\
+(\code{sensor}, \code{number}) &
+  primary \code{sensor/number}, \code{:before unit/number},
+  primary \code{unit/t} \\
+(\code{sensor}, other) & primary \code{unit/t} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The \code{tagged-sensor} primary invokes \code{call-next-method}; the
+\code{sensor}/\code{number} primary does not.  Thus the \code{unit} primary
+is applicable but never invoked in the number cells: both primary chains
+end at \code{sensor}/\code{number}. The unit primary runs in both non-number
+cells. Standard method combination invokes the selected \code{:before} method
+before the primary chain, although that method is not first in the sorted
+applicable-method list.
+The second argument's ``other'' cell contains every admitted value outside
+\code{number}; verification checks that no finer specializer boundary is
+present.
+
+\code{lookup} has one \code{eql} cell for \code{'home} and a symbol remainder.
+The \code{symbol} built-in class is admitted by the declaration.  The
+\code{eql} cell is tested before the symbol cell.  Values outside \code{symbol}
+are outside the declared reachable domain and use the fixed violation path.
+
+\section{Record and helper ABI}
+\label{sec:sg-worked-abi}
+
+The following operations are the complete helper contract used by the closed
+forms in this fixture.  They are ordinary generated operations, not CLOS
+calls:
+
+\begin{description}
+  \item[\code{(sg-make-record class)}] allocates a record for one named class
+    with every effective slot unbound. Calls use constant class identities
+    validated by the closer. A site with an unknown class is rejected before
+    emission; this internal helper is not an exported entry.
+  \item[\code{(sg-record-p value)} and \code{(sg-record-class record)}] test
+    the unit representation and return the exact sealed class identity.
+  \item[\code{(sg-record-read record slot)}] returns a bound value, or signals
+    the mapped \code{unbound-slot} condition for an unbound slot.  A missing
+    slot is a mapped missing-slot error.
+  \item[\code{(sg-record-write record slot value)}] stores and binds a value,
+    returning it.  \code{(sg-record-unbind record slot)} clears boundness and
+    returns \code{nil}; a bound \code{nil} remains distinguishable.
+  \item[\code{(sg-no-applicable name arguments)}] materializes this world's
+    standard no-applicable behavior for the named generic.  It never performs
+    open lookup.
+  \item[\code{(sg-domain-violation name arguments)}] performs the fixed,
+    non-returning violation action in the entry record.
+\end{description}
+
+The adapter maps each helper's observable error to the corresponding open
+operation.  The fixture's generated definitions use only constant slot names,
+so no dynamic slot-name operation is needed.
+
+\section{Selected closed forms}
+
+These definitions show one conforming realization over that ABI.  They are
+not a complete generated source unit: the unspecified mechanical definitions
+are exactly the ordinary helpers above, the entry records, and the remaining
+recompiled cohort definitions.
+
+\begin{lstlisting}[caption={Static methods, dispatchers, accessors, and constructors.}]
+(defun sg-p/sensor (x)
+  (and (sg-record-p x) (eq (sg-record-class x) 'sensor)))
+(defun sg-p/tagged-sensor (x)
+  (and (sg-record-p x) (eq (sg-record-class x) 'tagged-sensor)))
+
+(defun sg-emf/level/tagged-sensor/number (s l)
+  (note :unit-number-before)
+  (cons 'tagged (list 'sensor (unit-name s) l)))
+(defun sg-emf/level/tagged-sensor/t (s l)
+  (cons 'tagged (list 'unit (unit-name s) l)))
+(defun sg-emf/level/sensor/number (s l)
+  (note :unit-number-before)
+  (list 'sensor (unit-name s) l))
+(defun sg-emf/level/unit/t (s l)
+  (list 'unit (unit-name s) l))
+(defun sg-emf/lookup/eql-home () (values 1 'eql-cell))
+(defun sg-emf/lookup/symbol (k)
+  (declare (ignore k))
+  (values 2 'symbol-cell))
+
+(defun unit-name (s)
+  (if (or (sg-p/sensor s) (sg-p/tagged-sensor s))
+      (sg-record-read s 'name)
+      (sg-no-applicable 'unit-name (list s))))
+(defun label (s)
+  (if (sg-p/tagged-sensor s)
+      (sg-record-read s 'label)
+      (sg-no-applicable 'label (list s))))
+(defun (setf label) (v s)
+  (if (sg-p/tagged-sensor s)
+      (sg-record-write s 'label v)
+      (sg-no-applicable '(setf label) (list v s))))
+
+(defun level (s l)
+  (cond ((sg-p/tagged-sensor s)
+         (if (numberp l)
+             (sg-emf/level/tagged-sensor/number s l)
+             (sg-emf/level/tagged-sensor/t s l)))
+        ((sg-p/sensor s)
+         (if (numberp l)
+             (sg-emf/level/sensor/number s l)
+             (sg-emf/level/unit/t s l)))
+        (t (sg-domain-violation 'level (list s l)))))
+(defun lookup (k)
+  (cond ((eq k 'home) (sg-emf/lookup/eql-home))
+        ((symbolp k) (sg-emf/lookup/symbol k))
+        (t (sg-domain-violation 'lookup (list k)))))
+
+(defun sg-make/sensor (&key (name nil name-p) (reading nil reading-p))
+  (let ((r (sg-make-record 'sensor)))
+    (when name-p (sg-record-write r 'name name))
+    (when reading-p (sg-record-write r 'reading reading))
+    (sg-record-write r 'calibrated :auto)
+    r))
+(defun sg-make/tagged-sensor (&key (name nil name-p)
+                                  (reading nil reading-p)
+                                  (label nil label-p))
+  (let ((r (sg-make-record 'tagged-sensor)))
+    (when name-p (sg-record-write r 'name name))
+    (when reading-p (sg-record-write r 'reading reading))
+    (when label-p (sg-record-write r 'label label))
+    (sg-record-write r 'calibrated :auto)
+    r))
+(defun boot-world ()
+  (sg-make/tagged-sensor :name "t1" :label "L" :reading 3))
+\end{lstlisting}
+
+The constructor listings cover the valid call used by this fixture.  An
+adapter that makes either constructor reachable with arbitrary keys must
+replace the implicit keyword error with the exact error-materialization
+mapping in \Cref{chap:classes}; otherwise it must reject that entry.  The
+second pass also recompiles \code{run-level}, \code{note}, and the
+\code{*level-fn*} capture so the capture names the closed \code{level}.
+
+\section{Observable trace}
+\label{sec:sg-worked-trace}
+
+Let $s$ be \code{(boot-world)}. The differential harness prepares $p$ with
+\code{name} ``p1'' and \code{reading} 7: it uses \code{make-instance} for
+the open sensor and the listed internal \code{sg-make/sensor} for the closed
+sensor. This is test setup, not another exported entry. The closed operations
+produce:
+
+\begin{center}
+\begin{tabular}{lp{0.55\textwidth}}
+\toprule
+Call & Required observation \\
+\midrule
+\code{(level s 42)} & \code{(TAGGED SENSOR "t1" 42)} and one log entry \\
+\code{(level p 42)} & \code{(SENSOR "p1" 42)} and one log entry \\
+\code{(level s 'x)} & \code{(TAGGED UNIT "t1" X)} with no new before effect \\
+\code{(level p 'x)} & \code{(UNIT "p1" X)} with no new before effect \\
+\code{(lookup 'home)} & values \code{1}, \code{EQL-CELL} \\
+\code{(lookup 'other)} & values \code{2}, \code{SYMBOL-CELL} \\
+\code{(slot-value s 'calibrated)} & \code{:auto} \\
+\code{(label s)} and \code{(unit-name s)} & \code{"L"} and \code{"t1"} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\code{(run-level s)} returns four primary values: the tagged sensor result,
+the tagged unit result, \code{1}, and \code{2}.  The two secondary lookup tags
+are visible in direct calls above.  The function-value call uses the same
+closed dispatcher as the direct call.  A conforming implementation compares
+this trace, the effect count and order, and the \code{eq} identity of any
+reused record against the open execution.
+
+\section{Required rejections}
+
+The closer rejects a method added after sealing without provenance.  It also
+rejects a statically reachable \code{(level "str" 42)} because the first
+argument is outside the declared class domain, and rejects widening the
+\code{run-level} argument to \code{t} when the resulting remainder cannot be
+covered by a finite partition.  It does not turn either case into an open
+call.

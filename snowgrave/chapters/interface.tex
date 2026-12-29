@@ -1,0 +1,102 @@
+\chapter{Authored Interface}
+\label{chap:interface}
+
+\section{Definition forms}
+
+A source package opts into closing by importing Snowgrave replacements for the
+three CLOS definition forms.  In the open pass these forms have the specified
+effects of \code{defclass}, \code{defgeneric}, and \code{defmethod}; they also
+record source provenance needed to repeat the definitions.  The wrappers do
+not introduce a plan language or a new method body syntax.
+
+\begin{lstlisting}[caption={A source package uses the ordinary CLOS shape.}]
+(defpackage #:example.policy
+  (:use #:common-lisp)
+  (:shadowing-import-from #:snowgrave
+    #:defclass #:defgeneric #:defmethod))
+
+(in-package #:example.policy)
+
+(defclass policy () ())
+(defclass fast-policy (policy) ())
+
+(defgeneric account (policy object))
+(defmethod account ((policy policy) object) 1)
+(defmethod account ((policy fast-policy) object)
+  (+ 1 (call-next-method)))
+\end{lstlisting}
+
+A wrapper preserves the defining form's documentation, declarations, lambda
+list, qualifiers, specializers, generic options, source order where observable,
+and lexical environment.  A macro-generated definition is admitted only if it
+reaches the wrapper with this provenance.  MOP mutation that bypasses the
+wrapper is rejected unless an adapter can reproduce its source and semantics.
+
+\section{Closing declaration}
+
+The driver operation
+\code{close-source-unit} takes an ordered source unit and one immutable
+closing declaration.  The declaration contains:
+
+\begin{itemize}
+  \item a stable unit identity (name and version);
+  \item the wrapped classes and generic functions to close;
+  \item a sealed class universe, including each non-universal built-in class named by a
+        method specializer and every class admitted at an external entry;
+  \item externally callable ordinary-function entries and the class/\code{eql}
+        domain at every required argument position;
+  \item names of operations that remain external calls; and
+  \item the target-independent policy for a domain violation.
+\end{itemize}
+
+The operation returns one closed unit on success. It signals a build condition
+from the hierarchy in \Cref{chap:conformance} on an unsupported form, incomplete
+domain, nonreproducible source, MOP failure, unclosed call or class operation,
+residual metaobject, or failed audit.  It
+must publish no partial unit.  The unit identity is not a live namespace and
+cannot be reused to add definitions.
+
+The following form illustrates the data shape.  Names are part of the build
+contract even if an implementation exposes a different host API.
+
+\begin{lstlisting}[caption={A finite closed-world declaration.}]
+(snowgrave:close-source-unit
+  '(:system "example-policy")
+  :unit-name '(example.policy :version 1)
+  :closed-classes '(policy fast-policy)
+  :universe '(policy fast-policy number symbol)
+  :closed-generics '(account)
+  :entries '(run-policy)
+  :external-domains '((run-policy (policy)))
+  :external-operations '())
+\end{lstlisting}
+
+A class domain names possible values, not memory placement or application
+policy.  Naming \code{policy} admits its sealed subclasses, including
+\code{fast-policy} in this declaration.  A built-in domain root is included when named; its frozen subclasses are
+included with it. The universal specializer \code{t} follows the rule in
+\Cref{chap:model}.  Explicit tuple enumeration may supplement inference when a
+foreign entry cannot be analyzed.
+
+\section{Ordinary calls and captures}
+
+An ordinary function joins the cohort when its code can call or capture a
+closed definition, or when a closed root reaches it.  The second compilation
+must recompile it.  References through \code{\#'name}, \code{funcall},
+\code{apply}, setf function names, macros, and \code{load-time-value} are
+references to the closed binding after that compilation.  A call outside the
+cohort is allowed only if its operation is listed as external.
+
+The declaration does not contain target names such as wired, supervisor,
+allocator, garbage collector, pager, or placement.  A target adapter reports
+whether the ordinary closed unit is usable in a particular context.
+
+\section{Sealing and redefinition}
+
+After the declaration is frozen, no method, subclass, superclass edge, slot,
+lambda list, argument precedence order, or method combination may change.
+Adding or redefining one requires a new unit.  An implementation must reject a
+builder definition that can participate but lacks reproducible provenance.  A
+failed close leaves the source environment and any previously published unit
+unchanged; recovery is a build-system responsibility, not a runtime rollback
+protocol.

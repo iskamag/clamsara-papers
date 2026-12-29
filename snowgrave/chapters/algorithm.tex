@@ -1,0 +1,139 @@
+\chapter{The Two-Pass Algorithm}
+\label{chap:algorithm}
+
+\section{Phases and inputs}
+\label{sec:sg-phases}
+
+The driver receives an ordered source unit and an immutable declaration.  It
+uses the host compiler twice.  The first compilation builds a disposable open
+CLOS world.  Materialization then creates a registry of logical layouts and
+static definitions.  The second compilation recompiles every definition that
+can reach a closed binding with that registry visible.  The final artifact is
+sealed only after its dependencies and residual objects have been audited.
+
+Before compilation the driver fixes source order, unit identity, the sealed
+class universe, entry domains, and external-operation list.  Each wrapped
+definition receives a stable key derived from source identity and semantic
+role.  Compile-time inputs that affect either pass are captured and replayed;
+source that depends on unreproducible time, random state, or mutable one-shot
+state is rejected.  Neither process addresses nor hash iteration order may
+contribute to a key or serialized registry.
+
+\section{Open pass and materialization}
+\label{sec:sg-open-pass}
+
+Pass one performs these operations in order:
+
+\begin{enumerate}
+  \item compile and load the source with ordinary CLOS while wrappers record
+    provenance;
+  \item finalize every selected class and verify the class hierarchy and
+    generic lambda-list congruence;
+  \item verify that the selected definition sets and class universe are
+    sealed;
+  \item derive a finite class/\code{eql} partition for each generic;
+  \item compute the ordered applicable methods and a callable MOP effective
+    method for every cell;
+  \item derive logical record layouts and generated class operations;
+  \item discover the transitive cohort from wrapper provenance and compiler
+    dependency information; and
+  \item write registry entries for stable static definitions, dispatch cells,
+    layouts, external operations, and entry records.
+\end{enumerate}
+
+The pass may allocate, invoke CLOS, finalize classes, and signal rich build
+conditions.  Its metaobjects and function objects are disposable.  A source
+form added through an untracked MOP mutation is a failure unless the adapter
+can recover exact provenance.
+
+\section{Partition construction and verification}
+\label{sec:sg-partition}
+
+For each required argument, the builder enumerates the sealed classes that the
+entry domain can supply, cuts them at every class specializer boundary, and
+places each admitted \code{eql} value in its own cell.  It crosses these
+partitions over all required arguments in the finalized argument-precedence
+order. A named class root, including a built-in root, contributes its frozen
+subclass closure. A universal remainder must satisfy the coverage rule in
+\Cref{chap:model}. The builder removes a cell only with a reachability proof
+from the declared entries.
+
+For each retained cell it computes applicability from a representative, then
+recomputes it for every concrete class and distinguished \code{eql} value in
+that cell.  All ordered lists and specificity comparisons must agree.  A
+finer boundary or an unrepresented argument value causes rejection.  This
+finite check establishes completeness and uniformity rather than inferring
+them from the number of cells.
+
+\section{MOP materialization}
+\label{sec:sg-materialize}
+
+The builder invokes the normalized operation in \Cref{chap:methods} for each
+verified representative.  It records the effective-method callable, the
+cell's tests, and the fixed violation action.  It records class layouts and
+constructor protocol data from \Cref{chap:classes}.  A materialization failure
+is a build failure. The closer cannot replace a failed materialization with
+only the most-specific primary, an assumed next-method continuation, or an
+open miss path.
+
+\section{Second pass and freshness}
+\label{sec:sg-second-pass}
+
+Pass two starts in a fresh environment seeded only with the source and
+registry.  It recompiles every cohort definition.  Closed generic names,
+function-valued references, setf names, \code{funcall}, \code{apply},
+and load-time captures resolve to ordinary static bindings.  Class definitions,
+accessors, constructors, and method bodies resolve to closed record and method
+operations.  Definitions used only to construct the open world are absent
+from deployment roots.
+
+The driver may use private builder generics, stable static function names, or
+emitted ordinary definitions while preparing the registry.  It must recompute
+or refresh effective methods after pass two whenever a method body or
+combination could have captured a pass-one function.  The postcondition is
+independent of the preparation strategy:
+
+\begin{invariant}[Second-pass freshness]
+Every callable reachable from a final effective method was compiled in the
+fresh closed environment or has a proof of independence from the closed world.
+No final callable captures a pass-one generic, method function, or builder
+metaobject.
+\end{invariant}
+
+A source-symbol walk is only a cross-check.  It cannot establish this property
+because quoted data, lexical function bindings, macros, and computed values
+can carry references without a matching symbol at the call site.
+
+\section{Residual dependency audit}
+\label{sec:sg-audit}
+
+After pass two the driver examines every final root.  The report must establish
+that no call target is a closed cohort's open generic, no constant or closure
+retains an open class, method, generic-function, slot-definition, or
+method-combination metaobject, each dispatch cell is covered once, each
+external call is declared, and no temporary package or process-local function
+is required by the target.
+
+The adapter names the evidence used: wrapper construction of every reachable
+definition, compiler reports of calls and constants, whole-cohort recompilation
+in the fresh environment, or restrictions that make capture impossible.  If
+these do not establish closure for a construct, that construct is rejected.
+The audit checks semantics and dependency shape; target allocation and
+placement remain the host's acceptance tests.
+
+\section{Sealing, isolation, and output}
+\label{sec:sg-seal}
+
+The builder runs in a disposable process, image, or namespace.  A failure
+publishes no fasl, registry, output definition, or closed-unit record.  Its
+diagnostic survives disposal and identifies the source key, feature, phase,
+and dependency path.  A retry starts from the frozen declaration and does not
+consume a partial registry.
+
+On success, the driver serializes one closed unit with the unit identity,
+entry records, record-layout identities, stable definition keys, and
+external-operation list defined in \Cref{chap:composition}.  It seals the
+source so later methods, subclasses, slots, or combinations cannot alter the
+unit.  Registry serialization and canonical cell numbering are deterministic.
+A target compiler may produce different machine code or fasl bytes, but it
+must preserve the semantic artifact and metadata.

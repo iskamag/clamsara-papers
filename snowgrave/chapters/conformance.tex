@@ -1,0 +1,104 @@
+\chapter{Conformance and Rejection}
+\label{chap:conformance}
+
+\section{Claim levels}
+
+A report separates three claims:
+
+\begin{description}
+  \item[Source admitted.] Every form belongs to the implementation's declared
+    fragment and has reproducible provenance.
+  \item[Semantically closed.] Dispatch, class operations, captures,
+    conditions, and residual objects satisfy this specification for the
+    declared domains.
+  \item[Target accepted.] The target's allocation, placement, lock,
+    calling-convention, stack, and execution-context checks pass.
+\end{description}
+
+The report names the implementation, adapter, and MOP layer; the closed-world
+declaration; the capture-audit method; and every required matrix row executed
+in \Cref{chap:validation}.  A successful source compilation alone establishes
+none of these claims.
+
+\section{Baseline-1 fragment}
+
+An implementation claiming \term{baseline-1} must support and preserve:
+
+\begin{itemize}
+  \item standard generic functions with congruent lambda lists; class
+    specializers over the sealed universe; non-universal built-in-class specializers explicitly named in that universe,
+    and the universal \code{t} specializer; multiple required
+    arguments and finalized argument precedence; and optional, rest, and
+    keyword arguments with their full congruence behavior;
+  \item standard primary, \code{:before}, \code{:after}, and \code{:around}
+    methods, no-argument \code{call-next-method}, \code{next-method-p},
+    multiple values, non-local control transfer, and cleanup;
+  \item a fixed non-open domain-violation operation and MOP-materialized miss
+    behavior for admitted tuples;
+  \item function-valued references through \code{\#'name}, \code{funcall},
+    \code{apply}, setf names, and \code{load-time-value};
+  \item finalized standard classes with sealed subclass membership, instance
+    slots, readers, writers, accessors, bound/unbound state, predicates, and
+    the construction protocol in \Cref{chap:classes}; and
+  \item deployment with no builder metaobjects reachable from a closed root,
+    plus the unit metadata in \Cref{chap:composition}.
+\end{itemize}
+
+Changed-argument \code{call-next-method}, \code{eql} specializers, custom
+method combinations, class-allocated slots, and extended initialization may be
+marked experimental.  If an implementation admits one, it must preserve its
+full condition and control semantics and pass its matrix rows.  If it cannot,
+it rejects the feature.  It may not accept the feature by weakening
+observation equivalence.
+
+\section{Build rejection}
+
+Closing fails when a reachable tuple is outside its partition; a cell has
+inconsistent method applicability or ordering; the MOP cannot produce an exact
+effective method; a definition lacks provenance; the second pass omits a
+caller, method, capture, or class operation; a callable retains a builder
+object; a class operation or initialization step has no exact record
+realization; the two passes see different source inputs; an external operation
+is undeclared; or the residual audit lacks evidence.  A construction or
+changed-argument next-method operation whose open error cannot be reproduced
+by the adapter's error-materialization mapping is also rejected.
+
+A diagnostic identifies the stable source key, class or generic, failing
+feature, phase, and dependency path.  ``Unsupported CLOS'' alone is not an
+implementable diagnostic.
+
+\section{No dynamic fallback}
+
+The following are nonconforming:
+
+\begin{itemize}
+  \item selecting static code when inferred types are favorable and calling an
+    open generic otherwise;
+  \item retaining an open miss path for unknown tuples;
+  \item computing or caching an effective method on first call;
+  \item retaining CLOS slot access when a record operation is unavailable;
+  \item ignoring a custom-combination option or changing its method order;
+  \item assuming changed-argument \code{call-next-method} is checked or
+    unchecked without establishing the open host's behavior; or
+  \item using a type declaration to eliminate a branch when an admitted entry
+    can still reach that branch with a value outside the asserted type.
+\end{itemize}
+
+An ordinary closed dispatcher is a conforming optimization.  Open semantics
+are not a fallback.
+
+\section{Conditions and extensions}
+
+Build failures use a small hierarchy rooted at \code{snowgrave-error}, with
+at least distinct cases for unsupported definitions, unclosed calls and class
+operations, nonreproducible source, MOP failure, incomplete domain, and
+residual metaobjects.  Names may differ when the report preserves these
+distinctions.
+
+The runtime domain-violation operation is non-recovering.  Its condition or
+target failure is fixed by the entry record and does not invoke method
+selection.  A target may replace the portable signaling operation with a
+non-returning target operation only after semantic equivalence and its error
+mapping have been established.  Extensions such as custom metaclasses,
+generalized dispatch, or dynamic finite slots require a documented contract
+and additional differential rows; they must not alter baseline meaning.

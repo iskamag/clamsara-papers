@@ -1,0 +1,121 @@
+\chapter{Semantic Model}
+\label{chap:model}
+
+\section{Worlds and dispatch cells}
+
+An authored program is an ordered set of Common Lisp source files.  Loading
+those files with ordinary CLOS produces a finalized \term{open world} $O$:
+classes, generic functions, methods, method combinations, ordinary functions,
+and constants.  A closing declaration selects part of $O$ and freezes its
+source order, class universe, external entries, and external operations.
+
+For each selected generic function $g$, finalization supplies its congruent
+lambda list, argument precedence order, finite method set $M_g$, and
+method-combination object $C_g$.  The declaration supplies a finite set of
+argument values and classes that may reach each entry.  The closer cuts this
+domain at every class and \code{eql} specializer boundary.  The resulting
+product cells are $D_g$.  For a cell $d$, let $A(g,d)$ be its ordered
+applicable-method list.  The effective method and callable effective-method
+function are obtained from the host MOP:
+\[
+ E(g,d) = \operatorname{CEMF}\bigl(g,
+       \operatorname{CEM}(g,C_g,A(g,d))\bigr).
+\]
+The notation denotes a build-time operation.  $E(g,d)$ may be represented by
+a function object or by generated ordinary code, but it must implement the
+MOP result without open lookup.
+
+A class universe is \term{sealed} when the classes and superclass relations
+used for closing are fixed together with the method set. The names in
+\code{:universe} are class-domain roots: each admits its subclasses in the
+frozen world. The closer records that finite subclass closure and the
+superclass precedence information needed to select methods. A superclass used
+only for selection need not have direct instances in the admitted domain.
+
+Every non-universal built-in specializer must be named explicitly in
+\code{:universe}. Thus the fixture names \code{number} and \code{symbol};
+their frozen subclasses belong to those domains. The universal specializer
+\code{t}, including an unspecialized required parameter, always matches an
+already admitted value. It requires no additional universe entry and does not
+admit values outside the argument domain. A class entry domain likewise
+includes the named class's sealed subclasses. New subclasses or superclass
+edges require a new close.
+
+For an \code{eql} specializer, the distinguished object is one cell and the
+remaining objects are partitioned by class.  The product uses all required
+arguments and the finalized argument precedence order. A \code{t} external
+domain admits all Lisp objects, including values outside the named class roots.
+Such a remainder is covered only when every value in it selects the same
+ordered applicable-method list and the full effective behavior, including a
+miss, has a closed realization. The proof covers all admitted values rather
+than sampled representatives; otherwise closing rejects that domain.
+
+\begin{invariant}[Partition completeness]
+Every required-argument tuple that can reach a closed generic during an
+admitted execution belongs to exactly one cell.
+\end{invariant}
+
+\begin{invariant}[Partition uniformity]
+Every two tuples in one cell produce the same ordered applicable-method list
+and effective method, apart from the argument values passed to those methods.
+The closer verifies this property over the sealed universe.
+\end{invariant}
+
+\section{Closed values and operations}
+
+A \term{closed record} has a fixed class identity, effective slot map, and
+bound/unbound state.  Its operations do not consult a CLOS class or
+slot-definition metaobject.  A \term{closed call} has only an ordinary static
+definition, generated dispatcher, or declared external operation as a
+possible target.  The deployed closed artifact consists of such functions,
+records, constants, and external operations.  Builder metaobjects are not
+deployment roots.
+
+The \term{no-hidden-open-world} invariant requires that no object reachable
+from a closed root require an authored generic function, method, class,
+slot-definition, or method-combination metaobject at run time.  A host generic
+function outside the cohort is an external operation only when declared.  A
+call to it remains part of the observable trace; it does not become a hidden
+Snowgrave dependency.
+
+\section{Observations and equivalence}
+
+For an admitted entry call, the observation trace includes all returned values
+and their order; non-local transfers and cleanup; the exact signaled condition
+type and the specified condition information; externally visible effects and
+their order; admitted \code{eq} relationships; class, slot, and boundness
+observations in the admitted fragment; and method and next-method behavior.
+Object addresses, elapsed time, compiler warnings, and forbidden metaobject
+identity are outside this relation.  Target allocation and residency checks
+are additional host properties, not portable semantic observations.
+
+Let $\mathcal{T}(P,e,a)$ be this trace for entry $e$ of program $P$ and
+arguments $a$.  If $D_e$ is the product of the argument domains in the entry
+record, a close is correct exactly when
+\[
+  \forall e\in\operatorname{Entries}(K),\ \forall a\in D_e:\quad
+  \mathcal{T}(O,e,a)=\mathcal{T}(S,e,a),
+\]
+where $S$ is the closed artifact.  This includes errors.  A host adapter may
+materialize an open operation's condition in target-specific code, but the
+materialized condition must have the same observable type and specified
+payload.  If the adapter cannot provide that mapping, the operation is
+rejected; replacing it with a merely convenient \code{\&KEY} error is not
+equivalent.
+
+\section{External operations and effects}
+
+An \term{admitted external operation} is identified by its function name,
+including a \code{(setf name)} name, and its ordinary lambda-list contract.
+The declaration does not grant purity or placement.  The operation keeps its
+Common Lisp behavior, conditions, and effects.  Closed code must neither add,
+drop, reorder, nor duplicate calls to it. Updates to visible state, including
+shared special variables, also belong to the observation trace even when all
+called functions are compiled inside the cohort. Generated dispatch and record
+operations must preserve those updates and their order, together with the
+specified return and condition behavior.
+
+Special variables, handlers, restarts, dynamic binding, multiple values,
+non-local exits, and cleanup in admitted method bodies are ordinary language
+semantics.  Closing removes open dispatch and class representation; it does
+not remove the dynamic environment.

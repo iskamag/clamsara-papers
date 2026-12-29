@@ -1,0 +1,122 @@
+\documentclass[11pt,a4paper]{report}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[scaled=0.85]{beramono}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{cleveref}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{enumitem}
+\usepackage{geometry}
+\usepackage{array}
+\geometry{margin=2.5cm}
+
+\hypersetup{pageanchor=false,colorlinks=true,linkcolor=blue,urlcolor=blue,citecolor=blue}
+\let\oldtoc\tableofcontents
+\renewcommand{\tableofcontents}{\oldtoc\hypersetup{pageanchor=true}}
+
+\definecolor{sgblue}{RGB}{40,60,120}
+\definecolor{sggreen}{RGB}{20,100,20}
+\definecolor{sggray}{RGB}{120,120,120}
+
+\lstdefinelanguage{CommonLisp}{
+  morekeywords={defclass,defgeneric,defmethod,defmacro,defpackage,in-package,
+    defparameter,defvar,defconstant,defstruct,defun,lambda,let,let*,flet,
+    labels,if,when,unless,progn,block,return,loop,dolist,dotimes,declare,
+    inline,notinline,declaim,call-next-method,next-method-p,make-instance,
+    slot-value,slot-boundp,slot-makunbound,class-of,typep,eq,eql,the,values,
+    multiple-value-bind,multiple-value-prog1,funcall,apply,with-slots,
+    with-accessors,destructuring-bind,define-method-combination,
+    ensure-generic-function,find-class},
+  sensitive=true,
+  morecomment=[l]{;},
+  morestring=[b]",
+  alsoletter={-,:,*,+},
+}
+
+\lstset{
+  language=CommonLisp,
+  basicstyle=\small\ttfamily,
+  keywordstyle=\bfseries\color{sgblue},
+  commentstyle=\itshape\color{sggray},
+  stringstyle=\color{sggreen},
+  numbers=left,
+  numberstyle=\tiny\color{sggray},
+  stepnumber=1,
+  frame=single,
+  tabsize=2,
+  showstringspaces=false,
+  breaklines=true,
+  captionpos=b,
+  xleftmargin=2em,
+  framexleftmargin=1.5em,
+}
+
+\newcommand{\snowgrave}{\textup{\textsc{Snowgrave}}}
+% Break identifiers at existing hyphens without adding new hyphens.
+\newcommand{\code}[1]{{\ttfamily\hyphenchar\font=45\relax
+  \hyphenpenalty=10000\relax\exhyphenpenalty=50\relax #1}}
+\pdfstringdefDisableCommands{\def\code#1{#1}}
+\newcommand{\term}[1]{\emph{#1}}
+\newtheorem{definition}{Definition}[chapter]
+\newtheorem{invariant}{Invariant}[chapter]
+\newtheorem{obligation}{Obligation}[chapter]
+
+\title{\textbf{\snowgrave{}}: Closing CLOS by Compiling Twice\\
+\large Specification}
+\author{Iska Mag}
+\date{}
+
+\begin{document}
+\emergencystretch=1em
+\maketitle
+
+\begin{abstract}
+\noindent
+\snowgrave{} converts an authored, finite CLOS world into ordinary static
+Common Lisp definitions.  Authors use compatible \code{defclass},
+\code{defgeneric}, and \code{defmethod} forms.  The first compilation records
+provenance, finalizes classes, and asks the Metaobject Protocol to materialize
+each effective method for every admitted dispatch cell.  A second compilation
+recompiles the whole reachable cohort with those static definitions visible.
+The resulting closed unit contains ordinary functions, closed records,
+constants, and explicitly admitted external operations; it contains no runtime
+method lookup or class metaobject required by the unit.
+
+For every declared entry and argument domain, the closed unit must have exactly
+the observations of the finalized open program, including values, effects,
+control transfer, and specified conditions.  If an exact realization cannot be
+constructed, the close rejects the source.  There is no dynamic fallback.
+The host compiler remains responsible for ordinary compilation, and a target
+host separately decides whether the resulting unit meets allocation, residency,
+and calling-context constraints.  This document defines the source contract,
+MOP boundary, class lowering, two-pass algorithm, unit ABI, and conformance
+requirements for an independently implementable closer.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+\input{chapters/introduction}
+\input{chapters/model}
+\input{chapters/interface}
+\input{chapters/methods}
+\input{chapters/classes}
+\input{chapters/algorithm}
+\input{chapters/worked-example}
+\input{chapters/composition}
+\input{chapters/build}
+\input{chapters/conformance}
+\input{chapters/validation}
+\input{chapters/related}
+
+\bibliographystyle{alpha}
+{\raggedright
+\bibliography{snowgrave}
+}
+
+\end{document}

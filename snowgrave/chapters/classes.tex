@@ -1,0 +1,101 @@
+\chapter{Closing Classes}
+\label{chap:classes}
+
+\section{Record representation}
+
+A finalized class selected by the declaration is lowered from its CLOS
+metaobject to a \term{closed record}.  The logical record has one field for
+each effective instance slot, one fixed class identity, and a bound bit for
+each field.  A target may implement it with a structure, tagged storage, or
+another ordinary representation.  Physical layout is an adapter choice; the
+logical behavior is not.
+
+The record operations form a small ABI.  For a record $r$ and constant slot
+name $s$:
+
+\begin{itemize}
+  \item \code{(sg-make-record class)} returns a record with that class identity
+    and every effective slot unbound;
+  \item \code{(sg-record-p value)} tests whether a value is a record in this
+    unit, and \code{(sg-record-class r)} returns its exact identity;
+  \item \code{(sg-record-boundp r s)} returns true for a bound effective slot
+    and false for an unbound one, without invoking an unbound-slot handler;
+  \item \code{(sg-record-read r s)} returns the value when bound, otherwise
+    signals \code{unbound-slot} with the open operation's record and slot
+    information;
+  \item \code{(sg-record-write r s v)} stores $v$, marks the field bound, and
+    returns $v$; and
+  \item \code{(sg-record-unbind r s)} marks the field unbound and returns
+    \code{nil}.  A missing slot is an error, not an unbound slot.
+\end{itemize}
+
+The generated reader, writer, accessor, \code{slot-value},
+\code{slot-boundp}, and \code{slot-makunbound} operations use this ABI.
+A missing slot follows the mapped missing-slot behavior for every slot
+operation, including \code{sg-record-boundp}. A generated
+\code{slot-makunbound} wrapper calls \code{sg-record-unbind} and returns the
+record, as the open operation does. A bound \code{nil} remains distinct from
+an unbound field.  Inherited slots
+are one effective slot identity, not a copied slot per superclass.  Dynamic
+slot names are rejected unless a finite dispatcher preserves these same
+success and error cases.
+
+\section{Open-world introspection}
+
+After pass-one class finalization, the closer obtains direct and effective
+superclasses, the class precedence list, effective slots and their names,
+allocation, declared type, initargs, initform and initfunction when available,
+generated accessors and their method relationships, default initargs, and
+class/metaclass identity.  It normalizes these into a logical layout.  A
+standard-class world with a sealed hierarchy, unambiguous multiple
+inheritance, instance slots, constant slot names, and declared accessors is the
+initial fragment.  A class-allocated slot requires a shared closed cell with
+its own bound state; treating it as an instance field is an error.
+
+For a lowered instance of class $c$, the generated predicates and admitted
+\code{typep} checks agree with the class precedence relation.  \code{class-of}
+may return a closed class token only when no CLOS class identity is observed;
+otherwise the operation is rejected.  General MOP reflection, custom
+metaclasses, \code{change-class}, obsolete-instance update, and dynamically
+discovered subclasses are rejected unless an exact extension has been defined.
+
+\section{Construction}
+
+A closed construction site must reproduce the finalized
+\code{make-instance} protocol: combine default initargs in class precedence
+order, validate initargs, allocate the record, run the effective
+\code{initialize-instance} methods, and run \code{shared-initialize} with
+slot-initform defaults.  The effective methods in this protocol are themselves
+closed.  A constructor may be generated, a constant object graph may be
+externalized, or the site may be rejected.  It must not omit an initialization
+method because one observed instance happens not to use it.
+
+Error behavior is part of construction semantics.  For each invalid initarg,
+unbound slot, missing slot, allocation failure, or initialization error that is
+observable in the open operation, the target adapter supplies an
+\term{error-materialization mapping}.  The mapping produces the same
+observable condition type and specified payload, including the offending
+initarg or slot information.  A generated raw \code{\&KEY} rejection is not
+automatically equivalent to the open \code{make-instance} error.  If no exact
+mapping is available, the construction site is rejected.  The same rule
+applies to errors raised by initialization methods and to changed-argument
+\code{call-next-method} in \Cref{chap:methods}.
+
+\section{Identity and constant graphs}
+
+Repeated references to one open constant instance become references to one
+closed record.  Constant graphs, including cycles, are externalized through
+the host's ordinary constant mechanism while preserving \code{eq} sharing.  A
+host without such an externalization protocol rejects the site.  Closing a
+configuration does not make mutable slots constant; only the source contract
+or an extension with specified semantics can provide immutability.
+
+\section{Required rejection cases}
+
+The closer rejects a class redefinition after sealing, a custom metaclass not
+covered by an adapter, ambiguous effective slots or precedence, unsupported
+class-allocated storage, unclosed initialization, dynamic reflection without a
+finite domain, construction without error mapping, and any identity or layout
+that cannot be deployed.  Rejecting is required because silently substituting a
+structure constructor or a field value can change class identity, boundness,
+initialization, or conditions.

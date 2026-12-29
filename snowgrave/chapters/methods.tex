@@ -1,0 +1,127 @@
+\chapter{Closing Generic Functions}
+\label{chap:methods}
+
+\section{MOP boundary}
+
+CLOS owns method applicability, ordering, and method combination.  Snowgrave
+uses a normalized host Metaobject Protocol (MOP) seam rather than implementing
+those rules in a dispatcher generator.  For each dispatch-cell representative,
+the adapter supplies applicable methods and performs this operation:
+
+\begin{lstlisting}[caption={The normalized effective-method operation.}]
+(multiple-value-bind (effective-method options)
+    (closer-mop:compute-effective-method
+      generic-function
+      (closer-mop:generic-function-method-combination generic-function)
+      applicable-methods)
+  (closer-mop:compute-effective-method-function
+    generic-function effective-method options))
+\end{lstlisting}
+
+When class metaobjects suffice, applicable methods come from
+\code{compute-applicable-methods-using-classes}.  A cell distinguished by an
+\code{eql} value uses \code{compute-applicable-methods} with that representative
+value.  The adapter normalizes the callable convention: the portable closer
+requires a function that receives the generic function's ordinary arguments
+and implements the MOP-produced effective method.  It must not expose an
+implementation-specific argument protocol to application code.
+
+\section{Static methods and dispatch}
+
+For generic $g$ and cell $d$, the first pass records a static effective method
+$E(g,d)$.  It contains every selected \code{:around}, \code{:before}, primary,
+and \code{:after} method in CLOS order, the next-method continuation, custom
+method-combination behavior, multiple values, non-local exits, cleanup, and
+the generic function's complete argument contract.  An implementation may
+store $E(g,d)$ under an ordinary name or emit ordinary code, but the second
+pass must see a stable binding that cannot perform open lookup.
+
+The public generic name becomes an ordinary dispatcher.  It chooses one cell,
+then calls its static effective method.  A dispatcher may be a decision tree,
+table, type test, or direct call.  It must use the finalized argument
+precedence order for multiple dispatch and must give the same ordered method
+list for every tuple in a cell.
+
+\begin{lstlisting}[caption={A generated dispatcher has no open fallback.}]
+(defun %closed-account (policy object)
+  (cond ((%fast-policy-p policy)
+         (%account/fast-policy/t policy object))
+        ((%policy-p policy)
+         (%account/policy/t policy object))
+        (t
+         (%closed-domain-violation 'account policy object))))
+\end{lstlisting}
+
+An unadmitted tuple reaching a closed internal call is a build error.  At an
+external entry, the declared fixed violation operation may signal a specified
+closed-world condition or transfer to a target-supplied non-returning failure
+operation.  It must never invoke the open generic.  Standard
+\code{no-applicable-method} and \code{no-next-method} behavior for admitted
+tuples is materialized through the MOP; the violation path is only for outside
+the declared domain.
+
+\section{Argument contracts and specializers}
+
+Required arguments are selected as a tuple, not one argument at a time.
+Optional, rest, and keyword arguments do not select methods, but wrappers and
+dispatchers preserve congruence, defaults, supplied-p variables, keyword
+checking, and \code{:allow-other-keys}.  A congruence error belongs to the
+open pass; the close does not accept an incongruent world.
+
+Class specializers are partitioned over the sealed class universe.  A built-in
+specializer such as \code{number}, \code{symbol}, or \code{sequence} requires
+the corresponding named built-in domain and is tested by an ordinary type
+operation on the argument.  Closed records carry their sealed class identity;
+the dispatcher does not query a CLOS class metaobject.  A class specializer
+matches its sealed subclasses according to the class domain rule in
+\Cref{chap:model}.
+
+An \code{eql} specializer gets one identity cell before its class remainder.
+The specialized object must be a deployable constant with stable identity.
+If an identity cannot survive externalization, the generic is rejected.
+
+\section{Next methods}
+
+No-argument \code{call-next-method} invokes the next method for the original
+arguments and preserves lexical extent, multiple values, and cleanup. A
+changed-argument call satisfies the portable CLOS rule when the new tuple has
+the same ordered applicable-method list as the original tuple.
+
+For a changed list, the language permits optimization of the error check.
+The closer therefore uses the finalized open host's behavior for the selected
+source and compilation policy. If that host signals, the closed operation must
+signal the same observable condition type and specified payload. If that host
+continues through the original next-method chain with the new arguments, the
+closed operation must preserve that continuation and its observations. Adding
+an error check in the latter case would change the program's trace.
+
+The adapter may retain the MOP-produced behavior after proving it contains no
+open-dispatch path, or generate an equivalent finite cell comparison and
+continuation/error branch. It rejects a changed-set site when it cannot
+reproduce that host behavior. It cannot assume either an unconditional next
+call or an error merely from the presence of \code{call-next-method}.
+
+\section{Method combinations and misses}
+
+Standard combinations and admitted short- or long-form custom combinations
+are materialized through the MOP, including \code{call-method} and
+\code{make-method}.  A combination is rejected when the normalized seam cannot
+produce an exact callable result.  No option may be ignored or replaced by
+standard combination.  The effective-method audit follows calls and captures
+inside the combination as well as authored bodies.
+
+A generic with no applicable method is closed in one of two ways: materialize
+its ordinary miss behavior, including a specialized miss generic when the
+world supplies one, or reject the generic.  The generated domain-violation
+operation is not a miss implementation.  Setf generic functions close their
+setf expander, function cell, and function-valued references under the same
+rule.
+
+\section{Functions as values}
+
+A closed generic can be used as \code{\#'name}, passed to \code{funcall} or
+\code{apply}, or captured by \code{load-time-value}.  The second pass binds
+all such references to the ordinary closed dispatcher.  A reference that
+retains the pass-one funcallable object is a residual dependency and causes
+rejection.  This applies inside method bodies and helper closures, not only at
+source forms whose operator is the generic name.

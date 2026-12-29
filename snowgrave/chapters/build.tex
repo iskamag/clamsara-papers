@@ -1,0 +1,84 @@
+\chapter{Compiler and Target Boundary}
+\label{chap:build}
+
+\section{Host compiler contract}
+
+The host Common Lisp implementation expands and compiles source, constructs
+and finalizes pass-one CLOS metaobjects, compiles generated ordinary functions
+and records, honors declarations and compiler macros, and represents constants,
+closures, structures, and calls.  It also supplies either a dependency report
+for the residual audit or a restricted compilation environment that makes
+unreported captures impossible.
+
+Snowgrave supplies provenance capture, finite partitioning, MOP materialization,
+closed-record descriptions, generated definitions, and the close diagnostics.
+It does not perform instruction selection, register allocation, linking, code
+placement, loading, or target image construction.  A host adapter is required
+where an obligation depends on compiler reports, calling conventions, or object
+representation.
+
+\section{Adapter obligations}
+
+The adapter documents and implements the following seams:
+
+\begin{itemize}
+  \item creation of the fresh second-pass environment and seeding from the
+    deterministic registry;
+  \item normalization of the MOP effective-method-function operation;
+  \item realization of logical records, class predicates, slot boundness, and
+    constant object graphs;
+  \item materialization of open-operation conditions with the exact observable
+    type and specified payload, or rejection when that mapping is unavailable;
+  \item dependency information for calls, constants, closures, and external
+    operations; and
+  \item translation of an admitted unit into target code and metadata.
+\end{itemize}
+
+The adapter may not silently add semantics.  A capability outside this list is
+an explicit specification extension or a rejection.  Target-specific
+acceptance is performed after the portable close.
+
+\section{Mezzano as an optional adapter}
+
+Mezzano motivates the target boundary because supervisor paths cannot invoke
+arbitrary CLOS or allocate.  Its adapter must integrate both source
+compilations with the ordinary build, provide the normalized MOP seam, realize
+closed records in its object representation, and report calls and constants
+for the residual audit.  It also owns target checks for wired residency,
+allocation, forbidden locks, calling convention, stack maps, and interrupt
+entry.
+
+Prior test evidence establishes the specific host mechanism that wired
+Snowgrave effective-method functions can execute from an interrupt handler.
+That fact is a premise for this target adapter.  It does not establish the
+closing algorithm, class lowering, second-pass capture elimination, or unit
+installation; those remain obligations of the corresponding contracts.
+
+The adapter must never boot an open generic and patch it into a closed one.
+Open builder metaobjects may exist in a disposable build environment, but they
+must not be executable roots of the deployed image.  An entry that can run in
+an interrupt or supervisor context must satisfy the target's no-allocation and
+no-open-CLOS rules on every path, including errors and helper calls.
+
+\section{Acceptance is not semantic closure}
+
+A semantically closed unit can still allocate, call pageable code, acquire a
+forbidden lock, construct a rest list, or violate a target calling convention.
+The host therefore runs context-specific checks on the ordinary artifact:
+
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+Question & Owner \\
+\midrule
+Does the call preserve CLOS observations? & Snowgrave \\
+Can it reach open dispatch or a builder object? & Snowgrave and adapter \\
+Does it allocate or use forbidden synchronization here? & Target host \\
+Where are code and records placed? & Target host \\
+Are stack maps and calling conventions valid? & Target compiler/runtime \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+No target area, supervisor mode, allocator, or placement argument belongs in the
+portable closing declaration.
