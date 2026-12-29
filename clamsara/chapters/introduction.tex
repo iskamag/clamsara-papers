@@ -1,37 +1,104 @@
 \chapter{Introduction}
+\label{ch:introduction}
 
-This document specifies three subsystems of the \clamsara{} garbage collection
-framework that bear full protocol definition. The first is the compilable
-framework architecture: the mechanism by which plan, space, barrier, and
-allocator components each contribute hot-path functions at boot time, replacing
-generic dispatch with pre-compiled direct calls. The second is the generational
-collection decision policy: the heuristics that determine when a generational
-plan escalates from nursery collection to full-heap collection, the sticky
-generational nursery sweep semantics, and the allocation failure escalation
-chain. The third is the metadata protocol: the authoritative storage and
-lifecycle of per-object GC metadata: marking, forwarding, logging,
-generation, across collection cycles.
+\clamsara{} is a composable, MOP-based garbage collection framework for
+Common Lisp.
+It provides reusable building blocks (spaces, allocators, barriers, traits)
+that combine via the Common Lisp Object System to form complete collectors.
+A runtime integrates \clamsara{} by implementing a binding protocol; the
+framework provides the collection algorithms.
 
-These subsystems are interdependent. The compilable framework consumes the
-metadata protocol at compile time, emitting code that reads and writes metadata
-through the VM binding layer without generic dispatch. The generational
-scheduling logic consumes both: it inspects metadata (generation, age, log
-bits) to make promotion and escalation decisions, and it is compiled into a
-plain function by the framework at boot time. The metadata protocol defines
-what the framework and scheduler may query and what invariants hold across
-collection cycles.
+\section{Scope}
 
-Each chapter is self-contained and defines the protocol for one subsystem.
-Cross-references are explicit; no later chapter depends on an implementation
-detail introduced without specification in an earlier chapter. The protocols
-are expressed in terms of CLOS generics, metaclasses, method combinations, and
-plain Lisp; the full MOP is available at definition time, and only the output
-of \code{compile-to-functions} runs on the hot path.
+The framework covers:
+\begin{itemize}
+\item A formal protocol between the collection framework and the host runtime
+  (the VM binding).
+\item A composition mechanism that assembles collection algorithms from
+  reusable components at class-finalization time.
+\item A metadata system with explicit lifecycle invariants.
+\item Nine concrete collector plans: NoGC, SemiSpace, MarkSweep, Immix,
+  GenCopy, GenMS, GenImmix, StickyImmix, StickyMS.
+\item Barrier protocols for generational and concurrent collection.
+\item Allocator abstractions: bump-pointer, free-list, Immix, large-object.
+\item Mutator context with TLAB (Thread-Local Allocation Buffer) support.
+\item A tracer with pre-allocated ring-buffer work queue.
+\item Weak reference and finalization processing.
+\end{itemize}
 
-The compilable framework draws on prior work in CLOS-based compilation~\cite{shinmera-shaders}
-and CLOS method-combination protocols~\cite{verna2023}. The generational scheduling
-model follows the nursery-mature separation introduced by Cheney~\cite{Cheney:1970:NML}
-and the Immix mark-region collector~\cite{Blackburn:2008:IMMIX}, with sticky
-generational semantics as explored in MMTk~\cite{mmtk}. The metadata protocol
-adopts side-metadata placement patterns described in the garbage collection
-literature~\cite{Jones:2011:GC,Dijkstra:1978:ODP}.
+\section{Goals}
+
+\begin{description}[style=nextline, leftmargin=3cm]
+
+\item[G1: Composability.]
+Collectors are assembled from reusable parts.
+A copying nursery composes with a mark-sweep mature space to form a
+generational collector; a different combination yields an Immix collector.
+Adding a new space type or barrier does not require modifying existing code.
+
+\item[G2: Portability.]
+The framework is written in standard Common Lisp with no
+implementation-specific extensions.
+A runtime integrates \clamsara{} by implementing a binding protocol.
+The complete protocol comprises approximately forty generic functions covering
+object model, metadata, addresses, root scanning, thread control, collection
+lifecycle, heap statistics, atomic operations, and memory access.
+Most have sensible defaults; a minimal integration requires implementing
+approximately twenty-five.
+The framework provides everything else.
+
+\item[G3: Correctness by construction.]
+The metaclass system enforces structural invariants at class-finalization
+time.
+A generational plan cannot accidentally use a copying space with
+\code{mixed-age} set.
+A space that inherits \code{copying-space-trait} must provide a
+\code{partner-space} slot.
+These checks run once, when the class is defined.
+
+\item[G4: Extensibility.]
+The protocol is thin.
+Plans can access VM primitives directly, extend the collection lifecycle with
+custom phases, and define new barrier and allocator types.
+The framework enforces invariants; it does not constrain algorithmic design.
+
+\end{description}
+
+\section{Influence}
+
+\clamsara{} draws on two systems.
+MMTk~\cite{mmtk} provides the model of a portable, composable
+collection framework where the runtime implements a binding protocol and the
+framework provides the algorithms.
+Trial~\cite{hafner18} provides the technique: CLOS metaclasses compose code
+fragments at class-finalization time, producing compiled output without
+runtime dispatch overhead.
+
+The framework is designed for integration with runtimes such as Mezzano and
+SICL, where the collection algorithm must interoperate with the runtime's
+compiler, memory manager, and persistence layer.
+
+\section{Supported Collectors}
+
+\begin{center}
+\begin{tabular}{llll}
+\toprule
+\textbf{Plan}       & \textbf{Algorithm}        & \textbf{Moving} & \textbf{Barrier} \\
+\midrule
+NoGC                & Monotone bump             & No              & None     \\
+SemiSpace           & Cheney copying            & Yes             & None     \\
+MarkSweep           & Mark-and-sweep            & No              & None     \\
+Immix               & Mark-region               & Defrag only     & None     \\
+GenCopy             & Generational copying      & Yes             & Card table \\
+GenMS               & Copying + MS              & Nursery only    & Card table \\
+GenImmix            & Copying + Immix           & Nursery + defrag& Card table \\
+StickyImmix         & Sticky Immix              & Defrag only     & Card table \\
+StickyMS            & Sticky MS                 & No              & Card table \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Additional collector designs (sliding collectors, region-based collectors
+with hierarchical remembered sets, concurrent collectors with
+snapshot-at-the-beginning barriers) can be implemented as plans using the
+framework's extension points.

@@ -1,195 +1,190 @@
-\chapter{Memory, Atomics, and Object Model}
-\label{chap:memory}
-
-\section{Portable Memory Access}
-\label{sec:memory-access}
-
-All heap access goes through a portable memory abstraction. The heap is treated
-as a flat \code{simple-vector} of 64-bit words on the simulator and as raw
-memory on target VMs.
-
-\begin{lstlisting}
-(defgeneric clamsara.memory:ref-u64 (vm address))
-(defgeneric (setf clamsara.memory:ref-u64) (value vm address))
-(defgeneric clamsara.memory:ref-word (vm address))
-(defgeneric (setf clamsara.memory:ref-word) (value vm address))
-\end{lstlisting}
-
-\paragraph{Simulator.} Uses \code{svref} on a host \code{simple-vector}.
-
-\paragraph{Target.} Uses raw memory access. On Mezzano, this is
-\code{\%sys.int} primitives; on other targets, platform-specific intrinsics.
-
-\section{Portable Atomic Operations}
-\label{sec:atomics}
-
-\begin{lstlisting}
-(defgeneric clamsara.atomic:cas (vm place expected new-value))
-(defgeneric clamsara.atomic:cas128 (vm place expected-low expected-high
-                                    new-low new-high))
-(defgeneric clamsara.atomic:atomic-incf (vm place delta))
-(defgeneric clamsara.atomic:memory-fence (vm)
-  (:documentation "Hardware memory fence (acquire/release)."))
-(defgeneric clamsara.atomic:atomic-swap (vm place new-value))
-\end{lstlisting}
-
-\code{cas128} performs a 16-byte (128-bit) compare-and-swap, operating on two
-adjacent machine words atomically. This is used for concurrent forwarding
-pointer updates where both the forwarding status and the destination address
-must be written atomically.
-
-The \code{memory-fence} generic issues a hardware memory fence. On x86-64 this
-is a no-op for acquire/release semantics (TSO memory model); on ARM it emits
-the appropriate \code{dmb} instruction.
-
-The simulator uses a host lock as a fallback for atomic operations.
+\chapter{Memory Model}
+\label{ch:memory}
 
 \section{Address Representation}
-\label{sec:addresses}
 
-An address is a fixnum representing a word index into the heap. Addresses are
-plain integers; no struct wrapper is used:
+An address is a fixnum.
+The framework does not interpret address bits; the VM decides what they mean.
+An address might be a word index into a flat array (simulator), a tagged
+pointer (Mezzano), a CFFI pointer (native VM), or any other representation
+the VM chooses.
 
-\begin{lstlisting}
+\begin{lstlisting}[caption={Address type and operations.}]
 (deftype address () 'fixnum)
 
-(declaim (inline make-address address-index address-equal))
-(defun make-address (index) index)
+(declaim (inline address-index make-address address= address+ address-))
 (defun address-index (addr) addr)
-(defun address-equal (a b) (= a b))
-(declaim (inline address+ address-))
+(defun make-address (index) index)
+(defun address= (a b) (= a b))
 (defun address+ (addr offset) (+ addr offset))
 (defun address- (addr offset) (- addr offset))
 \end{lstlisting}
 
-\subsection{VM Address Semantics}
+The \code{address-index} and \code{make-address} functions are identity
+functions in the default implementation.
+A VM that uses tagged pointers or CFFI pointers overrides these to extract
+or construct the appropriate representation.
 
-The address representation is VM-defined. A VM may embed generation, semispace,
-area tag, or type-tag bits into the address value. The framework queries
-addresses exclusively through the VM binding protocol (\Cref{chap:vm}). Whether
-a given VM uses bit extraction or range checks is an implementation detail of
-its \code{vm-address-generation} and \code{vm-address-in-space-p} methods; the
-plan is indifferent to which is used.
+\section{Object Layout}
 
-\section{VM-Defined Constants}
-
-Page size and card size are not globally fixed. They are defined by the VM and
-plan respectively:
-
-\begin{lstlisting}
-(defgeneric vm-page-size-words (vm)
-  (:documentation "Words per page. VM-defined.
-    Defaults to 512 (4 KiB / 8 bytes) on x86-64.
-    May be 2048 (16 KiB / 8 bytes) on ARM."))
-
-(defgeneric plan-card-size-words (plan)
-  (:documentation "Words per card. Plan-defined.
-    Determines the granularity of the write barrier card table.
-    Default: 128 (1 KiB / 8 bytes)."))
-
-(defgeneric vm-cards-per-page (vm plan)
-  (:documentation "Cards per page, derived from page-size / card-size."))
-\end{lstlisting}
-
-\section{Object Model Protocol}
-\label{sec:object-model}
-
-The object model is defined by the VM binding. The GC never
-directly interprets header fields. Instead, the VM binding implements an
-object model protocol that the GC calls to query object properties.
-
-\subsection{Core Protocol}
-
-\begin{lstlisting}
-(defgeneric vm-object-header (vm obj-address))
-(defgeneric (setf vm-object-header) (new-val vm obj-address))
-(defgeneric vm-object-reference (vm obj-address slot-index))
-(defgeneric (setf vm-object-reference) (new-val vm obj-address slot-index))
-(defgeneric vm-object-reference-count (vm obj-address))
-(defgeneric vm-object-total-words (vm obj-address))
-(defgeneric vm-object-type-tag (vm obj-address))
-(defgeneric vm-object-start-p (vm obj-address))
-(defgeneric vm-object-copy (vm src-address dst-address))
-(defgeneric vm-compute-header (vm size type-tag &rest flags))
-\end{lstlisting}
-
-\subsection{Header Layout}
-
-The object header layout is VM-defined. The simulator VM uses a default layout
-occupying one 64-bit word:
-
-$$\underbrace{\texttt{size}}_{24} \;|\; \underbrace{\texttt{type-tag}}_{8}
-\;|\; \underbrace{\texttt{gc-flags}}_{16} \;|\;
-\underbrace{\texttt{spare}}_{16}$$
-
-\begin{itemize}
-  \item \code{size}: Number of reference slots (24 bits).
-  \item \code{type-tag}: Object type discriminator (8 bits).
-  \item \code{gc-flags}: GC convenience flags (16 bits):
-    \begin{itemize}
-      \item bit~0: forwarded
-      \item bit~1: pinned
-      \item bit~2: has-young-pointers
-      \item bit~3: logged
-      \item bits~4--15: spare
-    \end{itemize}
-  \item \code{spare}: VM-available bits (16 bits).
-\end{itemize}
-
-The gc-flags field contains \emph{convenience mirrors} of side metadata. The
-side metadata bits are authoritative for all liveness and generation queries.
-There is no header mark flag; the mark bit lives exclusively in side metadata
-(\Cref{chap:metadata}). Header flags may be stale; correctness must not depend
-on them.
-
-\subsection{Headerless Cons Cells}
-\label{sec:headerless-cons}
-
-When the VM has \code{headerless-cons-mixin} (\Cref{chap:philosophy}), a
-dedicated cons space is used:
-
-\begin{itemize}
-  \item Cons cells are exactly 2 words: car (word~0) and cdr (word~1). No
-    header.
-  \item The cons space allocator hands out 2-word blocks from a bump pointer.
-  \item The tracer knows that objects in the cons space have exactly 2 reference
-    slots.
-  \item Mark bits and metadata come from side metadata, same as other objects.
-\end{itemize}
-
-The cons-space trace method is specialized via
-\code{define-trait-optimized-function} on \code{headerless-cons-mixin}, not on a
-concrete VM class:
-
-\begin{lstlisting}
-(define-trait-optimized-function space-trace-object headerless-cons-mixin
-    (space vm ref tracer cycle-kind trace-kind)
-  (declare (ignore cycle-kind trace-kind))
-  (unless (vm-object-is-marked-p vm ref)
-    (setf (vm-object-is-marked-p vm ref) t)
-    (tracer-enqueue tracer ref))
-  ref)
-\end{lstlisting}
-
-\section{Side Metadata (Overview)}
-
-Side metadata stores per-object GC flags in a contiguous array of 64-bit words,
-one per heap word, separate from the object payload. The full specification,
-including the authoritative bit layout, metadata-spec class, forwarding
-placement, and per-field lifecycle, is in \Cref{chap:metadata}.
+Objects are contiguous ranges of words:
 
 \begin{center}
-\begin{tabular}{@{}lll@{}}
-  \toprule
-  Metadata & Default Placement & Notes \\
-  \midrule
-  Mark bit & Side (authoritative) & Bulk clear without touching heap; no header mark flag \\
-  Log bit & Side & Global, independent of object state \\
-  Forwarding & In-header or separate-region & Controlled by metadata-spec (\Cref{chap:metadata}) \\
-  Object-start & Side (per-word bit) & Set once on allocation \\
-  Age & Side (4 bits) & Survivor count, avoids header write on promotion \\
-  Generation & Side (8 bits) & For mixed-age spaces \\
-  Pin bit & Side & Per-word \\
-  \bottomrule
+\begin{tabular}{lll}
+\toprule
+\textbf{Offset} & \textbf{Content} & \textbf{Description} \\
+\midrule
+Word 0  & Header      & Size, type-tag, gc-flags \\
+Word 1  & Slot 0      & First reference slot \\
+Word 2  & Slot 1      & Second reference slot \\
+\ldots  & \ldots      & \ldots \\
+Word N  & Slot N-1    & Last reference slot \\
+\bottomrule
 \end{tabular}
 \end{center}
+
+The number of reference slots is encoded in the header.
+The total words occupied by an object is $1 + \text{slot count}$.
+
+\section{Header Layout}
+
+The default header is a 64-bit word:
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+\textbf{Bits} & \textbf{Field} & \textbf{Width} \\
+\midrule
+0--23   & Size (number of reference slots) & 24 bits \\
+24--31  & Type tag                         & 8 bits \\
+32--47  & GC flags                         & 16 bits \\
+48--63  & Spare (VM use)                   & 16 bits \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Type Tags}
+
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+\textbf{Value} & \textbf{Type} \\
+\midrule
+0 & Object \\
+1 & Cons \\
+2 & Array \\
+3 & Function \\
+4 & Hash table \\
+5 & Struct \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{GC Flags}
+
+The GC flags field (bits 32--47) contains convenience mirrors of metadata.
+These flags are not authoritative; the framework queries metadata through the
+VM binding protocol.
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+\textbf{Bit} & \textbf{Flag} & \textbf{Description} \\
+\midrule
+0 & Forwarded     & Object has been forwarded \\
+1 & Pinned        & Object must not move \\
+2 & Has-young     & Object references young objects \\
+3 & Logged        & Object is young / SATB-logged \\
+4--15 & Spare     & \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Headerless Cons Cells}
+
+When the VM has the \code{headerless-cons} feature, cons cells occupy exactly
+two words: CAR at word 0, CDR at word 1, with no header word.
+
+\section{Heap Representation}
+
+The framework does not prescribe a heap representation.
+The VM binding provides object access through the protocol generics
+(\code{vm-object-header}, \code{vm-object-reference}, etc.).
+How those generics map to memory is the VM's concern.
+
+The simulator uses a flat \code{simple-vector} of \code{(unsigned-byte 64)}:
+
+\begin{lstlisting}[caption={Simulator heap.}]
+(defvar *heap* nil)       ; simple-vector of (unsigned-byte 64)
+(defvar *heap-size* 0)    ; total word count
+\end{lstlisting}
+
+A native VM might use \code{mmap}'d memory with CFFI access.
+A persistent VM might use memory-mapped files.
+The framework is indifferent to the representation.
+
+\section{Page Structure}
+
+The framework uses pages as a unit of memory management.
+Page size, card size, and the card table are implementation details of the
+simulator.
+A VM with hardware dirty-page tracking does not need a card table.
+A VM with virtual memory might use page-protection-based barriers instead.
+
+The simulator defines:
+
+\begin{lstlisting}[caption={Simulator page constants.}]
+(defconstant +page-size-words+ 4096)   ; 32 KiB
+(defconstant +card-size-words+ 128)    ; 1 KiB
+(defconstant +cards-per-page+ 32)      ; 4096 / 128
+\end{lstlisting}
+
+\begin{lstlisting}[caption={Simulator page struct.}]
+(defstruct page
+  (space nil)           ; owning space name
+  (generation 0)        ; generation number
+  (kind :free)          ; :free, :boxed, :immortal
+  (used-words 0))       ; words consumed
+\end{lstlisting}
+
+Page 0 is reserved as the null sentinel (address 0 is never a valid
+object reference).
+
+\section{Card Table}
+
+The card table is a write-barrier data structure used by generational
+collectors.
+It is an array of bytes, one per card.
+The write barrier sets a byte to 1 when a generational reference is written;
+the card scanner iterates dirty cards during minor collection.
+
+\begin{lstlisting}[caption={Simulator card table.}]
+(defstruct card-table
+  (cards (make-array 0 :element-type '(unsigned-byte 8)
+                       :initial-element 0)))
+
+(defun card-index (addr)
+  (floor (address-index addr) +card-size-words+))
+\end{lstlisting}
+
+A VM with hardware dirty-page tracking does not need a software card table.
+The barrier protocol (\cref{ch:barriers}) is generic enough to support both.
+
+\section{Page Resources}
+
+Three page resource types manage page allocation in the simulator:
+
+\begin{description}
+\item[page-resource] Bitmap-based allocation with linear scan for contiguous
+  free pages.
+\item[monotone-pr] Bump-pointer allocation with no release. Used by NoGC.
+\item[free-list-pr] Releasable allocation with free-list coalescing.
+\end{description}
+
+\begin{lstlisting}[caption={Page resource protocol.}]
+(defgeneric page-resource-get (pr n-pages &key space kind))
+(defgeneric page-resource-release (pr start-page n-pages))
+\end{lstlisting}
+
+A VM that manages its own memory (e.g., through the OS page allocator) does
+not use the framework's page resources.

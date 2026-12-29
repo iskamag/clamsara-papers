@@ -1,0 +1,162 @@
+\chapter{Architecture}
+\label{ch:architecture}
+
+\section{Package Structure}
+
+\clamsara{} is organized into ten packages with strict acyclic dependencies.
+
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+\textbf{Package} & \textbf{Contents} \\
+\midrule
+\code{clamsara.types}         & Address math, constants, header layout \\
+\code{clamsara.memory}        & Heap storage, \code{heap-ref} \\
+\code{clamsara.atomic}        & Portable atomic operations \\
+\code{clamsara.mop}           & Metaclasses, trait validation \\
+\code{clamsara.heap}          & Page table, card table \\
+\code{clamsara.metadata}      & Side metadata, forwarding \\
+\code{clamsara.object-model}  & Header encoding, object access \\
+\code{clamsara.vm}            & VM binding protocol \\
+\code{clamsara.space}         & Spaces, allocators, page resources \\
+\code{clamsara.plan}          & Plans, barriers, tracer, mutator, roots \\
+\code{clamsara.compile}       & Composition framework \\
+\code{clamsara.plans}         & Nine concrete collector plans \\
+\code{clamsara.vm.simulator}  & Reference VM for testing \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Dependency Layers}
+
+\begin{enumerate}
+\item \code{types}, \code{memory}, \code{atomic}: no internal dependencies.
+\item \code{mop}: depends on \code{closer-mop}.
+\item \code{heap}, \code{metadata}, \code{object-model}, \code{vm}: depend on
+  layers 1--2.
+\item \code{space}: depends on layers 1--3.
+\item \code{plan}: depends on layers 1--4.
+\item \code{compile}: depends on layers 1--5.
+\item \code{plans}, \code{vm.simulator}: leaf nodes, depend on all above.
+\end{enumerate}
+
+No concrete plan or VM backend depends on another.
+Plans are leaf nodes in the dependency graph.
+
+\section{Design Principles}
+
+\subsection{MOP for Structure, Direct Calls for Dispatch}
+
+CLOS metaclasses enforce structural invariants at class-finalization time.
+A space that inherits \code{copying-space-trait} must provide a
+\code{partner-space} slot; a generational plan must not use copying spaces
+with \code{mixed-age} set.
+These checks run once, when the class is defined.
+
+At runtime, the collection hot path contains no CLOS dispatch.
+The plan's metaclass uses the Metaobject Protocol to pre-resolve all method
+functions and compose them into a single compiled function per plan.
+\Cref{ch:compilation} describes this technique.
+
+\subsection{The VM Owns Object Representation}
+
+The framework never interprets object headers, addresses, or metadata
+directly.
+All access goes through the VM binding protocol (\cref{ch:spaces}).
+A header word might encode size, type, and flags (the simulator default),
+or it might use a different layout.
+The framework is indifferent to the representation.
+
+\subsection{The Plan Owns the Algorithm}
+
+The framework provides lifecycle invariants and composition machinery.
+The plan decides what happens during each phase.
+A mark-sweep plan marks and sweeps; a sliding plan slides; a concurrent plan
+uses snapshot-at-the-beginning.
+The framework enforces that mark bits are zero after sweep and that forwarding
+pointers are resolved before release.
+All other behavior is determined by the plan.
+
+\subsection{Zero Host Allocations During Collection}
+
+All metadata (work queues, page tables, free lists, card tables, remembered
+sets) are pre-allocated as simple vectors during plan initialization.
+The collector never allocates a host cons cell, string, or hash table while
+a collection is in progress.
+Work queues are ring buffers.
+Free-list chunks are stored in immortal arrays.
+
+\subsection{Two Levels of Abstraction}
+
+The high-level API provides composable building blocks: spaces, barriers,
+allocators, and traits that combine via inheritance to form collectors.
+
+The low-level API provides direct access to VM primitives: page management,
+memory protection, dirty-page queries, atomic operations.
+Plans that need tight integration with the runtime (for persistence,
+concurrent evacuation, or hardware-assisted barriers) work at this level.
+
+\section{Metaclass Infrastructure}
+
+All \clamsara{} metaclasses inherit from \code{clamsara-metaclass}, which
+inherits from \code{standard-class}.
+The \code{validate-superclass} methods allow mixing \clamsara{} classes with
+standard CLOS classes in the same hierarchy.
+
+\begin{lstlisting}[caption={Metaclass hierarchy.}]
+(defclass clamsara-metaclass (standard-class) ())
+
+(defmethod validate-superclass ((class clamsara-metaclass)
+                                (superclass standard-class))
+  t)
+
+(defclass plan-metaclass (clamsara-metaclass) ())
+(defclass space-metaclass (clamsara-metaclass) ())
+(defclass allocator-metaclass (clamsara-metaclass) ())
+(defclass barrier-metaclass (clamsara-metaclass) ())
+(defclass vm-metaclass (clamsara-metaclass) ())
+\end{lstlisting}
+
+The plan metaclass validates plan constraints at finalization time.
+It checks that the plan's spaces have compatible constraints (e.g., a
+generational plan with \code{moves-objects = t} cannot use spaces with
+\code{mixed-age = t}).
+
+The space metaclass validates space class structure at finalization time:
+copying spaces must provide a \code{partner-space} slot;
+mark-sweep spaces must use a \code{free-list-allocator}.
+
+\begin{lstlisting}[caption={Space metaclass validation.}]
+(defmethod finalize-inheritance :after ((class space-metaclass))
+  (let ((cpd (class-precedence-list class)))
+    (when (find (find-class 'copying-space-trait) cpd)
+      (unless (find 'partner-space
+                    (mapcar #'slot-definition-name
+                            (class-direct-slots class)))
+        (warn "Space ~A has copying-space-trait but no partner-space."
+              (class-name class))))
+    (when (find (find-class 'marksweep-space-trait) cpd)
+      (unless (find 'allocator
+                    (mapcar #'slot-definition-name
+                            (class-direct-slots class)))
+        (warn "Space ~A has marksweep-space-trait but no allocator."
+              (class-name class))))))
+\end{lstlisting}
+
+VM capabilities are modeled as mixin classes generated by
+\code{defvm-feature}:
+
+\begin{lstlisting}[caption={VM feature definition.}]
+(defvm-feature :virtual-memory
+  :documentation "Hardware-supported dirty page tracking.")
+
+(defvm-feature :has-cas
+  :documentation "Hardware CAS support for concurrent GC.")
+
+(defvm-feature :headerless-cons
+  :documentation "Headerless cons cells.")
+\end{lstlisting}
+
+Plans and spaces dispatch on VM features at class-finalization time to select
+specialized implementations.
+The check runs once; the output code contains no feature checks.

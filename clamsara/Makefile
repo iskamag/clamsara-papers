@@ -1,17 +1,10 @@
-NAME = clamsara-v3.1
+all: clamsara-v4.pdf
 
-.PHONY: all clean view
-
-all: $(NAME).pdf
-
-$(NAME).pdf: $(NAME).tex chapters/*.tex clamsara.bib
-	pdflatex $(NAME)
-	-bibtex $(NAME)
-	pdflatex $(NAME)
-	pdflatex $(NAME)
+clamsara-v4.pdf: clamsara-v4.tex chapters/*.tex clamsara.bib
+	pdflatex clamsara-v4
+	bibtex clamsara-v4
+	pdflatex clamsara-v4
+	pdflatex clamsara-v4
 
 clean:
-	rm -f $(NAME).pdf $(NAME).aux $(NAME).log $(NAME).bbl $(NAME).blg $(NAME).toc $(NAME).out
-
-view: $(NAME).pdf
-	xdg-open $(NAME).pdf
+	rm -f *.aux *.bbl *.blg *.log *.out *.toc
