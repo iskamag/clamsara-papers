@@ -50,8 +50,9 @@ Two macros establish the dynamic context for GC operations:
        ,@body)))
 \end{lstlisting}
 
-\code{*active-vm*} and \code{*active-plan*} are thread-local special variables.
-Code that needs card size or VM features reads them from the active context.
+\code{*active-vm*} and \code{*active-plan*} are dynamic (special) variables,
+rebound by the \code{with-active-*} macros.  Code that needs card size or VM
+features reads them from the active context.
 The \code{vm-binding} instance and \code{plan} instance are the canonical
 owners of heap state and configuration respectively.
 

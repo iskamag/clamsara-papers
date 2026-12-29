@@ -1,4 +1,4 @@
-NAME = clamsara-v3
+NAME = clamsara-v3.1
 
 .PHONY: all clean view
 
